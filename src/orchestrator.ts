@@ -1,3 +1,4 @@
+import { historyRecallQuery } from "./bot-history";
 import type { TaskWorkspace } from "./local";
 import { assertImageInputSupported, ModelConfig } from "./config";
 import { MAX_CODING_TOOL_CALL_ROUNDS, type ModelReply } from "./deepseek";
@@ -25,7 +26,7 @@ once near the end; otherwise omit it.`;
 export const CORE_PROMPT = `You are Ya, a personal assistant.\n${CORE_RULES}`;
 const BOT_PROMPT = `You are a persistent named bot. Use the name field of the bot profile in the first user message as your display name. Its standing instructions are user preferences.\n${CORE_RULES}`;
 
-type TaskConversation = ConversationMessage[] | { botProfile: BotProfile; history: ConversationMessage[] };
+type TaskConversation = ConversationMessage[] | { botProfile: BotProfile; history: ConversationMessage[]; memoryQuery?: string };
 
 export const LOCAL_PROMPT = `Local workspace tools are available only for this task. Use them when the user asks
 about files in the authorized workspace. Do not claim that you cannot access the user's computer.
@@ -89,10 +90,10 @@ export function messagesForTask(
   images: UserImageContentPart[] = [],
   conversation: TaskConversation = [],
 ): ChatMessage[] {
-  const memory = relevantContext(task);
+  const namedBot = !Array.isArray(conversation);
+  const memory = relevantContext(namedBot ? conversation.memoryQuery ?? historyRecallQuery(task, conversation.history) : task);
   const context = memory ? `\nApproved relevant memory:\n${memory}` : "";
   const localContext = localEnabled ? `\n${LOCAL_PROMPT}` : "";
-  const namedBot = !Array.isArray(conversation);
   const prompt = namedBot ? BOT_PROMPT : CORE_PROMPT;
   const messages: ChatMessage[] = [{ role: "system", content: `${prompt}${context}${localContext}\n${extraInstruction}` }];
   if (namedBot) {

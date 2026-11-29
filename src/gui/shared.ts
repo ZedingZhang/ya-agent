@@ -133,7 +133,7 @@ export interface YaBridge {
   acknowledgeOutcome(id: string): Promise<void>;
   cancelTask(): Promise<void>;
   memoryCards(): Promise<MemoryCard[]>;
-  relevantCards(task: string): Promise<MemoryMatch[]>;
+  relevantCards(task: string, botId?: string): Promise<MemoryMatch[]>;
   createMemory(text: string, evidence: string, kind: MemoryKind): Promise<MemoryCard>;
   setMemoryStatus(cardId: string, status: Exclude<MemoryStatus, "candidate">): Promise<MemoryCard>;
   prunePreview(includeCandidates: boolean): Promise<MemoryCard[]>;

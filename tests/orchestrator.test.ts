@@ -214,6 +214,13 @@ describe("agent orchestration", () => {
     const messages = messagesForTask("Explain PostgreSQL indexes");
     expect(messages[0]!.content).toContain(matching.text);
     expect(messages[0]!.content).not.toContain(unrelated.text);
+    const bot = { botProfile: { name: "Reviewer", instructions: "" },
+      history: [{ role: "user" as const, content: "Explain PostgreSQL indexes" }, { role: "user" as const, content: "继续" }] };
+    const followUp = messagesForTask("Go on.", "", false, [], bot);
+    expect(followUp[0]!.content).toContain(matching.text);
+    expect(followUp.at(-1)).toEqual({ role: "user", content: "Go on." });
+    expect(messagesForTask("Choose terminal themes", "", false, [], bot)[0]!.content).not.toContain(matching.text);
+    expect(messagesForTask("继续", "", false, [], { ...bot, memoryQuery: "Choose terminal themes" })[0]!.content).toContain(unrelated.text);
   });
 
   it("uses the bot profile for identity and keeps editable instructions in the user role", async () => {

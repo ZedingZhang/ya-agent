@@ -55,6 +55,24 @@ describe("persistent bot history", () => {
     expect(Buffer.byteLength(JSON.stringify(selected))).toBeLessThanOrEqual(BOT_HISTORY_BYTES);
   });
 
+  it("recovers the outcome of an explicit continuation even when its answer does not name the project", () => {
+    const sundial = exchange("Estimate Sundial", "The preliminary estimate is 96 hours.");
+    const revised = exchange("继续。", "The signed estimate is 73 hours.");
+    const other = exchange("Estimate Finch", "The other project needs 15 hours.");
+    const history = [...exchange("Start a notebook", "Ready"), ...sundial, ...revised, ...other,
+      ...Array.from({ length: 100 }, (_, n) => exchange("Daily log " + n, "Routine. ".repeat(150))).flat()];
+    const recalled = compactBotHistory(history, "Sundial");
+    expect(recalled.slice(2, 6)).toEqual([...sundial, ...revised]);
+    expect(recalled).not.toContainEqual(other[1]);
+
+    const active = [...history, ...exchange("Revisit Sundial", "Checking the version"),
+      ...Array.from({ length: 40 }, () => exchange("Continue", "Checking. ".repeat(120))).flat()];
+    expect(compactBotHistory(active, "接着写")).toContainEqual(revised[1]);
+    const huge = compactBotHistory([...history, ...exchange("Expand the report", "Long answer. ".repeat(10_000))], "下一步");
+    expect(huge).toContainEqual(history.at(-1));
+    expect(Buffer.byteLength(JSON.stringify(huge))).toBeLessThanOrEqual(BOT_HISTORY_BYTES);
+  });
+
   it("bounds the number of tiny turns as well as their text", () => {
     const history: ConversationMessage[] = Array.from({ length: 5_000 }, (_, n) => ({ role: "user", content: String(n) }));
     const selected = compactBotHistory(history, "Continue");

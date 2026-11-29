@@ -113,7 +113,7 @@ export async function refreshActivityMemory(store: RendererStore): Promise<void>
   panel.replaceChildren();
   const request = ++store.relevantMemoryRequest;
   try {
-    const matches = await getBridge().relevantCards(task);
+    const matches = await getBridge().relevantCards(task, store.currentBot.id);
     if (request !== store.relevantMemoryRequest) return;
     if (matches.length === 0) {
       panel.textContent = t(store, "noRelevant");

@@ -1,5 +1,5 @@
 import { assertImageInputSupported, ModelConfig } from "./config";
-import { compactBotHistory } from "./bot-history";
+import { compactBotHistory, historyRecallQuery } from "./bot-history";
 import { DeepSeekClient } from "./deepseek";
 import { assertImageCount } from "./images";
 import type { TaskWorkspace } from "./local";
@@ -53,6 +53,7 @@ export interface RunTaskOptions {
   sessionId?: string;
   botProfile?: BotProfile;
   history?: ConversationMessage[];
+  memoryQuery?: string;
   webMode?: WebMode;
   toa?: boolean;
   toaWorkers?: number;
@@ -151,7 +152,11 @@ export async function runTask(
     const client = options.clientFactory?.(apiKey, options.signal) ?? new DeepSeekClient(apiKey, undefined, undefined, options.signal);
     const webSearch: ToolHandler = options.webSearch ?? ((arguments_, signal) => search(arguments_, undefined, undefined, signal ?? options.signal));
     // The desktop compacts its SQLite transcript in the main process. Direct callers can supply a full history.
-    const context = options.botProfile ? { botProfile: options.botProfile, history: compactBotHistory(history, task) } : history;
+    const context = options.botProfile ? {
+      botProfile: options.botProfile,
+      history: compactBotHistory(history, task),
+      memoryQuery: options.memoryQuery ?? historyRecallQuery(task, history),
+    } : history;
     result = toa
       ? await toaAgent(client, task, config, toaWorkers, webSearch, images, context, options.signal)
       : await singleAgent(

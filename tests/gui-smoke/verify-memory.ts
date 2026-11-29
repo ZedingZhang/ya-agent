@@ -9,6 +9,9 @@ async function verifyMemoryUnavailable(runtime: DesktopRuntime, window: BrowserW
       status: 'complete', commands: [], changes: [] });
     currentBot.turnCount++;
     persistSessions(currentBot, currentBot.turns.at(-1));
+    currentBot.turns.push({ task: '继续', images: [], answer: 'The plan is ready.', status: 'complete', commands: [], changes: [] });
+    currentBot.turnCount++;
+    persistSessions(currentBot, currentBot.turns.at(-1));
   })()`);
   const originalPython = process.env.YA_MEMORY_PYTHON;
   try {
@@ -78,7 +81,7 @@ export async function verifyMemory(runtime: DesktopRuntime, window: BrowserWindo
     }
     if ((await window.ya.relevantCards('PostgreSQL 索引')).length !== 0) return false;
     await window.ya.setMemoryStatus(cardId, 'approved');
-    const matches = await window.ya.relevantCards('PostgreSQL 索引');
+    const matches = await window.ya.relevantCards('继续', currentBot.id);
     if (matches.length !== 1 || matches[0].card.id !== cardId) return false;
     document.querySelector('[data-page="workspace"]').click();
     document.querySelector('#toggle-activity').click();
