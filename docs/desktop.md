@@ -12,7 +12,9 @@ The desktop application uses a two-column workspace inspired by the [official De
 
 Instead of disposable chat sessions, the desktop app organizes work around persistent named bots. Start with the default **Ya** bot, or click **New bot** (`Ctrl/⌘+N`) to create a named bot with optional standing instructions—for example, `"Review patches and suggest a regression test."` Each model request includes the selected bot's profile and conversation history. Click **Edit bot** in the chat header to update its name or instructions at any time.
 
-Existing sessions from earlier versions appear one-for-one as individual bots with their original titles and history; untitled sessions open as **Ya**.
+The desktop app stores bot profiles, drafts and conversation turns in `bot-history.sqlite` in the Electron user data directory. Each turn has its own row, including its command output, image metadata and file diffs. Draft edits and streamed replies update the affected profile or turn. Opening a bot shows its latest 50 turns. Choose **Load earlier turns** at the top of the conversation to read the previous page. Earlier pages are available to topic recall and the **Changes** panel.
+
+On first launch after upgrading, Ya imports the previous desktop history in one transaction. It preserves valid bot IDs, titles, drafts and turn order. The browser copy is removed after the import commits. Approved long-term memories live in Octop’s separate `memory.sqlite`.
 
 ### Manage local history
 

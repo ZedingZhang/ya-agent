@@ -3,6 +3,7 @@ import type { FileChange } from "../../file-diff";
 import type { HistoryEntry, StoredHistoryKind } from "../../history";
 import type { LocalAction, LocalActivity } from "../../local-tools";
 import type { MemoryCard, MemoryKind, MemoryMatch, MemoryStatus } from "../../memory";
+import type { BotMetadata, BotPage } from "../transcript";
 import type { ConversationMessage, ImageDetail, WebMode } from "../../types";
 import type { Language } from "../controller";
 import type {
@@ -40,41 +41,14 @@ export type {
 
 export type ShellCommandEvent = CommandEvent;
 
-export type CommittedActivity = LocalActivity & { id?: string };
-
+export type { CommittedActivity, ConversationCommand, ConversationTurn } from "../transcript";
 export type MemoryView = { cards: MemoryCard[] } | { error: string };
 
-export interface ConversationCommand {
-  id: string;
-  command: string;
-  cwd: string;
-  stdout: string;
-  stderr: string;
-  result?: CommandResult;
-}
-
-export interface ConversationTurn {
-  createdAt?: number;
-  turnId?: string;
-  committedActivities?: CommittedActivity[];
-  taskId?: string;
-  task: string;
-  images: SelectedImage[];
-  answer: string;
-  status: "running" | "complete" | "error" | "interrupted";
-  partial?: boolean;
-  commands: ConversationCommand[];
-  changes: FileChange[];
-}
-
-export interface DesktopBot {
-  id: string;
-  title: string;
-  instructions: string;
-  updatedAt: number;
-  draft: string;
-  turns: ConversationTurn[];
-  activities: CommittedActivity[];
+export interface DesktopBot extends BotMetadata, BotPage {
+  turnCount: number;
+  olderChanges?: FileChange[];
+  olderChangesRequest?: Promise<FileChange[]>;
+  expandedHistory?: boolean;
 }
 
 export type BotFields = Pick<DesktopBot, "title" | "instructions">;
@@ -108,7 +82,7 @@ export interface SettingsSearchItem {
   keywords: string;
 }
 
-export type StorageItem = Omit<HistoryEntry, "id"> & { id: string | ConversationTurn };
+export type StorageItem = HistoryEntry;
 
 export interface DiffDisplayLine {
   kind: "hunk" | "addition" | "deletion" | "context" | "note";

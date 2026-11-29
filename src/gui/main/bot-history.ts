@@ -1,0 +1,221 @@
+import { randomUUID } from "node:crypto";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import type { FileChange } from "../../file-diff";
+import { isRecord } from "../../guards";
+import type { HistoryEntry } from "../../history";
+import type { ConversationMessage } from "../../types";
+import { BOT_PAGE_SIZE, readSavedTurn, savedActivities, type BotIndex, type BotMetadata, type BotPage, type ConversationTurn, type HistoryUpdate } from "../transcript";
+import { restoreBotIds, validBotId } from "./validators";
+
+type Row = Record<string, SQLOutputValue>;
+
+function readMetadata(value: unknown, id: string): BotMetadata {
+  if (!isRecord(value) || typeof value.title !== "string" || typeof value.draft !== "string"
+    || typeof value.updatedAt !== "number" || !Number.isFinite(value.updatedAt)) throw new Error("Invalid bot profile.");
+  return { id, title: value.title.trim() || "Ya", instructions: typeof value.instructions === "string" ? value.instructions : "",
+    draft: value.draft, updatedAt: value.updatedAt, activities: savedActivities(value.activities) };
+}
+
+function decodeTurn(row: Row): ConversationTurn {
+  const details = JSON.parse(String(row.details)) as Pick<ConversationTurn, "images" | "commands" | "partial" | "committedActivities">;
+  const status = row.status as ConversationTurn["status"];
+  return {
+    ...details, turnId: String(row.turn_id), task: String(row.task), answer: String(row.answer),
+    changes: JSON.parse(String(row.changes)) as FileChange[], status: status === "running" ? "interrupted" : status,
+    ...(row.created_at === null ? {} : { createdAt: Number(row.created_at) }),
+    ...(row.task_id === null ? {} : { taskId: String(row.task_id) }),
+  };
+}
+
+export class BotHistoryStore {
+  private readonly db: DatabaseSync;
+
+  constructor(path: string) {
+    this.db = new DatabaseSync(path);
+    try {
+      this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+      const version = this.db.prepare("PRAGMA user_version").get()!.user_version;
+      if (version !== 0 && version !== 1) throw new Error("Unsupported bot history schema version.");
+      this.db.exec("PRAGMA journal_mode = WAL");
+      if (version === 0) this.write(() => this.db.exec(`
+        CREATE TABLE IF NOT EXISTS bots (id TEXT PRIMARY KEY, profile TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS workspace (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1), active_id TEXT NOT NULL, collapsed INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS turns (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT, bot_id TEXT NOT NULL REFERENCES bots(id),
+          turn_id TEXT NOT NULL, task TEXT NOT NULL, answer TEXT NOT NULL, status TEXT NOT NULL,
+          created_at INTEGER, task_id TEXT, details TEXT NOT NULL, changes TEXT NOT NULL,
+          change_paths TEXT NOT NULL, bytes INTEGER NOT NULL, UNIQUE(bot_id, turn_id)
+        );
+        CREATE INDEX IF NOT EXISTS turns_by_bot ON turns(bot_id, seq);
+        CREATE INDEX IF NOT EXISTS turns_with_changes ON turns(bot_id, seq, change_paths) WHERE change_paths <> '[]';
+        CREATE INDEX IF NOT EXISTS turns_with_answers ON turns(bot_id, seq) WHERE status = 'complete' AND answer <> '';
+        CREATE INDEX IF NOT EXISTS turns_without_date ON turns(task_id) WHERE created_at IS NULL AND task_id IS NOT NULL;
+        PRAGMA user_version = 1;
+      `));
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  close(): void { this.db.close(); }
+
+  private write<T>(operation: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  index(): BotIndex | undefined {
+    const workspace = this.db.prepare("SELECT active_id, collapsed FROM workspace").get();
+    if (!workspace) return undefined;
+    const bots = this.db.prepare(`SELECT profile, (SELECT count(*) FROM turns WHERE bot_id = bots.id) AS count
+      FROM bots ORDER BY rowid`).all().map((row) => ({ ...JSON.parse(String(row.profile)) as BotMetadata, turnCount: Number(row.count) }));
+    return { bots, activeId: String(workspace.active_id), sidebarCollapsed: Boolean(workspace.collapsed) };
+  }
+
+  private putProfile(profile: BotMetadata): void {
+    this.db.prepare(`INSERT INTO bots (id, profile) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET profile = excluded.profile
+      WHERE profile <> excluded.profile`).run(profile.id, JSON.stringify(profile));
+  }
+
+  private putTurn(botId: string, turn: ConversationTurn): void {
+    const { turnId, createdAt, taskId, task, answer, status, changes, ...details } = turn;
+    if (!validBotId(turnId)) throw new Error("Invalid turn ID.");
+    this.db.prepare(`INSERT INTO turns (bot_id, turn_id, task, answer, status, created_at, task_id, details, changes, change_paths, bytes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(bot_id, turn_id) DO UPDATE SET
+      task = excluded.task, answer = excluded.answer, status = excluded.status, created_at = coalesce(excluded.created_at, turns.created_at),
+      task_id = excluded.task_id, details = excluded.details, changes = excluded.changes,
+      change_paths = excluded.change_paths, bytes = excluded.bytes`).run(botId, turnId, task, answer, status, createdAt ?? null,
+      taskId ?? null, JSON.stringify(details), JSON.stringify(changes), JSON.stringify([...new Set(changes.map((change) => change.path))]),
+      Buffer.byteLength(JSON.stringify(turn)));
+  }
+
+  // A committed workspace row is the import marker. A second opener or a retry after a crash sees the same IDs.
+  importLegacy(raw: string | null): BotIndex {
+    this.write(() => {
+      if (this.db.prepare("SELECT 1 FROM workspace").get()) return;
+      const saved: unknown = raw === null ? { sessions: [] } : JSON.parse(raw);
+      if (!isRecord(saved) || !Array.isArray(saved.sessions)) throw new Error("Invalid saved bot history.");
+      // A damaged profile can still own a folder grant, so count its ID before dropping it.
+      const ids = restoreBotIds(saved.sessions.map((bot: unknown) => isRecord(bot) ? bot.id : undefined));
+      let activeId: string | undefined;
+      let firstId: string | undefined;
+      for (const [index, bot] of saved.sessions.entries()) {
+        if (!isRecord(bot) || typeof bot.title !== "string" || typeof bot.draft !== "string" || !Number.isFinite(bot.updatedAt)
+          || !Array.isArray(bot.turns)) continue;
+        const id = ids[index]!;
+        firstId ??= id;
+        if (bot.id === saved.activeId) activeId ??= id;
+        this.putProfile(readMetadata(bot, id));
+        const turnIds = new Set<string>();
+        for (const value of bot.turns) {
+          const turn = readSavedTurn(value);
+          if (!turn) continue;
+          if (!validBotId(turn.turnId) || turnIds.has(turn.turnId)) turn.turnId = randomUUID();
+          turnIds.add(turn.turnId);
+          this.putTurn(id, turn);
+        }
+      }
+      if (!firstId) {
+        firstId = randomUUID();
+        this.putProfile({ id: firstId, title: "Ya", instructions: "", draft: "", updatedAt: Date.now(), activities: [] });
+      }
+      this.db.prepare("INSERT INTO workspace VALUES (1, ?, ?)").run(activeId ?? firstId, Number(saved.sidebarCollapsed === true));
+    });
+    return this.index()!;
+  }
+
+  save(update: HistoryUpdate): void {
+    if (!validBotId(update?.activeId) || typeof update.sidebarCollapsed !== "boolean" || !Array.isArray(update.bots)) {
+      throw new Error("Invalid bot history update.");
+    }
+    this.write(() => {
+      for (const { profile, turns } of update.bots) {
+        if (!validBotId(profile?.id) || !Array.isArray(turns)) throw new Error("Invalid bot update.");
+        this.putProfile(readMetadata(profile, profile.id));
+        for (const value of turns) {
+          const turn = readSavedTurn(value);
+          if (!turn) throw new Error("Invalid conversation turn.");
+          this.putTurn(profile.id, turn);
+        }
+      }
+      const collapsed = Number(update.sidebarCollapsed);
+      this.db.prepare("UPDATE workspace SET active_id = ?, collapsed = ? WHERE active_id <> ? OR collapsed <> ?")
+        .run(update.activeId, collapsed, update.activeId, collapsed);
+    });
+  }
+
+  page(id: string, before = Number.MAX_SAFE_INTEGER): BotPage {
+    const rows = this.db.prepare(`SELECT * FROM turns WHERE bot_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`)
+      .all(id, before, BOT_PAGE_SIZE + 1);
+    const more = rows.length > BOT_PAGE_SIZE;
+    if (more) rows.pop();
+    const turns = rows.reverse().map(decodeTurn);
+    if (!more) return { turns, olderChangePaths: [], hasEarlierAnswer: false };
+    const cursor = Number(rows[0]!.seq);
+    const paths = this.db.prepare(`SELECT DISTINCT path.value FROM turns, json_each(change_paths) AS path
+      WHERE bot_id = ? AND seq < ? AND change_paths <> '[]'`).all(id, cursor);
+    const earlier = this.db.prepare(`SELECT 1 FROM turns WHERE bot_id = ? AND seq < ? AND status = 'complete' AND answer <> '' LIMIT 1`)
+      .get(id, cursor);
+    return { turns, before: cursor, olderChangePaths: paths.map((row) => String(row.value)), hasEarlierAnswer: Boolean(earlier) };
+  }
+
+  findTurn(id: string, turnId: string): { turn: ConversationTurn; latest: boolean } | undefined {
+    const row = this.db.prepare(`SELECT *, seq = (SELECT max(seq) FROM turns WHERE bot_id = ?) AS latest
+      FROM turns WHERE bot_id = ? AND turn_id = ?`).get(id, id, turnId);
+    if (row) return { turn: decodeTurn(row), latest: Boolean(row.latest) };
+  }
+
+  olderChanges(id: string, before: number): FileChange[] {
+    return this.db.prepare(`SELECT changes FROM turns WHERE bot_id = ? AND seq < ? AND change_paths <> '[]' ORDER BY seq`)
+      .all(id, before).flatMap((row) => JSON.parse(String(row.changes)));
+  }
+
+  messages(id: string): ConversationMessage[] {
+    const messages: ConversationMessage[] = [];
+    for (const row of this.db.prepare("SELECT task, answer, status FROM turns WHERE bot_id = ? ORDER BY seq").iterate(id)) {
+      messages.push({ role: "user", content: String(row.task) });
+      if (row.status === "complete" && row.answer) messages.push({ role: "assistant", content: String(row.answer) });
+    }
+    return messages;
+  }
+
+  needsDates(): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM turns WHERE created_at IS NULL AND task_id IS NOT NULL LIMIT 1").get());
+  }
+
+  restoreDates(tasks: HistoryEntry[]): void {
+    if (!tasks.length || !this.needsDates()) return;
+    const update = this.db.prepare("UPDATE turns SET created_at = ? WHERE created_at IS NULL AND task_id = ?");
+    this.write(() => {
+      for (const { id, timestamp } of tasks) if (timestamp !== null) update.run(timestamp, id);
+    });
+  }
+
+  entries(): HistoryEntry[] {
+    const rows = this.db.prepare(`WITH latest AS MATERIALIZED (
+        SELECT (SELECT max(seq) FROM turns WHERE bot_id = bots.id) AS seq,
+               length(CAST(json_extract(profile, '$.activities') AS BLOB)) - 2 AS activity_bytes FROM bots
+      ) SELECT turns.seq, created_at, bytes + coalesce(latest.activity_bytes, 0) AS size
+      FROM turns LEFT JOIN latest ON latest.seq = turns.seq`).all();
+    return rows.map((row) => ({ id: String(row.seq), timestamp: row.created_at === null ? null : Number(row.created_at), bytes: Number(row.size) }));
+  }
+
+  deleteEntries(ids: string[]): number {
+    const selected = JSON.stringify(ids);
+    return this.write(() => {
+      this.db.prepare(`UPDATE bots SET profile = json_set(profile, '$.activities', json('[]'))
+        WHERE (SELECT max(seq) FROM turns WHERE bot_id = bots.id) IN (SELECT CAST(value AS INTEGER) FROM json_each(?))`).run(selected);
+      return Number(this.db.prepare("DELETE FROM turns WHERE seq IN (SELECT CAST(value AS INTEGER) FROM json_each(?))").run(selected).changes);
+    });
+  }
+}

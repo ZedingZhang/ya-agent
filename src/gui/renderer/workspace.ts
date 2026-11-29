@@ -1,4 +1,4 @@
-import { compactBotHistory } from "../../bot-history";
+import { BOT_PAGE_SIZE } from "../transcript";
 import { renderMarkdown, StreamingAnswerPreview } from "./answer-view";
 import { clearPendingAction, decideLocalAction, renderActivities, renderPendingAction, renderPendingMutation } from "./approvals";
 import { botChanges, fileChangeCard, renderChanges } from "./diff-view";
@@ -6,7 +6,7 @@ import { element, errorText, getBridge, localDay } from "./dom";
 import { checkSelectedFolder, chooseImages, clearImages, renderFiles, renderImages, renderWorkspaceLabel, updateFolderAccess, visionEnabled } from "./files";
 import { interpolate } from "./i18n";
 import { createMemory, pruneMemory, refreshActivityMemory, refreshMemory, renderMemory } from "./memory";
-import { createBot, loadSessionHistory, persistSessions, scheduleSessionSave } from "./sessions";
+import { createBot, loadBotPage, loadSessionHistory, persistSessions, scheduleSessionSave } from "./sessions";
 import {
   clearSearchReveal,
   clearSettingsSearch,
@@ -35,7 +35,7 @@ import {
   SETTINGS_TABS,
   type AppPage,
   type CommittedOutcome,
-  type ConversationMessage,
+  type ConversationTurn,
   type DesktopBot,
   type DrawerPage,
   type ImageDetail,
@@ -55,7 +55,7 @@ export interface WorkspaceActions {
   decideLocalAction: (approved: boolean) => void;
   deleteSelectedHistory: () => Promise<void>;
   fillSettings: () => void;
-  persistSessions: (sessions?: DesktopBot[]) => boolean;
+  persistSessions: (bot?: DesktopBot, turn?: ConversationTurn) => boolean;
   refreshStorage: () => Promise<void>;
   renderBot: () => void;
   renderCommand: (event: ShellCommandEvent) => void;
@@ -122,15 +122,16 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       const title = document.createElement("span");
       title.textContent = bot.title;
       button.append(title);
-      if (bot.turns.length > 0) {
+      if (bot.turnCount > 0) {
         const count = document.createElement("span");
         count.className = "bot-count";
-        count.textContent = String(bot.turns.length);
+        count.textContent = String(bot.turnCount);
         button.append(count);
       }
       button.addEventListener("click", () => void selectBot(bot));
       list.append(button);
     }
+    element<HTMLButtonElement>("older-turns").disabled = disabled;
     element<HTMLButtonElement>("edit-bot").disabled = disabled;
     element<HTMLButtonElement>("new-bot").disabled = disabled;
     element<HTMLButtonElement>("choose-workspace").disabled = disabled;
@@ -144,7 +145,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     renderImages(store);
   };
 
-  const appendTask = (task: string, images: SelectedImage[]): HTMLElement => {
+  const appendTask = (task: string, images: SelectedImage[], scroll = true): HTMLElement => {
     const timeline = element<HTMLDivElement>("timeline");
     setTimelineEmpty(false);
     const turn = document.createElement("article");
@@ -171,11 +172,11 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     answer.textContent = t(store, "working");
     turn.append(prompt, answer);
     timeline.append(turn);
-    scrollTimelineToEnd();
+    if (scroll) scrollTimelineToEnd();
     return answer;
   };
 
-  const renderCommand = (event: ShellCommandEvent): void => {
+  const renderCommand = (event: ShellCommandEvent, scroll = true): void => {
     if (store.activeTurn) {
       if (event.type === "start") store.activeTurn.commands.push({ id: event.id, command: event.command, cwd: event.cwd, stdout: "", stderr: "" });
       else {
@@ -218,7 +219,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
         log.stderr.textContent = [result.stderr, result.error].filter(Boolean).join("\n");
       }
     }
-    scrollTimelineToEnd();
+    if (scroll) scrollTimelineToEnd();
   };
 
   const renderBot = (): void => {
@@ -226,8 +227,9 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     timeline.querySelectorAll(".turn").forEach((turn) => turn.remove());
     store.commandLogs.clear();
     store.lastAnswer = "";
+    element("older-turns").hidden = store.currentBot.before === undefined;
     for (const turn of store.currentBot.turns) {
-      const answer = appendTask(turn.task, turn.images);
+      const answer = appendTask(turn.task, turn.images, false);
       if (turn.turnId) answer.parentElement!.dataset.turnId = turn.turnId;
       renderPendingMutation(store, turn, answer.parentElement!);
       answer.classList.remove("busy-answer");
@@ -246,20 +248,21 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       }
       store.activeAnswer = answer;
       for (const command of turn.commands) {
-        renderCommand({ type: "start", id: command.id, command: command.command, cwd: command.cwd });
-        if (command.result) renderCommand({ type: "finish", id: command.id, result: command.result });
+        renderCommand({ type: "start", id: command.id, command: command.command, cwd: command.cwd }, false);
+        if (command.result) renderCommand({ type: "finish", id: command.id, result: command.result }, false);
         else {
-          renderCommand({ type: "output", id: command.id, stream: "stdout", text: command.stdout });
-          renderCommand({ type: "output", id: command.id, stream: "stderr", text: command.stderr });
+          renderCommand({ type: "output", id: command.id, stream: "stdout", text: command.stdout }, false);
+          renderCommand({ type: "output", id: command.id, stream: "stderr", text: command.stderr }, false);
         }
       }
       for (const change of turn.changes ?? []) answer.parentElement?.append(fileChangeCard(store, change, true));
       store.activeAnswer = undefined;
     }
     setTimelineEmpty(store.currentBot.turns.length === 0);
+    scrollTimelineToEnd();
     element<HTMLTextAreaElement>("task-input").value = store.currentBot.draft;
     resizeTaskInput();
-    element<HTMLButtonElement>("learn-button").disabled = !store.lastAnswer;
+    element<HTMLButtonElement>("learn-button").disabled = !store.lastAnswer && !store.currentBot.hasEarlierAnswer;
     element<HTMLInputElement>("local-enabled").checked = Boolean(store.state.validWorkspace);
     store.activities = store.currentBot.activities;
     store.pendingAction = undefined;
@@ -290,6 +293,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       button.classList.toggle("active", page === name);
       button.setAttribute("aria-expanded", String(page === name));
     }
+    if (page === "changes") renderChanges(store);
     if (openingActivity) void refreshActivityMemory(store);
     if (page === "files") void renderFiles(store, syncControls);
   };
@@ -334,11 +338,12 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
   };
 
   const selectBot = async (bot: DesktopBot): Promise<void> => {
-    if (store.navigationPending || document.body.classList.contains("task-running")) return;
+    if (store.navigationPending || store.deletingHistory || document.body.classList.contains("task-running")) return;
     store.currentBot.draft = element<HTMLTextAreaElement>("task-input").value;
-    persistSessions(store);
+    if (!persistSessions(store)) return;
     setNavigationPending(true);
     try {
+      if (!bot.turns.length && bot.turnCount > 0) await loadBotPage(bot);
       await clearImages(store);
       Object.assign(store.state, await getBridge().selectBot(bot.id));
       store.currentBot = bot;
@@ -378,7 +383,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       Object.assign(bot, profile);
       renderPageTitle();
       renderNavigation();
-      persistSessions(store);
+      persistSessions(store, bot);
     } else {
       await selectBot(createBot(store, profile));
     }
@@ -396,7 +401,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
   };
 
   const runTask = async (): Promise<void> => {
-    if (document.body.classList.contains("task-running") || store.workspaceModelSaving || store.navigationPending) return;
+    if (document.body.classList.contains("task-running") || store.workspaceModelSaving || store.navigationPending || store.deletingHistory) return;
     const input = element<HTMLTextAreaElement>("task-input");
     const taskImages = [...store.selectedImages];
     const task = input.value.trim() || (taskImages.length > 0 ? t(store, "defaultVisionTask") : "");
@@ -423,11 +428,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       if (!window.confirm(message)) return;
     }
 
-    const history = store.currentBot.turns.flatMap((turn): ConversationMessage[] => {
-      const messages: ConversationMessage[] = [{ role: "user", content: turn.task }];
-      if (turn.status === "complete" && turn.answer) messages.push({ role: "assistant", content: turn.answer });
-      return messages;
-    });
+    if (store.dirtyHistory.size && !persistSessions(store)) return;
     // Commit the draft and its attachments only after the main process accepts the task.
     const turnId = crypto.randomUUID();
     const beginTurn = () => {
@@ -438,6 +439,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       store.currentBot.updatedAt = Date.now();
       store.activeTurn = { turnId, createdAt: store.currentBot.updatedAt, task, images: taskImages, answer: "", status: "running", commands: [], changes: [] };
       store.currentBot.turns.push(store.activeTurn);
+      store.currentBot.turnCount++;
       store.activeAnswer = appendTask(task, taskImages);
       store.activeAnswer.parentElement!.dataset.turnId = turnId;
       store.lastAnswer = "";
@@ -458,12 +460,17 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     store.onTaskStarted = beginTurn;
     setRunning(true);
     try {
+      // Keep an uninterrupted workday bounded too. Retain extra pages the user explicitly opened.
+      if (!store.currentBot.expandedHistory && store.currentBot.turns.length >= 2 * BOT_PAGE_SIZE) {
+        await loadBotPage(store.currentBot);
+        renderBot();
+        element<HTMLInputElement>("local-enabled").checked = local;
+      }
       const options: RendererTaskOptions = {
         sessionId: store.currentBot.id,
         turnId,
         task,
         botProfile: { name: store.currentBot.title, instructions: store.currentBot.instructions },
-        history: compactBotHistory(history, task),
         webMode: element<HTMLSelectElement>("web-mode").value as WebMode,
         toa,
         toaWorkers: element<HTMLSelectElement>("toa-workers").value === "1" ? 1 : 2,
@@ -542,10 +549,10 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
         store.selectedImages = [];
         void getBridge().clearImages().catch(() => undefined);
       }
+      persistSessions(store);
       store.activeAnswer = undefined;
       store.activeTurn = undefined;
       setRunning(false);
-      persistSessions(store);
     }
   };
 
@@ -599,8 +606,12 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
 
   const applyCommittedOutcome = (outcome: CommittedOutcome): void => {
     const bot = store.bots.find((item) => item.id === outcome.botId);
-    const turn = bot?.turns.find((item) => item.turnId === outcome.turnId);
-    if (!bot || !turn) return;
+    if (!bot) return;
+    const loaded = bot.turns.find((item) => item.turnId === outcome.turnId);
+    const archived = loaded ? undefined : getBridge().findBotTurn(bot.id, outcome.turnId);
+    const pending = store.dirtyHistory.get(bot);
+    const turn = loaded ?? (pending && [...pending].find((item) => item.turnId === outcome.turnId)) ?? archived?.turn;
+    if (!turn) return;
     const container = bot === store.currentBot ? Array.from(document.querySelectorAll<HTMLElement>(".turn"))
       .find((item) => item.dataset.turnId === turn.turnId) : undefined;
     const event = outcome.event;
@@ -619,13 +630,20 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
         const activity = { ...event.activity, id: outcome.id };
         history.push(activity);
         if (container) renderPendingMutation(store, turn, container);
-        if (turn === bot.turns.at(-1)) {
+        if (archived?.latest || turn === bot.turns.at(-1)) {
           bot.activities.push(activity);
           if (bot === store.currentBot) renderActivities(store);
         }
       }
     }
-    if (persistSessions(store)) void getBridge().acknowledgeOutcome(outcome.id).catch(() => undefined);
+    if (!persistSessions(store, bot, turn)) return;
+    if (archived && event.type === "file-change") {
+      if (!bot.olderChangePaths.includes(event.change.path)) bot.olderChangePaths.push(event.change.path);
+      bot.olderChanges = undefined;
+      bot.olderChangesRequest = undefined;
+      if (bot === store.currentBot) renderChanges(store);
+    }
+    void getBridge().acknowledgeOutcome(outcome.id).catch(() => undefined);
   };
 
   return {
@@ -637,7 +655,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     decideLocalAction: (approved) => decideLocalAction(store, approved),
     deleteSelectedHistory: () => deleteSelectedHistory(store, { renderBot, renderNavigation }),
     fillSettings: () => fillSettings(store),
-    persistSessions: (sessions) => persistSessions(store, sessions),
+    persistSessions: (bot, turn) => persistSessions(store, bot, turn),
     refreshStorage: () => refreshStorage(store),
     renderBot,
     renderCommand,
@@ -696,12 +714,33 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     catch (error) { button.disabled = false; setStatus(store, errorText(error), "error"); }
   };
   const learnFromAnswer = (): void => {
-    if (!store.lastAnswer) return;
+    if (!store.lastAnswer && !store.currentBot.hasEarlierAnswer) return;
     actions.switchPage("memory");
     const input = element<HTMLTextAreaElement>("candidate-text");
     input.focus();
   };
 
+  element("older-turns").addEventListener("click", async () => {
+    const bot = store.currentBot;
+    if (bot.before === undefined || store.navigationPending || store.deletingHistory || document.body.classList.contains("task-running")) return;
+    store.navigationPending = true;
+    actions.renderNavigation();
+    const timeline = element("timeline");
+    const fromBottom = timeline.scrollHeight - timeline.scrollTop;
+    const local = element<HTMLInputElement>("local-enabled");
+    const enabled = local.checked;
+    try {
+      await loadBotPage(bot, bot.before);
+      actions.renderBot();
+      local.checked = enabled;
+      timeline.scrollTop = timeline.scrollHeight - fromBottom;
+    } catch (error) {
+      setStatus(store, errorText(error), "error");
+    } finally {
+      store.navigationPending = false;
+      actions.renderNavigation();
+    }
+  });
   registerHomeSprout();
   document.querySelectorAll<HTMLButtonElement>(".tab").forEach((button) => {
     button.addEventListener("click", () => actions.switchPage(button.dataset.page as AppPage));
@@ -970,6 +1009,7 @@ export async function initializeRenderer(store: RendererStore, actions: Workspac
   store.state = await bridge.state();
   const activeId = await loadSessionHistory(store);
   store.currentBot = store.bots.find((bot) => bot.id === activeId) ?? store.bots[0] ?? createBot(store);
+  if (store.currentBot.turnCount) await loadBotPage(store.currentBot);
   Object.assign(store.state, await bridge.selectBot(store.currentBot.id));
   registerEvents(store, actions);
   for (const outcome of await bridge.pendingOutcomes()) actions.applyCommittedOutcome(outcome);
@@ -977,7 +1017,7 @@ export async function initializeRenderer(store: RendererStore, actions: Workspac
   fillSettings(store);
   renderMemory(store);
   actions.renderBot();
-  persistSessions(store);
+  if (store.currentBot.id !== activeId) persistSessions(store);
   void checkSelectedFolder(store, actions.syncWorkspaceControls);
   document.body.dataset.ready = "true";
   document.body.inert = false;

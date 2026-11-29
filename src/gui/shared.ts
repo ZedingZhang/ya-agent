@@ -5,6 +5,7 @@ import type { HistoryEntry, StoredHistoryKind } from "../history";
 import type { LocalAction, LocalActivity } from "../local-tools";
 import type { MemoryCard, MemoryKind, MemoryMatch, MemoryStatus } from "../memory";
 import type { RunResult } from "../orchestrator";
+import type { BotIndex, BotPage, ConversationTurn, HistoryUpdate } from "./transcript";
 import type { BotProfile, ConversationMessage, ImageDetail, WebMode } from "../types";
 import type { Language } from "./controller";
 
@@ -112,6 +113,12 @@ export interface YaBridge {
   revokeFolder(botId: string): Promise<FolderAccess>;
   selectBot(botId: string): Promise<FolderAccess>;
   restoreBotIds(ids: string[]): Promise<string[]>;
+  botIndex(): Promise<BotIndex | undefined>;
+  importBotHistory(legacy: string | null): Promise<BotIndex>;
+  botPage(id: string, before?: number): Promise<BotPage>;
+  olderBotChanges(id: string, before: number): Promise<FileChange[]>;
+  findBotTurn(id: string, turnId: string): { turn: ConversationTurn; latest: boolean } | null;
+  saveBotHistory(update: HistoryUpdate): boolean;
   chooseImages(): Promise<SelectedImage[] | undefined>;
   clearImages(): Promise<void>;
   checkFolder(botId: string): Promise<FolderAccess>;
@@ -132,8 +139,8 @@ export interface YaBridge {
   prunePreview(includeCandidates: boolean): Promise<MemoryCard[]>;
   pruneMemory(includeCandidates: boolean): Promise<MemoryCard[]>;
   clearAudit(): Promise<number>;
-  historyEntries(kind: StoredHistoryKind): Promise<HistoryEntry[]>;
-  deleteHistory(kind: StoredHistoryKind, ids: string[]): Promise<number>;
+  historyEntries(kind: StoredHistoryKind | "chats"): Promise<HistoryEntry[]>;
+  deleteHistory(kind: StoredHistoryKind | "chats", ids: string[]): Promise<number>;
   respondLocalAction(id: string, approved: boolean): void;
   openExternal(url: string): Promise<void>;
   onTaskEvent(listener: (event: TaskEvent) => void): () => void;

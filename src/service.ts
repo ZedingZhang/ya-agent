@@ -150,7 +150,7 @@ export async function runTask(
     options.signal?.throwIfAborted();
     const client = options.clientFactory?.(apiKey, options.signal) ?? new DeepSeekClient(apiKey, undefined, undefined, options.signal);
     const webSearch: ToolHandler = options.webSearch ?? ((arguments_, signal) => search(arguments_, undefined, undefined, signal ?? options.signal));
-    // The desktop sends a bounded history over IPC. Direct callers can also supply the full bot transcript.
+    // The desktop compacts its SQLite transcript in the main process. Direct callers can supply a full history.
     const context = options.botProfile ? { botProfile: options.botProfile, history: compactBotHistory(history, task) } : history;
     result = toa
       ? await toaAgent(client, task, config, toaWorkers, webSearch, images, context, options.signal)

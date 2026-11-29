@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { net, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { app, net, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import type { DeepSeekCredential } from "../../credentials";
 import { DeepSeekClient, type FetchLike } from "../../deepseek";
 import type { ImageFileInfo } from "../../images";
@@ -10,6 +10,7 @@ import { search } from "../../web";
 import { VERSION } from "../../version";
 import { GuiController } from "../controller";
 import type { AppState, CommittedOutcome, TaskEvent } from "../shared";
+import { BotHistoryStore } from "./bot-history";
 import { assertTrustedSender, isTrustedRendererUrl } from "./validators";
 
 export const LOCAL_ACTION_TIMEOUT_MS = 120_000;
@@ -58,6 +59,17 @@ export class DesktopRuntime {
   constructor(createController: (fetcher: FetchLike) => GuiController = createDesktopController) {
     this.electronFetch = createElectronFetch();
     this.controller = createController(this.electronFetch);
+  }
+
+  private historyStore?: BotHistoryStore;
+
+  get botHistory(): BotHistoryStore {
+    return this.historyStore ??= new BotHistoryStore(join(app.getPath("userData"), "bot-history.sqlite"));
+  }
+
+  closeBotHistory(): void {
+    this.historyStore?.close();
+    this.historyStore = undefined;
   }
 
   appState(): AppState {
