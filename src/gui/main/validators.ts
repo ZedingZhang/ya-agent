@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { isReasoningEffort, VALID_MODELS } from "../../config";
 import { isRecord } from "../../guards";
@@ -24,6 +25,12 @@ export function assertTrustedSender(event: IpcMainInvokeEvent, expectedUrl: stri
 export function validBotId(value: unknown): value is string {
   return typeof value === "string" && value === value.trim() && value.length > 0
     && value.length <= 128 && !/[\x00-\x1f\x7f]/u.test(value);
+}
+
+export function restoreBotIds(ids: unknown[]): string[] {
+  const counts = new Map<string, number>();
+  for (const id of ids) if (validBotId(id)) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return ids.map((id) => validBotId(id) && counts.get(id) === 1 ? id : randomUUID());
 }
 
 export function validateTaskOptions(value: unknown): RendererTaskOptions {

@@ -212,13 +212,13 @@ def run(request):
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         memory = Memory(namespace="ya", backend_config={"db_path": str(home / "memory.sqlite")})
     try:
-        with memory.backend.transaction():
-            # Acquire SQLite's writer lock before reading host state. Concurrent
-            # CLI/GUI requests then serialize deduplication, limits and migration.
-            memory.set_meta("ya.write-lock", "1")
-            entries = json.loads(memory.get_meta(STATE_KEY) or "[]")
-            migrate(memory, home, entries)
-            memory.set_meta(STATE_KEY, json.dumps(entries))
+        if memory.get_meta(MIGRATION_KEY) is None:
+            with memory.backend.transaction():
+                # Serialize first access. migrate() checks the marker again under the writer lock.
+                memory.set_meta("ya.write-lock", "1")
+                entries = json.loads(memory.get_meta(STATE_KEY) or "[]")
+                migrate(memory, home, entries)
+                memory.set_meta(STATE_KEY, json.dumps(entries))
         if request["operation"] == "recall":
             # Recall runs outside the writer transaction because Octop gathers
             # sources on worker threads. Only approved, live atoms enter context.
@@ -236,6 +236,10 @@ def run(request):
                         matches.append({"card": card, "score": None})
             return {"result": matches}
         with memory.backend.transaction():
+            if request["operation"] == "list":
+                entries = json.loads(memory.get_meta(STATE_KEY) or "[]")
+                return {"result": dispatch(memory, entries, request)}
+            # Take the writer lock before checking duplicates, limits and card status.
             memory.set_meta("ya.write-lock", "1")
             entries = json.loads(memory.get_meta(STATE_KEY) or "[]")
             result = dispatch(memory, entries, request)

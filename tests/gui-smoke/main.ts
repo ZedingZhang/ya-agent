@@ -20,6 +20,7 @@ import {
 } from "./verify-tasks";
 import {
   captureGuiPage,
+  seedLegacyBots,
   verifyBotIdRecovery,
   verifyBotNavigation,
   verifyFileDiffRendering,
@@ -42,14 +43,16 @@ const runtime = new DesktopRuntime();
 app.whenReady().then(async () => {
   installApplicationMenu(runtime.controller.language);
   registerDesktopIpc(runtime);
+  const seed = await seedLegacyBots(runtime, smokeRoot);
   const window = await createDesktopWindow(runtime, { show: false, smokeTest: true });
+  seed.destroy();
   await verifyRenderer(window);
+  await verifyBotIdRecovery(runtime, window);
   await verifyFileDiffRendering(window);
   await verifyApplicationMenu(runtime, window);
   await verifyBotNavigation(runtime, window, smokeRoot);
   await verifyUnavailableHistory(runtime, window, smokeRoot);
   await verifyPendingFolderChat(runtime, window, smokeRoot);
-  await verifyBotIdRecovery(runtime, window, smokeRoot);
   await verifyTaskHistory(runtime, window);
   await verifyStorageManagement(window);
   await verifyApprovalLifecycle(runtime, window);

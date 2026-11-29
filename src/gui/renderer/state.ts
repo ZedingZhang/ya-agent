@@ -38,6 +38,7 @@ export interface RendererStore {
   activeTurn: ConversationTurn | undefined;
   navigationPending: boolean;
   sessionSaveTimer: number | undefined;
+  dirtyHistory: Map<DesktopBot, Set<ConversationTurn>>;
   drawerPage: DrawerPage | undefined;
   commandLogs: Map<string, CommandLogEntry>;
   activeSettingsTab: SettingsTab;
@@ -82,6 +83,7 @@ export function createRendererStore(): RendererStore {
     activeTurn: undefined,
     navigationPending: false,
     sessionSaveTimer: undefined,
+    dirtyHistory: new Map(),
     drawerPage: undefined,
     commandLogs: new Map(),
     activeSettingsTab: "general",

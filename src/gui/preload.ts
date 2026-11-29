@@ -25,6 +25,13 @@ const bridge: YaBridge = {
   revokeFolder: (botId) => ipcRenderer.invoke("workspace:revoke", botId),
   selectBot: (botId) => ipcRenderer.invoke("bot:select", botId),
   restoreBotIds: (ids) => ipcRenderer.invoke("bot:restore-ids", ids),
+  botIndex: () => ipcRenderer.invoke("bot-history:index"),
+  importBotHistory: (legacy) => ipcRenderer.invoke("bot-history:import", legacy),
+  botPage: (id, before) => ipcRenderer.invoke("bot-history:page", id, before),
+  olderBotChanges: (id, before) => ipcRenderer.invoke("bot-history:changes", id, before),
+  findBotTurn: (id, turnId) => ipcRenderer.sendSync("bot-history:find-turn", id, turnId),
+  // A window can unload immediately after a save or dispatch a file approval in the same event.
+  saveBotHistory: (update) => ipcRenderer.sendSync("bot-history:save", update),
   chooseImages: () => ipcRenderer.invoke("images:choose"),
   clearImages: () => ipcRenderer.invoke("images:clear"),
   checkFolder: (botId) => ipcRenderer.invoke("workspace:check", botId),

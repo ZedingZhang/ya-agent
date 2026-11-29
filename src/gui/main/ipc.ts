@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { dialog, ipcMain, shell } from "electron";
+import { app, dialog, ipcMain, shell } from "electron";
+import { compactBotHistory } from "../../bot-history";
 import { loginDeepSeek, logoutDeepSeek } from "../../account";
 import { isVisionModel, ModelConfig, VALID_MODELS } from "../../config";
 import { isRecord } from "../../guards";
@@ -11,6 +12,7 @@ import { installApplicationMenu } from "../menu";
 import type { SelectedImage, TaskEvent, TaskTransportEvent } from "../shared";
 import { DesktopRuntime, LOCAL_ACTION_TIMEOUT_MS } from "./runtime";
 import {
+  restoreBotIds,
   validateSettings,
   validateTaskOptions,
   validateWorkspaceModelSelection,
@@ -61,11 +63,7 @@ function registerWorkspaceIpc(runtime: DesktopRuntime): void {
   ipcMain.handle("bot:restore-ids", (event, ids: unknown) => {
     runtime.assertTrustedSender(event);
     if (!Array.isArray(ids)) throw new Error("Invalid bot history.");
-    const counts = new Map<string, number>();
-    for (const id of ids) {
-      if (validBotId(id)) counts.set(id, (counts.get(id) ?? 0) + 1);
-    }
-    return ids.map((id: unknown) => validBotId(id) && counts.get(id) === 1 ? id : randomUUID());
+    return restoreBotIds(ids);
   });
 
   ipcMain.handle("workspace:revoke", (event, botId: unknown) => {
@@ -116,6 +114,43 @@ function registerWorkspaceIpc(runtime: DesktopRuntime): void {
   ipcMain.handle("images:clear", (event) => {
     runtime.assertTrustedSender(event);
     runtime.selectedImages.clear();
+  });
+}
+
+function registerBotHistoryIpc(runtime: DesktopRuntime): void {
+  app.on("will-quit", () => runtime.closeBotHistory());
+  ipcMain.handle("bot-history:index", (event) => {
+    runtime.assertTrustedSender(event);
+    return runtime.botHistory.index();
+  });
+  ipcMain.handle("bot-history:import", (event, legacy: unknown) => {
+    runtime.assertTrustedSender(event);
+    if (legacy !== null && typeof legacy !== "string") throw new Error("Invalid legacy bot history.");
+    return runtime.botHistory.importLegacy(legacy);
+  });
+  ipcMain.handle("bot-history:page", (event, id: unknown, before?: number) => {
+    runtime.assertTrustedSender(event);
+    if (!validBotId(id) || (before !== undefined && !Number.isSafeInteger(before))) throw new Error("Invalid history cursor.");
+    return runtime.botHistory.page(id, before);
+  });
+  ipcMain.handle("bot-history:changes", (event, id: unknown, before: number) => {
+    runtime.assertTrustedSender(event);
+    if (!validBotId(id) || !Number.isSafeInteger(before)) throw new Error("Invalid history cursor.");
+    return runtime.botHistory.olderChanges(id, before);
+  });
+  ipcMain.on("bot-history:find-turn", (event, id: unknown, turnId: unknown) => {
+    try {
+      runtime.assertTrustedSender(event);
+      if (!validBotId(id) || !validBotId(turnId)) throw new Error("Invalid turn ID.");
+      event.returnValue = runtime.botHistory.findTurn(id, turnId) ?? null;
+    } catch { event.returnValue = null; }
+  });
+  ipcMain.on("bot-history:save", (event, update) => {
+    try {
+      runtime.assertTrustedSender(event);
+      runtime.botHistory.save(update);
+      event.returnValue = true;
+    } catch { event.returnValue = false; }
   });
 }
 
@@ -191,6 +226,10 @@ function registerTaskIpc(runtime: DesktopRuntime): void {
     if (runtime.activeLoginPromise) throw new Error("Finish or cancel DeepSeek sign-in before starting a task.");
     if (runtime.taskRunning) throw new Error("A task is already running.");
     const options = validateTaskOptions(raw);
+    if (options.botProfile && options.sessionId && isRecord(raw) && raw.history === undefined) {
+      runtime.controller.assertActiveBot(options.sessionId);
+      options.history = compactBotHistory(runtime.botHistory.messages(options.sessionId), options.task);
+    }
     ++runtime.folderSelectionRevision;
     runtime.taskRunning = true;
     const taskController = new AbortController();
@@ -331,14 +370,29 @@ function registerMemoryAndHistoryIpc(runtime: DesktopRuntime): void {
   });
   ipcMain.handle("history:list", (event, kind: unknown) => {
     runtime.assertTrustedSender(event);
+    if (kind === "chats") {
+      if (runtime.botHistory.needsDates()) {
+        let tasks;
+        try { tasks = listStoredHistory("tasks"); } catch { /* Leave unlinked dates available for manual review. */ }
+        if (tasks) runtime.botHistory.restoreDates(tasks);
+      }
+      return runtime.botHistory.entries();
+    }
     if (kind !== "tasks" && kind !== "audit") throw new Error("Invalid history category.");
-    return listStoredHistory(kind);
+    const entries = listStoredHistory(kind);
+    if (kind === "tasks") runtime.botHistory.restoreDates(entries);
+    return entries;
   });
   ipcMain.handle("history:delete", (event, kind: unknown, ids: unknown) => {
     runtime.assertTrustedSender(event);
-    if (kind !== "tasks" && kind !== "audit") throw new Error("Invalid history category.");
+    if (kind !== "chats" && kind !== "tasks" && kind !== "audit") throw new Error("Invalid history category.");
     if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128)) {
       throw new Error("Invalid history selection.");
+    }
+    if (kind === "chats") {
+      if (runtime.taskRunning) throw new Error("Finish the running task before deleting bot history.");
+      if (!ids.every((id) => /^[1-9]\d*$/u.test(id))) throw new Error("Invalid turn selection.");
+      return runtime.botHistory.deleteEntries(ids);
     }
     return deleteStoredHistory(kind, ids);
   });
@@ -353,6 +407,7 @@ function registerMemoryAndHistoryIpc(runtime: DesktopRuntime): void {
 
 export function registerDesktopIpc(runtime: DesktopRuntime): void {
   registerWorkspaceIpc(runtime);
+  registerBotHistoryIpc(runtime);
   registerSettingsAndAccountIpc(runtime);
   registerTaskIpc(runtime);
   registerMemoryAndHistoryIpc(runtime);

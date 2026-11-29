@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createFileChange } from "../src/file-diff";
 import { diffDisplayLines, fileChangeText } from "../src/gui/renderer/diff-view";
 import { interpolate, translate } from "../src/gui/renderer/i18n";
-import { savedActivities, validSavedCommand, validSavedFileChange } from "../src/gui/renderer/sessions";
+import { savedActivities, validSavedCommand, validSavedFileChange } from "../src/gui/transcript";
 import { rankSettingsSearch, settingsSearchCatalog } from "../src/gui/renderer/settings";
 
 describe("GUI renderer modules", () => {

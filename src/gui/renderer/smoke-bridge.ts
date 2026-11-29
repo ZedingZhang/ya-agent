@@ -1,7 +1,8 @@
 import { getMarkdownRenderer, setMarkdownRenderer } from "./answer-view";
 import { diffDisplayLines, fileChangeCard, fileChangeText } from "./diff-view";
 import { element, errorText, getBridge } from "./dom";
-import { createBot, SESSION_STORAGE_KEY, validSavedFileChange } from "./sessions";
+import { validSavedFileChange } from "../transcript";
+import { createBot, SESSION_STORAGE_KEY } from "./sessions";
 import { t, type RendererStore } from "./state";
 import type { FileChange } from "./types";
 import type { WorkspaceActions } from "./workspace";

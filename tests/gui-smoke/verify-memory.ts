@@ -7,7 +7,8 @@ async function verifyMemoryUnavailable(runtime: DesktopRuntime, window: BrowserW
   await window.webContents.executeJavaScript(`(() => {
     currentBot.turns.push({ task: 'PostgreSQL 索引', images: [], answer: 'Saved memory-outage answer',
       status: 'complete', commands: [], changes: [] });
-    persistSessions();
+    currentBot.turnCount++;
+    persistSessions(currentBot, currentBot.turns.at(-1));
   })()`);
   const originalPython = process.env.YA_MEMORY_PYTHON;
   try {

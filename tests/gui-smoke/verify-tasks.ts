@@ -23,9 +23,11 @@ export async function verifyStorageManagement(window: BrowserWindow): Promise<vo
     const turn = (task, createdAt) => ({ task, createdAt, images: [], answer: task, status: 'complete', commands: [], changes: [] });
     fixture.turns.push(turn('undated'), turn('previous day', new Date(2004, 3, 3, 23, 59, 59).getTime()),
       { ...turn('midnight'), taskId: '${legacyTask.id}' }, turn('late', new Date(2004, 3, 4, 23, 59, 59, 999).getTime()));
+    fixture.turnCount = fixture.turns.length;
     fixture.draft = 'Keep this draft';
     fixture.activities.push({ operation: 'read', paths: ['old.txt'], status: 'success' });
     try {
+      for (const turn of fixture.turns) persistSessions(fixture, turn);
       await selectBot(fixture);
       element('settings-tab').click();
       document.querySelector('[data-settings-tab="storage"]').click();
@@ -45,8 +47,9 @@ export async function verifyStorageManagement(window: BrowserWindow): Promise<vo
       if (!prompted || fixture.turns.length !== 4) throw new Error('Cancelled deletion changed chat history.');
       window.confirm = () => true;
       await deleteSelectedHistory();
-      const saved = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)).sessions.find((bot) => bot.id === fixture.id);
-      if (saved.turns.map((entry) => entry.task).join('|') !== 'undated|previous day' || saved.activities.length
+      const saved = (await bridge.botIndex()).bots.find((bot) => bot.id === fixture.id);
+      const { turns } = await bridge.botPage(fixture.id);
+      if (turns.map((entry) => entry.task).join('|') !== 'undated|previous day' || saved.activities.length
         || saved.draft !== fixture.draft || saved.instructions !== fixture.instructions || !element('storage-delete').disabled
         || document.querySelectorAll('#timeline .turn').length !== 2) throw new Error('Cleanup did not persist the expected turns and bot profile.');
       for (const kind of ['tasks', 'audit']) {
@@ -198,8 +201,17 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
 
 export async function verifyApprovalLifecycle(runtime: DesktopRuntime, window: BrowserWindow): Promise<void> {
   const language = await window.webContents.executeJavaScript("state.language") as Language;
+  const save = runtime.botHistory.save;
   try {
     for (const locale of LANGUAGES) {
+      let failOnce = true;
+      runtime.botHistory.save = function (update) {
+        if (failOnce && update.bots.some((bot) => bot.turns.some((turn) => turn.task === "approval"))) {
+          failOnce = false;
+          throw new Error("Simulated chat storage failure");
+        }
+        save.call(this, update);
+      };
       const expiredId = `smoke-expired-${locale}`;
       const acceptedId = `smoke-accepted-${locale}`;
       await window.webContents.executeJavaScript(`
@@ -222,15 +234,11 @@ export async function verifyApprovalLifecycle(runtime: DesktopRuntime, window: B
         actionExpired = false; renderPendingAction(); setStatus(t('waiting'), 'busy');
         activeTurn = { turnId: crypto.randomUUID(), task: 'approval', answer: '', images: [], status: 'running', commands: [], changes: [] };
         currentBot.turns.push(activeTurn);
-        const save = Storage.prototype.setItem;
-        try {
-          Storage.prototype.setItem = () => { throw new DOMException('quota', 'QuotaExceededError'); };
-          decideLocalAction(true);
-          if (pendingAction.responding || document.querySelector('#app-status').textContent !== t('historySaveError')) return false;
-        } finally { Storage.prototype.setItem = save; }
+        decideLocalAction(true);
+        if (pendingAction.responding || document.querySelector('#app-status').textContent !== t('historySaveError')) return false;
         setStatus(t('waiting'), 'busy');
         decideLocalAction(true);
-        currentBot.turns.pop();
+        currentBot.turnCount++;
         activeTurn = undefined;
         persistSessions();
         const awaitsAck = pendingAction?.id === ${JSON.stringify(acceptedId)} && pendingAction.responding
@@ -250,6 +258,7 @@ export async function verifyApprovalLifecycle(runtime: DesktopRuntime, window: B
       if (!accepted) throw new Error(`Accepted approval acknowledgement was not displayed (${locale}).`);
     }
   } finally {
+    runtime.botHistory.save = save;
     await window.webContents.executeJavaScript(`pendingAction = undefined; actionExpired = false; setRunning(false);
       state.language = ${JSON.stringify(language)}; applyLanguage(); renderPendingAction(); setStatus(t('done'));`);
   }
@@ -467,6 +476,8 @@ export async function verifyConversationContext(runtime: DesktopRuntime, window:
       }
       currentBot.turns.push({ task: 'Interrupted request', answer: 'Incomplete reply that must not be replayed',
         status: 'interrupted', images: [], commands: [], changes: [] });
+      currentBot.turnCount++;
+      persistSessions(currentBot, currentBot.turns.at(-1));
       const other = createBot({ title: 'Research', instructions: '' });
       await selectBot(other);
       document.querySelector('#task-input').value = 'Unrelated session';
@@ -505,12 +516,21 @@ export async function verifyConversationContext(runtime: DesktopRuntime, window:
     }
 
     const archived = "Background. ".repeat(300) + "Sundial needs 73 hours." + " Other notes.".repeat(300);
-    await window.webContents.executeJavaScript(`(() => {
+    const archiveId = await window.webContents.executeJavaScript(`(() => {
       const turn = { status: 'complete', images: [], commands: [], changes: [] };
-      currentBot.turns.push({ ...turn, task: 'Estimate the project', answer: ${JSON.stringify(archived)} });
-      for (let n = 0; n < 80; n++) {
-        currentBot.turns.push({ ...turn, task: 'Daily log ' + n, answer: 'Routine entry. '.repeat(100) });
+      const archived = { ...turn, turnId: crypto.randomUUID(), task: 'Estimate the project', answer: ${JSON.stringify(archived)} };
+      const turns = [archived, ...Array.from({ length: 80 }, (_, n) => ({
+        ...turn, turnId: crypto.randomUUID(), task: 'Daily log ' + n, answer: 'Routine entry. '.repeat(100),
+      }))];
+      if (!bridge.saveBotHistory({ activeId: currentBot.id, sidebarCollapsed: false, bots: [{ profile: currentBot, turns }] })) {
+        throw new Error('Could not seed bot history.');
       }
+      return archived.turnId;
+    })()`) as string;
+    await window.loadFile(runtime.rendererFile);
+    await verifyRenderer(window);
+    await window.webContents.executeJavaScript(`(() => {
+      if (currentBot.turns.some((turn) => turn.turnId === ${JSON.stringify(archiveId)})) throw new Error('Archived turn was on screen.');
       document.querySelector('#local-enabled').checked = false;
       document.querySelector('#web-mode').value = 'off';
       document.querySelector('#task-input').value = ${JSON.stringify(revisit)};
@@ -519,12 +539,12 @@ export async function verifyConversationContext(runtime: DesktopRuntime, window:
     const wireHistory = JSON.stringify(requests.at(-1)?.slice(2, -1));
     if (!forwarded || JSON.stringify(forwarded) !== wireHistory || Buffer.byteLength(wireHistory) > BOT_HISTORY_BYTES
       || !wireHistory.includes("Sundial needs 73 hours.") || !wireHistory.includes("Daily log 79")) {
-      throw new Error("A long bot request lost relevant context or exceeded its history budget across IPC or inference.");
+      throw new Error("A long bot request lost relevant context or exceeded its history budget before inference.");
     }
     await window.loadFile(runtime.rendererFile);
     await verifyRenderer(window);
     const savedOriginal = await window.webContents.executeJavaScript(
-      "currentBot.turns.find((turn) => turn.task === 'Estimate the project')?.answer",
+      `bridge.findBotTurn(currentBot.id, ${JSON.stringify(archiveId)})?.turn.answer`,
     );
     if (savedOriginal !== archived) throw new Error("Compacting a request changed the bot's saved transcript.");
   } finally {
@@ -623,9 +643,10 @@ export async function verifyReloadDuringTask(runtime: DesktopRuntime, window: Br
         event: { type: 'activity', activity: source.activities[0] } };
       applyCommittedOutcome(outcome);
       applyCommittedOutcome({ ...outcome, id: crypto.randomUUID(), event: { type: 'file-change', change: turn.changes[0] } });
-      const saved = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)).sessions.find((bot) => bot.id === source.id);
-      const durable = saved.activities.length === 2 && saved.turns.at(-1).changes.length === 1
-        && saved.turns.at(-1).changes[0].id === turn.changes[0].id;
+      const saved = (await bridge.botIndex()).bots.find((bot) => bot.id === source.id);
+      const { turns } = await bridge.botPage(source.id);
+      const durable = saved.activities.length === 2 && turns.at(-1).changes.length === 1
+        && turns.at(-1).changes[0].id === turn.changes[0].id;
       const isolated = currentBot.id === '${fixture.nextId}' && currentBot.activities.length === 0
         && currentBot.turns.length === 0 && pendingAction === undefined && document.querySelector('#stop-button').hidden;
       document.querySelector('#local-enabled').checked = false;

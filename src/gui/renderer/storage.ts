@@ -1,6 +1,6 @@
 import { element, errorText, formatBytes, getBridge } from "./dom";
 import { interpolate } from "./i18n";
-import { persistSessions, restoreTurnDates } from "./sessions";
+import { loadBotPage, persistSessions } from "./sessions";
 import { t, type RendererStore } from "./state";
 import { setStatus } from "./status";
 import type { StorageItem, StoredHistoryKind } from "./types";
@@ -70,24 +70,7 @@ export async function refreshStorage(store: RendererStore): Promise<void> {
   store.storageError = "";
   renderStorage(store);
   try {
-    let items: StorageItem[];
-    if (kind === "chats") {
-      if (store.bots.some((bot) => bot.turns.some((turn) => turn.taskId && turn.createdAt === undefined))) {
-        // Chat history is still manageable if the separate task store is unavailable.
-        restoreTurnDates(store, await getBridge().historyEntries("tasks").catch(() => []));
-      }
-      const encoder = new TextEncoder();
-      items = store.bots.flatMap((bot) => bot.turns.filter((turn) => turn.status !== "running").map((turn) => ({
-        id: turn,
-        timestamp: turn.createdAt ?? null,
-        bytes: encoder.encode(JSON.stringify(turn)).length
-          + (turn === bot.turns.at(-1) ? encoder.encode(JSON.stringify(bot.activities)).length - 2 : 0),
-      })));
-    } else {
-      const entries = await getBridge().historyEntries(kind);
-      if (kind === "tasks") restoreTurnDates(store, entries);
-      items = entries;
-    }
+    const items = await getBridge().historyEntries(kind);
     if (request === store.storageRequest) store.storageItems = items;
   } catch (error) {
     if (request === store.storageRequest) store.storageError = errorText(error);
@@ -95,28 +78,25 @@ export async function refreshStorage(store: RendererStore): Promise<void> {
   if (request === store.storageRequest) renderStorage(store);
 }
 
-export function deleteConversationTurns(
-  store: RendererStore,
-  selected: StorageItem[],
-  callbacks: StorageCallbacks,
-): number {
-  const turns = new Set(selected.map((item) => item.id));
-  const next = store.bots.map((bot) => {
-    const kept = bot.turns.filter((turn) => !turns.has(turn));
-    if (kept.length === bot.turns.length) return bot;
-    return { ...bot, turns: kept, activities: kept.at(-1) === bot.turns.at(-1) ? bot.activities : [] };
-  });
-  if (!persistSessions(store, next)) throw new Error(t(store, "historySaveError"));
-  // Keep bot references used by navigation and any open editor.
-  const currentChanged = next[store.bots.indexOf(store.currentBot)] !== store.currentBot;
-  next.forEach((bot, index) => Object.assign(store.bots[index]!, bot));
-  if (currentChanged) {
-    const local = element<HTMLInputElement>("local-enabled").checked;
-    callbacks.renderBot();
-    element<HTMLInputElement>("local-enabled").checked = local;
+async function reloadChatHistory(store: RendererStore, callbacks: StorageCallbacks): Promise<void> {
+  const index = await getBridge().botIndex();
+  if (!index) throw new Error(t(store, "historySaveError"));
+  for (const info of index.bots) {
+    const bot = store.bots.find((item) => item.id === info.id);
+    if (!bot || bot.turnCount === info.turnCount) continue;
+    bot.turnCount = info.turnCount;
+    bot.activities = info.activities;
+    bot.turns = [];
+    bot.before = undefined;
+    bot.olderChanges = undefined;
+    if (bot === store.currentBot) {
+      await loadBotPage(bot);
+      const local = element<HTMLInputElement>("local-enabled").checked;
+      callbacks.renderBot();
+      element<HTMLInputElement>("local-enabled").checked = local;
+    }
   }
   callbacks.renderNavigation();
-  return turns.size;
 }
 
 export async function deleteSelectedHistory(store: RendererStore, callbacks: StorageCallbacks): Promise<void> {
@@ -137,8 +117,9 @@ export async function deleteSelectedHistory(store: RendererStore, callbacks: Sto
   store.deletingHistory = true;
   renderStorage(store);
   try {
-    const count = kind === "chats" ? deleteConversationTurns(store, selected, callbacks)
-      : await getBridge().deleteHistory(kind, selected.flatMap(({ id }) => typeof id === "string" ? [id] : []));
+    if (kind === "chats" && !persistSessions(store)) return;
+    const count = await getBridge().deleteHistory(kind, selected.map(({ id }) => id));
+    if (kind === "chats") await reloadChatHistory(store, callbacks);
     setStatus(store, interpolate(t(store, "historyDeleted"), { count }));
   } catch (error) {
     setStatus(store, errorText(error), "error");

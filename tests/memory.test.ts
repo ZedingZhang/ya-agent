@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { spawn, spawnSync } from "node:child_process";
 import {
   MAX_MEMORY_CARDS,
@@ -49,6 +50,18 @@ describe("long-term memory", { timeout: 30_000 }, () => {
   function approve(text: string, kind: MemoryKind = "procedure"): MemoryCard {
     return setStatus(createCandidate(text, "evidence", kind).id, "approved");
   }
+
+  it("lists and recalls approved cards without rewriting Ya metadata after migration", () => {
+    const card = approve("Prefer Python for automation", "preference");
+    const db = new DatabaseSync(memoryPath());
+    try {
+      db.exec(`CREATE TRIGGER reject_host_rewrites BEFORE INSERT ON ya_meta
+        WHEN NEW.key IN ('ya.write-lock', 'ya.cards.v1', 'ya.memory-json.v1')
+        BEGIN SELECT RAISE(ABORT, 'unexpected metadata write'); END`);
+      expect(listCards("approved").map(({ id }) => id)).toEqual([card.id]);
+      expect(selectRelevantCards("Python automation").map(({ card }) => card.id)).toEqual([card.id]);
+    } finally { db.close(); }
+  });
 
   it("deduplicates normalized active cards", () => {
     const first = createCandidate("Cafe\u0301   workflow", "evidence");

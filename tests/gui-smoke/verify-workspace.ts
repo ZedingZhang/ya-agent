@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { dialog, nativeTheme, type BrowserWindow } from "electron";
+import { BrowserWindow, dialog, nativeTheme } from "electron";
 import { createFileChange } from "../../dist/typescript/file-diff";
 import { GuiController, LANGUAGES, type Language } from "../../dist/typescript/gui/controller";
 import { DesktopRuntime } from "../../dist/typescript/gui/main/runtime";
@@ -281,6 +281,8 @@ export async function verifyBotNavigation(runtime: DesktopRuntime, window: Brows
     delete source.instructions; // Legacy v1 records have no bot profile instructions.
     source.draft = '';
     source.activities = [{ operation: 'read', paths: ['src/gui/index.html'], status: 'success' }];
+    source.turnCount = source.turns.length;
+    persistSessions(source, source.turns.at(-1));
     await selectBot(source);
     const transcriptRestored = document.querySelector('#timeline').textContent.includes('Bot navigation')
       && document.querySelector('#timeline .command-run').textContent.includes('Checks passed')
@@ -434,7 +436,8 @@ export async function verifyUnavailableHistory(runtime: DesktopRuntime, window: 
     renderBot();
     document.querySelector('#task-input').value = 'Saved draft';
     document.querySelector('#task-input').dispatchEvent(new Event('input'));
-    persistSessions();
+    currentBot.turnCount++;
+    persistSessions(currentBot, currentBot.turns.at(-1));
     return { originalId, archivedId: currentBot.id };
   })()`) as { originalId: string; archivedId: string };
   const originalController = runtime.controller;
@@ -590,55 +593,57 @@ export async function verifyPendingFolderChat(runtime: DesktopRuntime, window: B
   }
 }
 
-export async function verifyBotIdRecovery(runtime: DesktopRuntime, window: BrowserWindow, root: string): Promise<void> {
-  const originalId = await window.webContents.executeJavaScript(`(() => {
-    const original = currentBot.id;
-    currentBot = createBot({ title: 'Recovered bot', instructions: 'Keep the draft' });
-    currentBot.id = '';
-    document.querySelector('#task-input').value = 'Draft to recover';
-    return original;
+// Seed Chromium's old storage before a production renderer opens the new database.
+export async function seedLegacyBots(runtime: DesktopRuntime, root: string): Promise<BrowserWindow> {
+  const seed = new BrowserWindow({ show: false, webPreferences: { sandbox: true, nodeIntegration: false } });
+  await seed.loadFile(runtime.rendererFile);
+  runtime.controller.activeBotId = "duplicate";
+  await runtime.controller.grantFolder("duplicate", root);
+  const change = createFileChange("archived.txt", "before", "after", "edit");
+  await seed.webContents.executeJavaScript(`(() => {
+    const base = { updatedAt: 1, instructions: '', draft: '', turns: [], activities: [] };
+    const turns = Array.from({ length: 120 }, (_, i) => ({ task: 'legacy ' + i, answer: 'answer ' + i,
+      status: 'complete', images: [], commands: [], changes: i === 0 ? [${JSON.stringify(change)}] : [] }));
+    localStorage.setItem('ya.desktop.sessions.v1', JSON.stringify({ activeId: '', sessions: [
+      { ...base, id: 'original', title: 'Ya' },
+      { ...base, id: '', title: 'Recovered bot', draft: 'Saved draft', instructions: 'Keep the draft', turns },
+      { ...base, id: 'duplicate', title: 'Damaged owner', turns: null },
+      { ...base, id: 'duplicate', title: 'Surviving bot', draft: 'Second draft' },
+    ] }));
+  })()`);
+  return seed;
+}
+
+export async function verifyBotIdRecovery(runtime: DesktopRuntime, window: BrowserWindow): Promise<void> {
+  const repaired = await window.webContents.executeJavaScript(`(async () => {
+    if (currentBot.title !== 'Recovered bot' || currentBot.instructions !== 'Keep the draft' || currentBot.draft !== 'Saved draft'
+      || currentBot.turnCount !== 120 || currentBot.turns.length !== 50 || currentBot.turns[0].task !== 'legacy 70'
+      || document.querySelectorAll('#timeline .turn').length !== 50 || localStorage.getItem(SESSION_STORAGE_KEY) !== null) return false;
+    if (document.querySelector('#changes-count').textContent !== '1') return false;
+    setDrawer('changes');
+    const deadline = Date.now() + 3000;
+    while (!document.querySelector('#change-list').textContent.includes('archived.txt') && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    if (!document.querySelector('#change-list').textContent.includes('archived.txt')) return false;
+    setDrawer(undefined);
+    document.querySelector('#older-turns').click();
+    while (navigationPending) await new Promise((resolve) => setTimeout(resolve, 10));
+    if (currentBot.turns.length !== 100 || currentBot.turns[0].task !== 'legacy 20' || currentBot.draft !== 'Saved draft') return false;
+    if (bots.some((bot) => bot.title === 'Damaged owner')) return false;
+    const survivor = bots.find((bot) => bot.title === 'Surviving bot');
+    if (!survivor || survivor.id === 'duplicate') return false;
+    const owner = currentBot;
+    await selectBot(survivor);
+    if (state.workspace || document.querySelector('#task-input').value !== 'Second draft') return false;
+    await selectBot(owner);
+    return owner.id;
   })()`) as string;
-  await window.loadFile(runtime.rendererFile);
-  await verifyRenderer(window);
-  const repaired = await window.webContents.executeJavaScript(`currentBot.title === 'Recovered bot'
-    && currentBot.instructions === 'Keep the draft' && currentBot.draft === 'Draft to recover'
-    && !state.workspace && currentBot.id`) as string;
-  if (!validBotId(repaired)) throw new Error("The active bot's invalid ID prevented history recovery.");
+  if (!validBotId(repaired)) throw new Error("Legacy migration lost a profile, draft or transcript page.");
   await window.loadFile(runtime.rendererFile);
   await verifyRenderer(window);
   if (await window.webContents.executeJavaScript("currentBot.id") !== repaired) throw new Error("The repaired ID was not saved.");
-  await runtime.controller.grantFolder(repaired, root);
-  const damagedId = await window.webContents.executeJavaScript(`(async () => {
-    const copy = createBot({ title: 'Second recovered bot', instructions: '' });
-    copy.id = currentBot.id;
-    copy.draft = 'Second draft';
-    const owner = createBot({ title: 'Damaged owner', instructions: '' });
-    await selectBot(owner);
-    const survivor = createBot({ title: 'Surviving bot', instructions: '' });
-    survivor.id = owner.id;
-    survivor.draft = 'Surviving draft';
-    delete owner.turns;
-    persistSessions();
-    return owner.id;
-  })()`) as string;
-  await runtime.controller.grantFolder(damagedId, root);
-  await window.loadFile(runtime.rendererFile);
-  await verifyRenderer(window);
-  const recovered = await window.webContents.executeJavaScript(`(async () => {
-    if (currentBot.title !== 'Surviving bot' || bots.some((bot) => bot.title === 'Damaged owner')) return false;
-    for (const [title, draft] of [['Recovered bot', 'Draft to recover'], ['Second recovered bot', 'Second draft'], ['Surviving bot', 'Surviving draft']]) {
-      const bot = bots.find((entry) => entry.title === title);
-      if (!bot || [${JSON.stringify(repaired)}, ${JSON.stringify(damagedId)}].includes(bot.id)) return false;
-      await selectBot(bot);
-      if (state.workspace || document.querySelector('#task-input').value !== draft) return false;
-    }
-    const original = bots.find((bot) => bot.id === ${JSON.stringify(originalId)});
-    await selectBot(original);
-    bots = bots.filter((bot) => !['Recovered bot', 'Second recovered bot', 'Surviving bot'].includes(bot.title));
-    persistSessions();
-    return currentBot === original;
-  })()`);
-  if (!recovered) throw new Error("Restoring duplicate IDs lost a draft or assigned the old folder grant.");
+  await window.webContents.executeJavaScript("selectBot(bots.find((bot) => bot.id === 'original'))");
 }
 
 /** YA_SMOKE_CAPTURE=<file> writes a PNG; YA_SMOKE_CAPTURE_PAGE=changes also opens the diff drawer. */

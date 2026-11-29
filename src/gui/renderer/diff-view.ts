@@ -1,10 +1,12 @@
-import { element } from "./dom";
+import { element, errorText, getBridge } from "./dom";
+import { setStatus } from "./status";
 import { interpolate, translate } from "./i18n";
 import { t, type RendererStore } from "./state";
 import type { DiffDisplayLine, FileChange, Language } from "./types";
 
 export function botChanges(store: RendererStore): FileChange[] {
-  return store.currentBot?.turns.flatMap((turn) => turn.changes ?? []) ?? [];
+  const bot = store.currentBot;
+  return bot ? [...(bot.olderChanges ?? []), ...bot.turns.flatMap((turn) => turn.changes ?? [])] : [];
 }
 
 export function diffDisplayLines(change: FileChange, language: Language = "en"): DiffDisplayLine[] {
@@ -163,9 +165,23 @@ export function fileChangeCard(store: RendererStore, change: FileChange, open = 
 }
 
 export function renderChanges(store: RendererStore): void {
+  const bot = store.currentBot;
+  const before = bot?.before;
+  if (store.drawerPage === "changes" && before !== undefined && bot.olderChangePaths.length
+    && !bot.olderChanges && !bot.olderChangesRequest) {
+    const request = getBridge().olderBotChanges(bot.id, before);
+    bot.olderChangesRequest = request;
+    void request.then((changes) => {
+      if (bot.olderChangesRequest !== request) return;
+      bot.olderChanges = changes;
+      if (store.currentBot === bot) renderChanges(store);
+    }).catch((error: unknown) => {
+      if (store.currentBot === bot && bot.olderChangesRequest === request) setStatus(store, errorText(error), "error");
+    }).finally(() => { if (bot.olderChangesRequest === request) bot.olderChangesRequest = undefined; });
+  }
   const changes = botChanges(store);
   const count = element<HTMLSpanElement>("changes-count");
-  const files = new Set(changes.map((change) => change.path)).size;
+  const files = new Set([...(bot?.olderChangePaths ?? []), ...changes.map((change) => change.path)]).size;
   count.hidden = files === 0;
   count.textContent = String(files);
   element<HTMLDivElement>("changes-summary").textContent = changes.length === 0 ? ""
