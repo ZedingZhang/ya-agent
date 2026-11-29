@@ -1,4 +1,5 @@
 import { assertImageInputSupported, ModelConfig } from "./config";
+import { compactBotHistory } from "./bot-history";
 import { DeepSeekClient } from "./deepseek";
 import { assertImageCount } from "./images";
 import type { TaskWorkspace } from "./local";
@@ -149,7 +150,8 @@ export async function runTask(
     options.signal?.throwIfAborted();
     const client = options.clientFactory?.(apiKey, options.signal) ?? new DeepSeekClient(apiKey, undefined, undefined, options.signal);
     const webSearch: ToolHandler = options.webSearch ?? ((arguments_, signal) => search(arguments_, undefined, undefined, signal ?? options.signal));
-    const context = options.botProfile ? { botProfile: options.botProfile, history } : history;
+    // The desktop sends a bounded history over IPC. Direct callers can also supply the full bot transcript.
+    const context = options.botProfile ? { botProfile: options.botProfile, history: compactBotHistory(history, task) } : history;
     result = toa
       ? await toaAgent(client, task, config, toaWorkers, webSearch, images, context, options.signal)
       : await singleAgent(

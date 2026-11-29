@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { BOT_HISTORY_BYTES } from "../src/bot-history";
 import { ModelConfig } from "../src/config";
 import { DeepSeekClient, type FetchLike } from "../src/deepseek";
 import { GuiController } from "../src/gui/controller";
@@ -135,6 +136,30 @@ describe("conversation context in model requests", () => {
     });
     expect(requests).toHaveLength(2);
     for (const messages of requests) expect(messages.slice(1)).toEqual([...history, { role: "user", content: "继续" }]);
+  });
+
+  it("sends the same compact bot history to ToA workers, synthesis and the evidence follow-up", async () => {
+    const requests: ChatMessage[][] = [];
+    const fetcher: FetchLike = async (_input, init) => {
+      requests.push(JSON.parse(String(init?.body)).messages);
+      const content = requests.length === 3 ? "Draft [ICM_GAP]" : "Evidence";
+      return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content } }] }));
+    };
+    const botProfile = { name: "Reviewer", instructions: "Quote the original wording." };
+    const images = [{ type: "file", file_id: "current-chart" }] as const;
+    const task = "Review the chart";
+    await runTask("test-key", task, new ModelConfig(), {
+      botProfile, history: [{ role: "user", content: "Archive the findings" }, { role: "assistant", content: "Earlier work. ".repeat(6_000) }, ...history],
+      toa: true, images: [...images], clientFactory: (key) => new DeepSeekClient(key, fetcher),
+    });
+    expect(requests).toHaveLength(4);
+    for (const messages of requests) {
+      expect(messages[0]?.role).toBe("system");
+      expect(messages[1]).toEqual({ role: "user", content: `Bot profile: ${JSON.stringify(botProfile)}` });
+      expect(messages.slice(2)).toEqual(requests[0]!.slice(2));
+      expect(Buffer.byteLength(JSON.stringify(messages.slice(2, -1)))).toBeLessThanOrEqual(BOT_HISTORY_BYTES);
+      expect(messages.slice(-3)).toEqual([...history, { role: "user", content: [{ type: "text", text: task }, ...images] }]);
+    }
   });
 
   it("does not carry another request's history into a run without history", async () => {

@@ -22,7 +22,11 @@ Review the matching count and estimated size, then choose **Delete selected reco
 
 ![Desktop Settings Storage management view at 920x680](../assets/ya-gui-settings-storage-en.png)
 
-Each bot keeps its own draft, replies, and command output locally across restarts. Follow-up requests include that bot's earlier user messages and completed replies—including requests that failed before an answer, so you can configure an API key or sign in and ask Ya to continue. Application errors and incomplete replies are excluded from model context; prior image attachments must be selected again to resend their contents.
+Each bot keeps its full transcript locally across restarts. Its model history draws on user requests and completed replies. A request that failed before receiving an answer is still eligible, so you can sign in and ask Ya to continue. To resend an earlier image, select it again.
+
+Short histories are sent verbatim. Past dialogue has a 32 KiB budget measured in UTF-8 text plus a per-message allowance. Once the history exceeds it, up to 24 KiB goes to recent turns. Ya also includes an excerpt of the opening exchange and chooses earlier exchanges by words in the current task, giving more weight to rare terms. A bare “continue” or “继续” reuses the preceding request's topic. Ties favor newer exchanges. Excerpts stay in chronological order, and `[…]` marks cuts within a message. Naming an earlier project or decision in a follow-up helps Ya find the relevant passage.
+
+Ya selects excerpts locally from the bot's saved turns on each request. Deleting a turn in **Settings → Storage** removes it from future selections. The bot profile, approved memory, current task and current attachments are sent separately from this history budget.
 
 ## Per-bot folder grants and scoped file tools
 
