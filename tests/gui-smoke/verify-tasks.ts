@@ -1,12 +1,13 @@
 import { dialog, type BrowserWindow } from "electron";
 import { appendAuditRecord } from "../../dist/typescript/audit-log";
+import { BOT_HISTORY_BYTES } from "../../dist/typescript/bot-history";
 import { DeepSeekClient, type FetchLike } from "../../dist/typescript/deepseek";
 import { createFileChange } from "../../dist/typescript/file-diff";
 import { GuiController, LANGUAGES, type GuiRunCallbacks, type GuiTaskOptions, type Language } from "../../dist/typescript/gui/controller";
 import { DesktopRuntime } from "../../dist/typescript/gui/main/runtime";
 import { type RunResult } from "../../dist/typescript/orchestrator";
 import { runTask, TaskStore } from "../../dist/typescript/service";
-import type { ChatMessage } from "../../dist/typescript/types";
+import type { ChatMessage, ConversationMessage } from "../../dist/typescript/types";
 import { verifyRenderer } from "./verify-workspace";
 
 export async function verifyStorageManagement(window: BrowserWindow): Promise<void> {
@@ -393,6 +394,8 @@ export async function verifyIcmHistory(runtime: DesktopRuntime, window: BrowserW
 export async function verifyConversationContext(runtime: DesktopRuntime, window: BrowserWindow): Promise<void> {
   const originalController = runtime.controller;
   const requests: ChatMessage[][] = [];
+  const revisit = "Revisit the Sundial estimate";
+  let forwarded: ConversationMessage[] | undefined;
   const fetcher: FetchLike = async (_input, init) => {
     const payload = JSON.parse(String(init?.body)) as { messages: ChatMessage[]; stream: boolean };
     requests.push(payload.messages);
@@ -404,10 +407,13 @@ export async function verifyConversationContext(runtime: DesktopRuntime, window:
       ? `data: ${JSON.stringify({ choices: [{ delta: { content: "Context smoke reply" } }] })}\n\ndata: [DONE]\n\n`
       : JSON.stringify({ choices: [{ message: { role: "assistant", content: "Context smoke reply" } }] }));
   };
-  runtime.controller = new GuiController((apiKey, task, config, options = {}) => runTask(apiKey, task, config, {
-    ...options,
-    clientFactory: (key, signal) => new DeepSeekClient(key, fetcher, undefined, signal),
-  }));
+  runtime.controller = new GuiController((apiKey, task, config, options = {}) => {
+    if (task === revisit) forwarded = options.history;
+    return runTask(apiKey, task, config, {
+      ...options,
+      clientFactory: (key, signal) => new DeepSeekClient(key, fetcher, undefined, signal),
+    });
+  });
   const originalApiKey = runtime.controller.apiKey;
   runtime.controller.apiKey = () => undefined;
   let fixture: { originalId: string; sourceId: string } | undefined;
@@ -497,6 +503,30 @@ export async function verifyConversationContext(runtime: DesktopRuntime, window:
     if (!restored || JSON.stringify(requests.map((messages) => messages.slice(1))) !== JSON.stringify(expected)) {
       throw new Error("Model requests lost conversation context after a task failure, session switch, or reload.");
     }
+
+    const archived = "Background. ".repeat(300) + "Sundial needs 73 hours." + " Other notes.".repeat(300);
+    await window.webContents.executeJavaScript(`(() => {
+      const turn = { status: 'complete', images: [], commands: [], changes: [] };
+      currentBot.turns.push({ ...turn, task: 'Estimate the project', answer: ${JSON.stringify(archived)} });
+      for (let n = 0; n < 80; n++) {
+        currentBot.turns.push({ ...turn, task: 'Daily log ' + n, answer: 'Routine entry. '.repeat(100) });
+      }
+      document.querySelector('#local-enabled').checked = false;
+      document.querySelector('#web-mode').value = 'off';
+      document.querySelector('#task-input').value = ${JSON.stringify(revisit)};
+      return runTask();
+    })()`);
+    const wireHistory = JSON.stringify(requests.at(-1)?.slice(2, -1));
+    if (!forwarded || JSON.stringify(forwarded) !== wireHistory || Buffer.byteLength(wireHistory) > BOT_HISTORY_BYTES
+      || !wireHistory.includes("Sundial needs 73 hours.") || !wireHistory.includes("Daily log 79")) {
+      throw new Error("A long bot request lost relevant context or exceeded its history budget across IPC or inference.");
+    }
+    await window.loadFile(runtime.rendererFile);
+    await verifyRenderer(window);
+    const savedOriginal = await window.webContents.executeJavaScript(
+      "currentBot.turns.find((turn) => turn.task === 'Estimate the project')?.answer",
+    );
+    if (savedOriginal !== archived) throw new Error("Compacting a request changed the bot's saved transcript.");
   } finally {
     runtime.controller = originalController;
     if (fixture) await window.webContents.executeJavaScript(`(async () => {

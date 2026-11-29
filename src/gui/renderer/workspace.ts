@@ -1,3 +1,4 @@
+import { compactBotHistory } from "../../bot-history";
 import { renderMarkdown, StreamingAnswerPreview } from "./answer-view";
 import { clearPendingAction, decideLocalAction, renderActivities, renderPendingAction, renderPendingMutation } from "./approvals";
 import { botChanges, fileChangeCard, renderChanges } from "./diff-view";
@@ -462,7 +463,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
         turnId,
         task,
         botProfile: { name: store.currentBot.title, instructions: store.currentBot.instructions },
-        history,
+        history: compactBotHistory(history, task),
         webMode: element<HTMLSelectElement>("web-mode").value as WebMode,
         toa,
         toaWorkers: element<HTMLSelectElement>("toa-workers").value === "1" ? 1 : 2,
