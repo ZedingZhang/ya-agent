@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { app, dialog, ipcMain, shell } from "electron";
-import { compactBotHistory } from "../../bot-history";
 import { loginDeepSeek, logoutDeepSeek } from "../../account";
 import { isVisionModel, ModelConfig, VALID_MODELS } from "../../config";
 import { isRecord } from "../../guards";
@@ -226,9 +225,10 @@ function registerTaskIpc(runtime: DesktopRuntime): void {
     if (runtime.activeLoginPromise) throw new Error("Finish or cancel DeepSeek sign-in before starting a task.");
     if (runtime.taskRunning) throw new Error("A task is already running.");
     const options = validateTaskOptions(raw);
+    let botContext;
     if (options.botProfile && options.sessionId && isRecord(raw) && raw.history === undefined) {
       runtime.controller.assertActiveBot(options.sessionId);
-      options.history = compactBotHistory(runtime.botHistory.messages(options.sessionId), options.task);
+      botContext = runtime.botHistory.context(options.sessionId, options.task);
     }
     ++runtime.folderSelectionRevision;
     runtime.taskRunning = true;
@@ -250,7 +250,7 @@ function registerTaskIpc(runtime: DesktopRuntime): void {
         && (!taskController.signal.aborted || committed)) runtime.sendTaskEvent(value);
     };
     try {
-      runtime.activeTaskPromise = runtime.controller.run(options, {
+      runtime.activeTaskPromise = runtime.controller.run({ ...options, ...botContext }, {
         signal: taskController.signal,
         loadImages: () => {
           if (options.imageIds.length && !isVisionModel(runtime.controller.config.model)) {
@@ -336,9 +336,12 @@ function registerMemoryAndHistoryIpc(runtime: DesktopRuntime): void {
     runtime.assertTrustedSender(event);
     return runtime.controller.cards();
   });
-  ipcMain.handle("memory:relevant", (event, task: unknown) => {
+  ipcMain.handle("memory:relevant", (event, task: unknown, botId?: unknown) => {
     runtime.assertTrustedSender(event);
-    return runtime.controller.relevantCards(typeof task === "string" ? task : "");
+    const query = typeof task === "string" ? task : "";
+    if (botId === undefined) return runtime.controller.relevantCards(query);
+    runtime.controller.assertActiveBot(botId);
+    return runtime.controller.relevantCards(runtime.botHistory.recallQuery(botId, query));
   });
   ipcMain.handle("memory:create", (event, raw: unknown) => {
     runtime.assertTrustedSender(event);

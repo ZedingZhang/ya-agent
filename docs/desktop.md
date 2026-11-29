@@ -26,9 +26,11 @@ Review the matching count and estimated size, then choose **Delete selected reco
 
 Each bot keeps its full transcript locally across restarts. Its model history draws on user requests and completed replies. A request that failed before receiving an answer is still eligible, so you can sign in and ask Ya to continue. To resend an earlier image, select it again.
 
-Short histories are sent verbatim. Past dialogue has a 32 KiB budget measured in UTF-8 text plus a per-message allowance. Once the history exceeds it, up to 24 KiB goes to recent turns. Ya also includes an excerpt of the opening exchange and chooses earlier exchanges by words in the current task, giving more weight to rare terms. A bare “continue” or “继续” reuses the preceding request's topic. Ties favor newer exchanges. Excerpts stay in chronological order, and `[…]` marks cuts within a message. Naming an earlier project or decision in a follow-up helps Ya find the relevant passage.
+Short histories are sent verbatim. Past dialogue has a 32 KiB budget measured in UTF-8 text plus a per-message allowance. Once the history exceeds it, up to 24 KiB goes to recent turns. Ya also keeps an excerpt of the opening exchange and looks up older tasks by the words in your request. Rare terms carry more weight and ties favor newer matches. Excerpts stay in chronological order, and `[…]` marks cuts within a message.
 
-Ya selects excerpts locally from the bot's saved turns on each request. Deleting a turn in **Settings → Storage** removes it from future selections. The bot profile, approved memory, current task and current attachments are sent separately from this history budget.
+An explicit follow-up such as “continue” or “继续” belongs to the preceding task. If an estimate changes in that follow-up, asking about the project later can retrieve both the original exchange and its latest completed reply. A new substantive request starts its own task. The model and the Activity panel use the same task topic to look up approved Octop cards.
+
+Ya indexes words from each bot's requests and completed replies locally in SQLite. Existing transcripts are indexed once on upgrade. Deleting a turn in **Settings → Storage** also deletes its index entries. Building the index uses no model calls. The bot profile, approved cards, current task and attachments have their own places in the request.
 
 ## Per-bot folder grants and scoped file tools
 

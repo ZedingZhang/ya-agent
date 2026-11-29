@@ -49,6 +49,7 @@ export interface GuiTaskOptions {
   botProfile?: BotProfile;
   task: string;
   history?: ConversationMessage[];
+  memoryQuery?: string;
   webMode?: WebMode;
   toa?: boolean;
   toaWorkers?: number;
@@ -250,6 +251,7 @@ export class GuiController {
       ...(options.sessionId ? { sessionId: options.sessionId } : {}),
       botProfile: options.botProfile,
       history: options.history,
+      memoryQuery: options.memoryQuery,
       webMode: options.webMode ?? "auto",
       toa: options.toa ?? false,
       toaWorkers: options.toaWorkers ?? 2,

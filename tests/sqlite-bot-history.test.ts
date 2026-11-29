@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { BOT_HISTORY_BYTES } from "../src/bot-history";
 import { createFileChange } from "../src/file-diff";
 import { BotHistoryStore } from "../src/gui/main/bot-history";
+import { readBotContext } from "../src/gui/main/bot-recall";
 import { BOT_PAGE_SIZE, type BotMetadata, type ConversationTurn } from "../src/gui/transcript";
 
 const profile: BotMetadata = { id: "writer", title: "Writer", instructions: "Review patches", draft: "", updatedAt: 1, activities: [] };
@@ -83,9 +85,10 @@ describe("SQLite bot history", () => {
     expect(next.turns.at(-1)?.task).toBe("task 1949");
     expect(newest.turns[0]?.task).toBe("task 1950");
     expect(store.index()?.bots.find((bot) => bot.id === profile.id)).toMatchObject({ draft: "Next change", turnCount: total });
-    expect(store.messages(profile.id)).toHaveLength(total * 2);
-    expect(store.messages(profile.id)[0]).toEqual({ role: "user", content: "task 0" });
-    expect(store.messages(other.id)).toEqual([{ role: "user", content: "task 0" }, { role: "assistant", content: "answer 0" }]);
+    const { history: context } = store.context(profile.id, "task 1234");
+    expect(context).toContainEqual({ role: "assistant", content: "answer 1234" });
+    expect(context[0]).toEqual({ role: "user", content: "task 0" });
+    expect(store.context(other.id, "anything").history).toEqual([{ role: "user", content: "task 0" }, { role: "assistant", content: "answer 0" }]);
     expect(store.findTurn(profile.id, "t3")?.turn.commands[0]?.stdout).toBe(output);
     expect(store.entries()).toHaveLength(total + 1);
   });
@@ -103,7 +106,7 @@ describe("SQLite bot history", () => {
       store.restoreDates([{ id: "linked", timestamp: 100, bytes: 10 }]);
       expect(store.entries().find((entry) => entry.id === selected)?.timestamp).toBe(100);
       expect(store.needsDates()).toBe(false);
-      expect(store.messages(bot.id)).toEqual([
+      expect(store.context(bot.id, "continue").history).toEqual([
         { role: "user", content: "task 0" }, { role: "user", content: "task 1" }, { role: "assistant", content: "answer 1" },
       ]);
       expect(store.deleteEntries([selected, selected])).toBe(1);
@@ -117,5 +120,100 @@ describe("SQLite bot history", () => {
       expect(store.deleteEntries([selected, remaining])).toBe(0);
       expect(store.findTurn(bot.id, "t2")?.latest).toBe(true);
     } finally { otherWriter.close(); }
+  });
+
+  it("retrieves a task and its latest continuation from a long bot with bounded dialogue reads", () => {
+    const update = { activeId: profile.id, sidebarCollapsed: false };
+    const work = [
+      turn(0),
+      { ...turn(1), task: "核对交付窗口", answer: "初稿预留五天。" },
+      { ...turn(2), task: "继续", answer: "签字版改成三天。" },
+      { ...turn(3), task: "Estimate the Finch shipment", answer: "The first estimate was provisional." },
+      { ...turn(4), task: "Continue.", answer: "The signed estimate is 42 hours." },
+    ];
+    store.importLegacy(null);
+    store.save({ ...update, bots: [
+      { profile, turns: work },
+      { profile: { ...profile, id: "other" }, turns: [{ ...work[1]!, answer: "另一个 bot 的私有结论。" }] },
+    ] });
+    let read = 0;
+    inspect.function("count_dialogue_read", (task) => { read++; return task; });
+    inspect.exec(`CREATE TEMP VIEW turns AS SELECT seq, bot_id, count_dialogue_read(task) AS task, answer, status FROM main.turns`);
+    const addRoutine = (start: number, count: number) => store.save({ ...update, bots: [{ profile,
+      turns: Array.from({ length: count }, (_, i) => ({ ...turn(i + start), task: "Daily log", answer: "Routine detail. ".repeat(100) })),
+    }] });
+    const context = () => {
+      read = 0;
+      const { history: result } = readBotContext(inspect, profile.id, "查一下交付窗口");
+      const contents = result.map((message) => message.content);
+      expect(contents.slice(0, 6)).toEqual([work[0]!.task, work[0]!.answer, work[1]!.task, work[1]!.answer, "继续", work[2]!.answer]);
+      expect(contents).not.toContain(work[4]!.answer);
+      expect(contents).not.toContain("另一个 bot 的私有结论。");
+      expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(BOT_HISTORY_BYTES);
+      return read;
+    };
+    addRoutine(5, 195);
+    const firstReads = context();
+    expect(firstReads).toBeGreaterThan(0);
+    expect(firstReads).toBeLessThan(32);
+    addRoutine(200, 1800);
+    expect(context()).toBe(firstReads);
+    // Both query words occur in many newer tasks. Their conjunction still points to the older estimate.
+    store.save({ ...update, bots: [{ profile, turns: Array.from({ length: 120 }, (_, i) => ({
+      ...turn(2000 + i), task: i % 2 ? "Finch design" : "Weekly shipment", answer: "Unrelated details. ".repeat(80),
+    })) }] });
+    const { history: switched } = store.context(profile.id, "Finch shipment");
+    expect(switched).toContainEqual({ role: "assistant", content: work[4]!.answer });
+    expect(switched).not.toContainEqual({ role: "assistant", content: work[2]!.answer });
+  });
+
+  it("rebuilds a v1 index atomically and keeps lookup current across checkpoints, edits and deletion", () => {
+    const save = (...turns: ConversationTurn[]) => store.save({ activeId: profile.id, sidebarCollapsed: false, bots: [{ profile, turns }] });
+    const root = { ...turn(1), task: "Sundial estimate", answer: "Initial estimate" };
+    const follow = { ...turn(2), task: "继续", answer: "Final figure is 73" };
+    const draft = { ...turn(3), task: "Go on", status: "running" as const, answer: "UnfinishedWord" };
+    store.importLegacy(null);
+    save(turn(0), root, follow, draft);
+    store.close();
+    inspect.exec(`DROP TABLE turn_terms; DROP TABLE turn_recall; PRAGMA user_version = 1;
+      CREATE INDEX terms_by_turn ON turns(seq);`);
+    try {
+      expect(() => new BotHistoryStore(path)).toThrow("already exists");
+      expect(inspect.prepare("PRAGMA user_version").get()?.user_version).toBe(1);
+      expect(inspect.prepare("SELECT name FROM sqlite_master WHERE name = 'turn_recall'").get()).toBeUndefined();
+    } finally {
+      inspect.exec("DROP INDEX terms_by_turn");
+      store = new BotHistoryStore(path);
+    }
+    const terms = () => inspect.prepare("SELECT term FROM turn_terms ORDER BY term").all().map((row) => row.term);
+    const topicOf = (id: string) => inspect.prepare(`SELECT topic FROM turn_recall r JOIN turns t ON t.seq = r.seq WHERE t.turn_id = ?`).get(id)?.topic;
+    expect(terms()).toContain("sundial");
+    expect(terms()).not.toContain("unfinishedword");
+    expect(topicOf("t2")).toBe(topicOf("t1"));
+    expect(store.context(profile.id, "继续").memoryQuery).toBe(root.task);
+    inspect.exec("CREATE TRIGGER protect_terms BEFORE DELETE ON turn_terms BEGIN SELECT RAISE(ABORT, 'reindexed checkpoint'); END");
+    save({ ...draft, answer: "MorePartialText" });
+    save({ ...follow, changes: [createFileChange("notes", "a", "b", "edit")] });
+    inspect.exec("DROP TRIGGER protect_terms");
+    save({ ...draft, status: "complete", answer: "VerifiedWord" });
+    expect(terms()).toContain("verifiedword");
+    expect(terms()).not.toContain("morepartialtext");
+    save({ ...follow, task: "Finch revision" });
+    expect(topicOf("t2")).not.toBe(topicOf("t1"));
+    expect(topicOf("t3")).toBe(topicOf("t2"));
+    expect(store.recallQuery(profile.id, "继续")).toBe("Finch revision");
+    save(follow, { ...root, task: "Meridian estimate" });
+    expect(topicOf("t3")).toBe(topicOf("t1"));
+    expect(terms()).not.toContain("sundial");
+    expect(terms()).toContain("meridian");
+    store.deleteEntries([String(topicOf("t1"))]);
+    expect(terms()).not.toContain("meridian");
+    expect(topicOf("t2")).toBeNull();
+    expect(topicOf("t3")).toBeNull();
+    store.close();
+    store = new BotHistoryStore(path);
+    expect(topicOf("t2")).toBeNull();
+    expect(store.context(profile.id, "继续").memoryQuery).toBe("继续");
+    expect(store.findTurn(profile.id, "t2")?.turn.answer).toBe(follow.answer);
   });
 });

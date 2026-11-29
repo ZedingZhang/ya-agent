@@ -3,11 +3,12 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import type { FileChange } from "../../file-diff";
 import { isRecord } from "../../guards";
 import type { HistoryEntry } from "../../history";
-import type { ConversationMessage } from "../../types";
 import { BOT_PAGE_SIZE, readSavedTurn, savedActivities, type BotIndex, type BotMetadata, type BotPage, type ConversationTurn, type HistoryUpdate } from "../transcript";
+import { indexBotTurn, installBotRecall, readBotContext, readBotRecallQuery } from "./bot-recall";
 import { restoreBotIds, validBotId } from "./validators";
 
 type Row = Record<string, SQLOutputValue>;
+const SCHEMA_VERSION = 2;
 
 function readMetadata(value: unknown, id: string): BotMetadata {
   if (!isRecord(value) || typeof value.title !== "string" || typeof value.draft !== "string"
@@ -34,26 +35,35 @@ export class BotHistoryStore {
     this.db = new DatabaseSync(path);
     try {
       this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
-      const version = this.db.prepare("PRAGMA user_version").get()!.user_version;
-      if (version !== 0 && version !== 1) throw new Error("Unsupported bot history schema version.");
+      const version = () => {
+        const current = Number(this.db.prepare("PRAGMA user_version").get()!.user_version);
+        if (current < 0 || current > SCHEMA_VERSION) throw new Error("Unsupported bot history schema version.");
+        return current;
+      };
+      const initial = version();
       this.db.exec("PRAGMA journal_mode = WAL");
-      if (version === 0) this.write(() => this.db.exec(`
-        CREATE TABLE IF NOT EXISTS bots (id TEXT PRIMARY KEY, profile TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS workspace (
-          singleton INTEGER PRIMARY KEY CHECK (singleton = 1), active_id TEXT NOT NULL, collapsed INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS turns (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT, bot_id TEXT NOT NULL REFERENCES bots(id),
-          turn_id TEXT NOT NULL, task TEXT NOT NULL, answer TEXT NOT NULL, status TEXT NOT NULL,
-          created_at INTEGER, task_id TEXT, details TEXT NOT NULL, changes TEXT NOT NULL,
-          change_paths TEXT NOT NULL, bytes INTEGER NOT NULL, UNIQUE(bot_id, turn_id)
-        );
-        CREATE INDEX IF NOT EXISTS turns_by_bot ON turns(bot_id, seq);
-        CREATE INDEX IF NOT EXISTS turns_with_changes ON turns(bot_id, seq, change_paths) WHERE change_paths <> '[]';
-        CREATE INDEX IF NOT EXISTS turns_with_answers ON turns(bot_id, seq) WHERE status = 'complete' AND answer <> '';
-        CREATE INDEX IF NOT EXISTS turns_without_date ON turns(task_id) WHERE created_at IS NULL AND task_id IS NOT NULL;
-        PRAGMA user_version = 1;
-      `));
+      if (initial !== SCHEMA_VERSION) this.transaction(() => {
+        const current = version(); // Another opener may have finished the migration while we waited.
+        if (current === SCHEMA_VERSION) return;
+        if (current === 0) this.db.exec(`
+          CREATE TABLE IF NOT EXISTS bots (id TEXT PRIMARY KEY, profile TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS workspace (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1), active_id TEXT NOT NULL, collapsed INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS turns (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, bot_id TEXT NOT NULL REFERENCES bots(id),
+            turn_id TEXT NOT NULL, task TEXT NOT NULL, answer TEXT NOT NULL, status TEXT NOT NULL,
+            created_at INTEGER, task_id TEXT, details TEXT NOT NULL, changes TEXT NOT NULL,
+            change_paths TEXT NOT NULL, bytes INTEGER NOT NULL, UNIQUE(bot_id, turn_id)
+          );
+          CREATE INDEX IF NOT EXISTS turns_by_bot ON turns(bot_id, seq);
+          CREATE INDEX IF NOT EXISTS turns_with_changes ON turns(bot_id, seq, change_paths) WHERE change_paths <> '[]';
+          CREATE INDEX IF NOT EXISTS turns_with_answers ON turns(bot_id, seq) WHERE status = 'complete' AND answer <> '';
+          CREATE INDEX IF NOT EXISTS turns_without_date ON turns(task_id) WHERE created_at IS NULL AND task_id IS NOT NULL;
+        `);
+        installBotRecall(this.db);
+        this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      });
     } catch (error) {
       this.db.close();
       throw error;
@@ -62,8 +72,8 @@ export class BotHistoryStore {
 
   close(): void { this.db.close(); }
 
-  private write<T>(operation: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
+  private transaction<T>(operation: () => T, mode: "write" | "read" = "write"): T {
+    this.db.exec(mode === "write" ? "BEGIN IMMEDIATE" : "BEGIN");
     try {
       const result = operation();
       this.db.exec("COMMIT");
@@ -90,18 +100,24 @@ export class BotHistoryStore {
   private putTurn(botId: string, turn: ConversationTurn): void {
     const { turnId, createdAt, taskId, task, answer, status, changes, ...details } = turn;
     if (!validBotId(turnId)) throw new Error("Invalid turn ID.");
-    this.db.prepare(`INSERT INTO turns (bot_id, turn_id, task, answer, status, created_at, task_id, details, changes, change_paths, bytes)
+    const reply = status === "complete" ? answer : "";
+    const prior = this.db.prepare(`SELECT task, (CASE WHEN status = 'complete' THEN answer ELSE '' END) <> ? AS reply_changed
+      FROM turns WHERE bot_id = ? AND turn_id = ?`).get(reply, botId, turnId);
+    const row = this.db.prepare(`INSERT INTO turns (bot_id, turn_id, task, answer, status, created_at, task_id, details, changes, change_paths, bytes)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(bot_id, turn_id) DO UPDATE SET
       task = excluded.task, answer = excluded.answer, status = excluded.status, created_at = coalesce(excluded.created_at, turns.created_at),
       task_id = excluded.task_id, details = excluded.details, changes = excluded.changes,
-      change_paths = excluded.change_paths, bytes = excluded.bytes`).run(botId, turnId, task, answer, status, createdAt ?? null,
+      change_paths = excluded.change_paths, bytes = excluded.bytes RETURNING seq`).get(botId, turnId, task, answer, status, createdAt ?? null,
       taskId ?? null, JSON.stringify(details), JSON.stringify(changes), JSON.stringify([...new Set(changes.map((change) => change.path))]),
       Buffer.byteLength(JSON.stringify(turn)));
+    if (!prior || prior.task !== task || prior.reply_changed) {
+      indexBotTurn(this.db, botId, Number(row!.seq), task, reply, prior?.task as string | undefined);
+    }
   }
 
   // A committed workspace row is the import marker. A second opener or a retry after a crash sees the same IDs.
   importLegacy(raw: string | null): BotIndex {
-    this.write(() => {
+    this.transaction(() => {
       if (this.db.prepare("SELECT 1 FROM workspace").get()) return;
       const saved: unknown = raw === null ? { sessions: [] } : JSON.parse(raw);
       if (!isRecord(saved) || !Array.isArray(saved.sessions)) throw new Error("Invalid saved bot history.");
@@ -138,7 +154,7 @@ export class BotHistoryStore {
     if (!validBotId(update?.activeId) || typeof update.sidebarCollapsed !== "boolean" || !Array.isArray(update.bots)) {
       throw new Error("Invalid bot history update.");
     }
-    this.write(() => {
+    this.transaction(() => {
       for (const { profile, turns } of update.bots) {
         if (!validBotId(profile?.id) || !Array.isArray(turns)) throw new Error("Invalid bot update.");
         this.putProfile(readMetadata(profile, profile.id));
@@ -180,13 +196,13 @@ export class BotHistoryStore {
       .all(id, before).flatMap((row) => JSON.parse(String(row.changes)));
   }
 
-  messages(id: string): ConversationMessage[] {
-    const messages: ConversationMessage[] = [];
-    for (const row of this.db.prepare("SELECT task, answer, status FROM turns WHERE bot_id = ? ORDER BY seq").iterate(id)) {
-      messages.push({ role: "user", content: String(row.task) });
-      if (row.status === "complete" && row.answer) messages.push({ role: "assistant", content: String(row.answer) });
-    }
-    return messages;
+  context(id: string, task: string) {
+    // Keep the recent window and all subsequent lookups on the same snapshot during cleanup or edits.
+    return this.transaction(() => readBotContext(this.db, id, task), "read");
+  }
+
+  recallQuery(id: string, task: string): string {
+    return readBotRecallQuery(this.db, id, task);
   }
 
   needsDates(): boolean {
@@ -196,7 +212,7 @@ export class BotHistoryStore {
   restoreDates(tasks: HistoryEntry[]): void {
     if (!tasks.length || !this.needsDates()) return;
     const update = this.db.prepare("UPDATE turns SET created_at = ? WHERE created_at IS NULL AND task_id = ?");
-    this.write(() => {
+    this.transaction(() => {
       for (const { id, timestamp } of tasks) if (timestamp !== null) update.run(timestamp, id);
     });
   }
@@ -212,7 +228,7 @@ export class BotHistoryStore {
 
   deleteEntries(ids: string[]): number {
     const selected = JSON.stringify(ids);
-    return this.write(() => {
+    return this.transaction(() => {
       this.db.prepare(`UPDATE bots SET profile = json_set(profile, '$.activities', json('[]'))
         WHERE (SELECT max(seq) FROM turns WHERE bot_id = bots.id) IN (SELECT CAST(value AS INTEGER) FROM json_each(?))`).run(selected);
       return Number(this.db.prepare("DELETE FROM turns WHERE seq IN (SELECT CAST(value AS INTEGER) FROM json_each(?))").run(selected).changes);

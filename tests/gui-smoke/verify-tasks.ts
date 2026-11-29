@@ -519,7 +519,8 @@ export async function verifyConversationContext(runtime: DesktopRuntime, window:
     const archiveId = await window.webContents.executeJavaScript(`(() => {
       const turn = { status: 'complete', images: [], commands: [], changes: [] };
       const archived = { ...turn, turnId: crypto.randomUUID(), task: 'Estimate the project', answer: ${JSON.stringify(archived)} };
-      const turns = [archived, ...Array.from({ length: 80 }, (_, n) => ({
+      const correction = { ...turn, turnId: crypto.randomUUID(), task: '继续', answer: 'The signed estimate is 48 hours.' };
+      const turns = [archived, correction, ...Array.from({ length: 80 }, (_, n) => ({
         ...turn, turnId: crypto.randomUUID(), task: 'Daily log ' + n, answer: 'Routine entry. '.repeat(100),
       }))];
       if (!bridge.saveBotHistory({ activeId: currentBot.id, sidebarCollapsed: false, bots: [{ profile: currentBot, turns }] })) {
@@ -538,7 +539,8 @@ export async function verifyConversationContext(runtime: DesktopRuntime, window:
     })()`);
     const wireHistory = JSON.stringify(requests.at(-1)?.slice(2, -1));
     if (!forwarded || JSON.stringify(forwarded) !== wireHistory || Buffer.byteLength(wireHistory) > BOT_HISTORY_BYTES
-      || !wireHistory.includes("Sundial needs 73 hours.") || !wireHistory.includes("Daily log 79")) {
+      || !wireHistory.includes("Sundial needs 73 hours.") || !wireHistory.includes("The signed estimate is 48 hours.")
+      || !wireHistory.includes("Daily log 79")) {
       throw new Error("A long bot request lost relevant context or exceeded its history budget before inference.");
     }
     await window.loadFile(runtime.rendererFile);

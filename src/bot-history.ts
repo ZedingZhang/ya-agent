@@ -4,6 +4,7 @@ import type { ConversationMessage } from "./types";
 export const BOT_HISTORY_BYTES = 32 * 1024;
 const RECENT_BYTES = BOT_HISTORY_BYTES * 3 / 4;
 const OLDER_TURN_BYTES = 1024;
+export const MAX_OLDER_TOPICS = 8;
 const MESSAGE_OVERHEAD = 48;
 const GAP = "[…]";
 const boundary: ConversationMessage = {
@@ -13,6 +14,40 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const gapBytes = encoder.encode(GAP).length;
 const continuation = /^(?:continue|go on|继续|接着[说写做]?)[.!?。！？]*$/iu;
+const words = new Intl.Segmenter("und", { granularity: "word" });
+
+export function startsHistoryTopic(task: string): boolean {
+  return Boolean(task.trim()) && !continuation.test(task.trim());
+}
+
+export function botRecallQuery(task: string, previousTopic: () => string | undefined): string {
+  return continuation.test(task.trim()) ? previousTopic() ?? task : task;
+}
+
+export function historyRecallQuery(task: string, history: ConversationMessage[]): string {
+  return botRecallQuery(task, () => history.findLast(({ role, content }) => role === "user" && startsHistoryTopic(content))?.content);
+}
+
+export interface HistoryHit {
+  seq: number;
+  topic: number | null;
+}
+
+export interface HistoryTurn extends HistoryHit {
+  messages: ConversationMessage[];
+}
+
+export interface HistoryMatch extends HistoryHit {
+  terms: string[];
+}
+
+export interface HistoryArchive {
+  newest(before: number): Iterable<HistoryTurn>;
+  opening(): number | undefined;
+  messages(seq: number): ConversationMessage[];
+  ranked(terms: string[], before: number): HistoryMatch[];
+  latestReply(topic: number, before: number): number | undefined;
+}
 
 function historyBytes(messages: ConversationMessage[], stopAfter = Infinity): number {
   let total = 0;
@@ -23,20 +58,19 @@ function historyBytes(messages: ConversationMessage[], stopAfter = Infinity): nu
   return total;
 }
 
-function queryTerms(task: string, history: ConversationMessage[]): RegExp[] {
-  if (continuation.test(task.trim())) {
-    const previous = history.findLast(({ role, content }) => role === "user" && content.trim() && !continuation.test(content.trim()));
-    if (previous) task = previous.content;
-  }
+export function historyTerms(text: string, limit = Infinity): string[] {
   const terms = new Set<string>();
-  const words = new Intl.Segmenter("und", { granularity: "word" });
-  for (const { segment, isWordLike } of words.segment(task.slice(0, 4096))) {
+  for (const { segment, isWordLike } of words.segment(text)) {
     if (isWordLike && segment.length <= 128 && (segment.length > 1 || /\p{Script=Han}/u.test(segment))) {
       terms.add(segment.toLowerCase());
     }
-    if (terms.size === 16) break;
+    if (terms.size === limit) break;
   }
-  return [...terms].map((term) => new RegExp(term.replace(/[.*+?^$(){}|[\]\\]/gu, "\\$&"), "iu"));
+  return [...terms];
+}
+
+function literalPattern(term: string): RegExp {
+  return new RegExp(term.replace(/[.*+?^$(){}|[\]\\]/gu, "\\$&"), "iu");
 }
 
 function byteSlice(bytes: Uint8Array, start: number, end: number): string {
@@ -68,58 +102,112 @@ function fitTurn(turn: ConversationMessage[], budget: number, terms: RegExp[]): 
   return turn.map(({ role, content }) => ({ role, content: excerpt(content, limit, terms) }));
 }
 
-function rankOlderTurns(turns: ConversationMessage[][], terms: RegExp[]) {
-  const frequency = new Map<RegExp, number>();
-  const candidates = turns.map((turn, index) => {
-    const matches = terms.filter((term) => turn.some((message) => term.test(message.content)));
-    for (const term of matches) frequency.set(term, (frequency.get(term) ?? 0) + 1);
-    return { turn, index, matches };
-  });
-  // A project name mentioned once should outweigh words shared by many different tasks.
-  const ranked = candidates.map(({ turn, index, matches }) => ({
-    turn, index,
-    terms: matches.sort((a, b) => frequency.get(a)! - frequency.get(b)!),
-    score: matches.reduce((sum, term) => sum + 1 / frequency.get(term)!, 0),
-  }));
-  const [opening, ...others] = ranked;
-  others.sort((a, b) => b.score - a.score || b.index - a.index);
-  return opening ? [opening, ...others] : [];
+export function recallBotHistory(task: string, query: string, archive: HistoryArchive): ConversationMessage[] {
+  const window: HistoryTurn[] = [];
+  let bytes = 0;
+  for (const turn of archive.newest(Number.MAX_SAFE_INTEGER)) {
+    window.push(turn);
+    bytes += historyBytes(turn.messages);
+    if (bytes > BOT_HISTORY_BYTES) break;
+  }
+  if (bytes <= BOT_HISTORY_BYTES) return window.reverse().flatMap((turn) => turn.messages);
+
+  function* recentCandidates(): Iterable<HistoryTurn> {
+    yield* window;
+    // Clipping one very large reply can leave space for turns older than the size probe.
+    yield* archive.newest(window.at(-1)!.seq);
+  }
+  const terms = historyTerms(query.slice(0, 4096), 16);
+  const patterns = terms.map(literalPattern);
+  const recent: ConversationMessage[][] = [];
+  let recentBytes = 0;
+  let before = window[0]!.seq;
+  for (const { seq, messages } of recentCandidates()) {
+    const room = RECENT_BYTES - recentBytes;
+    if (room < OLDER_TURN_BYTES && historyBytes(messages) > room) break;
+    const kept = fitTurn(messages, room, patterns);
+    recent.push(kept);
+    recentBytes += historyBytes(kept);
+    before = seq;
+  }
+
+  let room = BOT_HISTORY_BYTES - recentBytes - historyBytes([boundary]);
+  const older = new Map<number, ConversationMessage[]>();
+  const add = (seq: number | undefined, matches: RegExp[]): void => {
+    if (seq === undefined || seq >= before || older.has(seq) || room < OLDER_TURN_BYTES) return;
+    const kept = fitTurn(archive.messages(seq), OLDER_TURN_BYTES, matches);
+    const size = historyBytes(kept);
+    older.set(seq, kept);
+    room -= size;
+  };
+  const ranked = terms.length ? archive.ranked(terms, before) : [];
+  const opening = archive.opening();
+  add(opening, (ranked.find((hit) => hit.seq === opening)?.terms ?? []).map(literalPattern));
+  if (query !== task && window[0]!.topic !== null) add(window[0]!.topic, patterns);
+  for (const hit of ranked) {
+    if (room < OLDER_TURN_BYTES) break;
+    const matches = hit.terms.map(literalPattern);
+    add(hit.seq, matches);
+    if (hit.topic !== null) {
+      add(archive.latestReply(hit.topic, before), matches);
+      add(hit.topic, matches);
+    }
+  }
+  const excerpts = [...older].sort(([a], [b]) => a - b).flatMap(([, messages]) => messages);
+  return [...excerpts, { ...boundary }, ...recent.reverse().flat()];
 }
 
-/** Derive the request from the supplied transcript so edits and deletions apply on the next turn. */
+/** Direct service callers can supply a transcript in memory. The desktop uses its SQLite index. */
 export function compactBotHistory(history: ConversationMessage[], task: string): ConversationMessage[] {
   if (historyBytes(history, BOT_HISTORY_BYTES) <= BOT_HISTORY_BYTES) return history;
 
-  const turns: ConversationMessage[][] = [];
+  const turns: HistoryTurn[] = [];
+  let topic: number | null = null;
   for (const message of history) {
     const last = turns.at(-1);
-    if (message.role === "assistant" && last?.length === 1 && last[0]!.role === "user") last.push(message);
-    else turns.push([message]);
+    if (message.role === "assistant" && last?.messages.length === 1 && last.messages[0]!.role === "user") {
+      last.messages.push(message);
+    } else {
+      const seq = turns.length;
+      if (message.role === "user" && startsHistoryTopic(message.content)) topic = seq;
+      turns.push({ seq, topic, messages: [message] });
+    }
   }
-  const terms = queryTerms(task, history);
-  const recent: ConversationMessage[][] = [];
-  let recentBytes = 0;
-  let split = turns.length;
-  while (split > 0) {
-    const turn = turns[split - 1]!;
-    const room = RECENT_BYTES - recentBytes;
-    if (room < OLDER_TURN_BYTES && historyBytes(turn) > room) break;
-    const kept = fitTurn(turn, room, terms);
-    recent.push(kept);
-    recentBytes += historyBytes(kept);
-    split--;
-  }
-
-  const tail = recent.reverse().flat();
-  let room = BOT_HISTORY_BYTES - recentBytes - historyBytes([boundary]);
-  const older: Array<{ index: number; messages: ConversationMessage[] }> = [];
-  for (const { turn, index, terms: matches } of rankOlderTurns(turns.slice(0, split), terms)) {
-    const kept = fitTurn(turn, OLDER_TURN_BYTES, matches);
-    const size = historyBytes(kept);
-    if (size > room) break;
-    older.push({ index, messages: kept });
-    room -= size;
-  }
-  const excerpts = older.sort((a, b) => a.index - b.index).flatMap(({ messages }) => messages);
-  return [...excerpts, { ...boundary }, ...tail];
+  return recallBotHistory(task, historyRecallQuery(task, history), {
+    *newest(before) {
+      for (let i = Math.min(before, turns.length) - 1; i >= 0; i--) yield turns[i]!;
+    },
+    opening: () => 0,
+    messages: (seq) => turns[seq]!.messages,
+    ranked(terms, before) {
+      const frequency = new Map<string, number>();
+      const hits: HistoryMatch[] = [];
+      const query = new Set(terms);
+      for (let seq = 0; seq < before; seq++) {
+        const turn = turns[seq]!;
+        const matched = historyTerms(turn.messages.map((message) => message.content).join("\n")).filter((term) => query.has(term));
+        if (!matched.length) continue;
+        for (const term of matched) frequency.set(term, (frequency.get(term) ?? 0) + 1);
+        hits.push({ seq, topic: turn.topic, terms: matched });
+      }
+      const ranked = hits.map((hit) => ({
+        ...hit, terms: hit.terms.sort((a, b) => frequency.get(a)! - frequency.get(b)! || (a < b ? -1 : 1)),
+        score: hit.terms.reduce((sum, term) => sum + 1 / frequency.get(term)!, 0),
+      })).sort((a, b) => b.score - a.score || b.seq - a.seq);
+      const best = new Map<number, HistoryMatch>();
+      for (const hit of ranked) {
+        const topic = hit.topic ?? hit.seq;
+        if (!best.has(topic)) best.set(topic, hit);
+        if (best.size === MAX_OLDER_TOPICS) break;
+      }
+      return [...best.values()];
+    },
+    latestReply(root, before) {
+      let latest: number | undefined;
+      for (let i = root; i < before && turns[i]!.topic === root; i++) {
+        if (turns[i]!.messages.some((message) => message.role === "assistant")) latest = i;
+      }
+      return latest;
+    },
+  });
 }
