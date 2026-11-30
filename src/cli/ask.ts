@@ -16,6 +16,7 @@ import {
 import { shouldUseWeb, type RunResult } from "../orchestrator";
 import { runTask } from "../service";
 import { escapeTerminalControls, formatOutput, StreamingMarkdownRenderer } from "../terminal";
+import type { ToaProgress } from "../types";
 import { parseInteger, write } from "./io";
 import type { AskOptions, CliIo, CliRuntime } from "./types";
 
@@ -32,18 +33,27 @@ export function resolveConfig(options: AskOptions): ModelConfig {
 }
 
 export async function toaConfirm(options: AskOptions, config: ModelConfig, io: CliIo, signal?: AbortSignal): Promise<boolean> {
-  write(io.stdout, "\nToA preflight\n");
-  write(io.stdout, `  model: ${config.model}\n`);
-  write(io.stdout, `  thinking: ${config.thinkingEnabled ? "on" : "off"} (${config.reasoningEffort})\n`);
-  write(io.stdout, `  workers: ${options.toaWorkers} (evidence and risk roles, max 2)\n`);
-  write(io.stdout, `  completion token budget: ${config.toaTokenBudget}\n`);
-  write(io.stdout, `  timeout: ${config.toaTimeout}s\n`);
+  const out = io.stdout.isTTY ? io.stdout : io.stderr;
+  write(out, "\nToA preflight\n");
+  write(out, `  model: ${config.model}\n`);
+  write(out, `  thinking: ${config.thinkingEnabled ? "on" : "off"} (${config.reasoningEffort})\n`);
+  write(out, `  workers: ${options.toaWorkers} (${options.toaWorkers === "1" ? "evidence" : "evidence and risk"})\n`);
+  write(out, `  web search: ${options.web}\n`);
+  write(out, `  completion token budget: ${config.toaTokenBudget}\n`);
+  write(out, `  timeout per worker: ${config.toaTimeout}s\n`);
   if (options.image.length > 0) {
-    write(io.stdout, `  images: ${options.image.length} (re-sent to every worker, the root synthesis, and follow-up requests)\n`);
+    write(out, `  images: ${options.image.length} (re-sent to every worker, the root synthesis, and follow-up requests)\n`);
   }
   if (options.yes) return true;
   if (!io.stdin.isTTY) throw new Error("--toa requires interactive confirmation or --yes in a non-interactive shell.");
   return ["y", "yes"].includes((await abortable(io.prompt("Start ToA for this task? [y/N] ", false, signal), signal)).trim().toLocaleLowerCase("und"));
+}
+
+function showToaProgress({ phase, workers }: ToaProgress, io: CliIo): void {
+  const detail = phase === "workers"
+    ? workers.map(({ role, status }) => `${role} ${status.replace("_", " ")}`).join(" · ")
+    : phase === "synthesis" ? "Synthesizing worker reports" : "Checking the remaining evidence gap";
+  write(io.stderr, `[ToA] ${detail}\n`);
 }
 
 export async function collectFeedback(result: RunResult, disabled: boolean, io: CliIo, signal?: AbortSignal): Promise<void> {
@@ -142,7 +152,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
   process.once("SIGINT", interrupt);
   try {
     if (options.toa && !(await toaConfirm(options, config, io, cancellation.signal))) {
-      write(io.stdout, "ToA cancelled; nothing was sent.\n");
+      write(io.stdout.isTTY ? io.stdout : io.stderr, "ToA cancelled; nothing was sent.\n");
       return;
     }
     const workspace = options.local
@@ -173,6 +183,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       webMode: options.web,
       toa: options.toa,
       toaWorkers: Number(options.toaWorkers),
+      onToaProgress: (progress) => showToaProgress(progress, io),
       onContent: emit,
       localWorkspace: workspace,
       clientFactory: (key, signal) => runtime.createClient(key, signal),

@@ -19,7 +19,7 @@ Work directly with the default **Ya** bot or create named bots for ongoing proje
 - **Built for DeepSeek:** supports `deepseek-flash` (`DeepSeek-V4.1-Flash-1017`, vision) and `deepseek-v4-pro` (`DeepSeek-V4-Pro-0813`), thinking effort (`low`, `high`, `max`), browser platform-account sign-in (PKCE), and API keys.
 - **Per-bot folder access & diff approval:** desktop bots start with no filesystem access until you grant one folder; file tools cannot delete files and show diffs before writing; CLI shell execution (`--local --exec`) and ToA require separate confirmation.
 - **Reviewable local memory:** feedback after an answer creates candidate memory cards in local SQLite (`octop-memory==1.0.4`); only cards you approve are recalled in future tasks.
-- **Web search & Tree of Agents (ToA):** optional web search runs at most one follow-up pass when key evidence is missing, and ToA coordinates up to two temporary workers under explicit token and timeout limits after confirmation.
+- **Tree of Agents (ToA)** coordinates up to two workers under the task’s web setting, shared token budget, and per-worker timeout after confirmation. The CLI and desktop show each worker’s progress. The coordinator can request one evidence follow-up when web search is enabled.
 - **Desktop app & CLI:** both interfaces share config, auth, memory, and cross-process task history; the Electron renderer has no direct Node.js or filesystem access and talks to the main process over a narrow preload bridge.
 
 ## Quick start

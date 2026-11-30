@@ -302,6 +302,30 @@ describe("CLI", () => {
     expect(capture.stdout.output).toContain("Confirmed ToA answer");
   });
 
+  it.each([
+    ["Compare options", "off", false], ["Explain recursion", "auto", false],
+    ["Compare options", "auto", true], ["Explain recursion", "on", true],
+  ] as const)("runs ToA for '%s' with --web %s and keeps progress on stderr", async (task, web, useWeb) => {
+    const capture = fakeIo(false);
+    const client = fakeClient();
+    const run = vi.spyOn(client, "runWithTools").mockImplementation(async (messages) => {
+      if (String(messages[0]?.content).includes("skeptical reviewer")) throw new Error("private provider error");
+      return modelReply("## Decision");
+    });
+    expect(await main(["ask", task, "--toa", "--yes", "--web", web], context(capture.io, client))).toBe(0);
+    expect(run).toHaveBeenCalledTimes(3);
+    for (const [, , , tools, handlers] of run.mock.calls) {
+      expect(Boolean(tools?.some((tool) => tool.function.name === "web_search"))).toBe(useWeb);
+      expect(Boolean(handlers?.web_search)).toBe(useWeb);
+    }
+    expect(capture.stdout.output).toBe("## Decision\n");
+    expect(capture.stderr.output).toContain(`web search: ${web}`);
+    expect(capture.stderr.output).toContain("[ToA] evidence running · risk running");
+    expect(capture.stderr.output).toContain("risk failed");
+    expect(capture.stderr.output).toContain("Synthesizing worker reports");
+    expect(capture.stderr.output).not.toContain("private provider error");
+  });
+
   it("rejects a third ToA worker at parse time", async () => {
     const capture = fakeIo();
     expect(await main(["ask", "test", "--toa-workers", "3"], context(capture.io))).not.toBe(0);

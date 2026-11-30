@@ -23,7 +23,7 @@ import {
   type TaskStoreOptions,
   type TransitionTaskInput,
 } from "./tasks";
-import type { BotProfile, ConversationMessage, ToolHandler, UserImageContentPart, WebMode } from "./types";
+import type { BotProfile, ConversationMessage, ToaProgress, ToolHandler, UserImageContentPart, WebMode } from "./types";
 import { search } from "./web";
 import type { DeepSeekCredential } from "./credentials";
 
@@ -57,6 +57,7 @@ export interface RunTaskOptions {
   webMode?: WebMode;
   toa?: boolean;
   toaWorkers?: number;
+  onToaProgress?: (progress: ToaProgress) => void;
   onContent?: (content: string) => void;
   localWorkspace?: TaskWorkspace;
   clientFactory?: (apiKey: DeepSeekCredential, signal?: AbortSignal) => DeepSeekClient;
@@ -158,7 +159,9 @@ export async function runTask(
       memoryQuery: options.memoryQuery ?? historyRecallQuery(task, history),
     } : history;
     result = toa
-      ? await toaAgent(client, task, config, toaWorkers, webSearch, images, context, options.signal)
+      ? await toaAgent(client, task, config, toaWorkers, webSearch, images, context, options.signal, {
+          webMode: options.webMode, onProgress: options.onToaProgress,
+        })
       : await singleAgent(
           client,
           task,
@@ -169,6 +172,7 @@ export async function runTask(
           webSearch,
           images,
           context,
+          options.signal,
         );
     options.signal?.throwIfAborted();
   } catch (error) {

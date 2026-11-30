@@ -71,6 +71,16 @@ export interface TokenUsage {
 export type WebMode = "auto" | "on" | "off";
 export type OutputFormat = "auto" | "terminal" | "markdown";
 
+export interface ToaWorkerState {
+  role: "evidence" | "risk";
+  status: "running" | "completed" | "failed" | "timed_out";
+}
+
+export interface ToaProgress {
+  phase: "workers" | "synthesis" | "follow_up";
+  workers: ToaWorkerState[];
+}
+
 export interface BotProfile {
   name: string;
   instructions: string;

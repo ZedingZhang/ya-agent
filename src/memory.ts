@@ -95,13 +95,15 @@ function callMemory<T>(operation: string, params: Record<string, unknown> = {}):
   throw new Error(missingPython);
 }
 
-async function readMemory<T>(operation: "list" | "recall", params: Record<string, unknown> = {}): Promise<T[]> {
+async function readMemory<T>(operation: "list" | "recall", params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T[]> {
+  signal?.throwIfAborted();
   if (!hasMemory()) return [];
   for (const { executable, args, request, allowFallback } of memoryCommands(operation, params)) {
     const output = await new Promise<string | undefined>((resolve, reject) => {
       let inputError: Error | undefined;
-      const child = execFile(executable, args, pythonOptions, (error, stdout, stderr) => {
-        if (allowFallback && error?.code === "ENOENT") resolve(undefined);
+      const child = execFile(executable, args, { ...pythonOptions, signal }, (error, stdout, stderr) => {
+        if (signal?.aborted) reject(signal.reason);
+        else if (allowFallback && error?.code === "ENOENT") resolve(undefined);
         else if (error) {
           const reason = stderr.trim() || `${executable} (${error.code ?? (error.killed ? "timed out" : error.signal)})`;
           reject(new Error(`Octop Memory failed: ${reason}`));
@@ -160,11 +162,15 @@ export function selectRelevantCards(task: string, limit = MAX_RELEVANT_MEMORY_CA
   return callMemory("recall", { query: task, limit });
 }
 
-export async function selectRelevantCardsAsync(task: string): Promise<MemoryMatch[]> {
+export async function selectRelevantCardsAsync(task: string, signal?: AbortSignal): Promise<MemoryMatch[]> {
   if (!task.trim()) return [];
-  return readMemory<MemoryMatch>("recall", { query: task, limit: MAX_RELEVANT_MEMORY_CARDS });
+  return readMemory<MemoryMatch>("recall", { query: task, limit: MAX_RELEVANT_MEMORY_CARDS }, signal);
+}
+
+export function formatRelevantCards(matches: MemoryMatch[]): string {
+  return matches.map(({ card }) => `- [${card.kind}] ${card.text}`).join("\n");
 }
 
 export function relevantContext(task: string, limit = MAX_RELEVANT_MEMORY_CARDS): string {
-  return selectRelevantCards(task, limit).map(({ card }) => `- [${card.kind}] ${card.text}`).join("\n");
+  return formatRelevantCards(selectRelevantCards(task, limit));
 }

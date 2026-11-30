@@ -30,7 +30,7 @@ import {
   type RunTaskOptions,
   type TaskRecord,
 } from "../service";
-import type { BotProfile, ConversationMessage, UserImageContentPart, WebMode } from "../types";
+import type { BotProfile, ConversationMessage, ToaProgress, UserImageContentPart, WebMode } from "../types";
 import type { CommandEvent } from "../commands";
 import type { FileChange } from "../file-diff";
 import type { FolderAccess, WorkspaceListing } from "./shared";
@@ -64,6 +64,7 @@ export interface GuiRunCallbacks {
   loadImages?: () => UserImageContentPart[];
   onStarted?: () => void;
   onContent?: (content: string) => void;
+  onToaProgress?: (progress: ToaProgress) => void;
   onLocalAction?: LocalConfirmation;
   onLocalActivity?: (activity: LocalActivity) => void;
   onCommandEvent?: (event: CommandEvent) => void;
@@ -255,6 +256,7 @@ export class GuiController {
       webMode: options.webMode ?? "auto",
       toa: options.toa ?? false,
       toaWorkers: options.toaWorkers ?? 2,
+      onToaProgress: callbacks.onToaProgress,
       onContent: this.canStream(options) ? callbacks.onContent : undefined,
       localWorkspace,
       images,

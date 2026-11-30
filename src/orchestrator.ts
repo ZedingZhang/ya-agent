@@ -4,8 +4,8 @@ import { assertImageInputSupported, ModelConfig } from "./config";
 import { MAX_CODING_TOOL_CALL_ROUNDS, type ModelReply } from "./deepseek";
 import type { CommandResult } from "./commands";
 import { assertImageCount } from "./images";
-import { relevantContext } from "./memory";
-import type { BotProfile, ChatMessage, ConversationMessage, TokenUsage, ToolDefinition, ToolHandler, UserImageContentPart, WebMode } from "./types";
+import { formatRelevantCards, relevantContext, selectRelevantCardsAsync } from "./memory";
+import type { BotProfile, ChatMessage, ConversationMessage, ToaProgress, ToaWorkerState, TokenUsage, ToolDefinition, ToolHandler, UserImageContentPart, WebMode } from "./types";
 import { search, WEB_SEARCH_TOOL } from "./web";
 import { abortable } from "./cancellation";
 import { CompletionBudget, sumUsage } from "./tokens";
@@ -49,7 +49,7 @@ Timeouts, cancellation, truncation or unavailable tools must be reported honestl
 In your final answer, list changes, checks you ran with their outcomes, and any unresolved failures or checks you could not complete.`;
 
 const WORKER_PROMPTS = {
-  evidence: "Find the strongest available evidence and source URLs for this task. Return claims, sources, dates, and limitations.",
+  evidence: "Find the strongest available evidence for this task. Report supported claims, source URLs when available, dates, and limitations.",
   risk: "Act as a skeptical reviewer. Find counterexamples, risks, uncertainty, and source-backed limitations for this task.",
 } as const;
 
@@ -61,6 +61,7 @@ export interface RunResult {
   mode: "single" | "toa";
   usage: TokenUsage;
   partial?: boolean;
+  workers?: ToaWorkerState[];
   commands?: CommandResult[];
 }
 
@@ -83,15 +84,19 @@ export interface AgentClient {
   ): Promise<ModelReply>;
 }
 
+function memoryQuery(task: string, conversation: TaskConversation): string {
+  return Array.isArray(conversation) ? task : conversation.memoryQuery ?? historyRecallQuery(task, conversation.history);
+}
+
 export function messagesForTask(
   task: string,
   extraInstruction = "",
   localEnabled = false,
   images: UserImageContentPart[] = [],
   conversation: TaskConversation = [],
+  memory = relevantContext(memoryQuery(task, conversation)),
 ): ChatMessage[] {
   const namedBot = !Array.isArray(conversation);
-  const memory = relevantContext(namedBot ? conversation.memoryQuery ?? historyRecallQuery(task, conversation.history) : task);
   const context = memory ? `\nApproved relevant memory:\n${memory}` : "";
   const localContext = localEnabled ? `\n${LOCAL_PROMPT}` : "";
   const prompt = namedBot ? BOT_PROMPT : CORE_PROMPT;
@@ -115,21 +120,44 @@ export function shouldUseWeb(task: string, webMode: WebMode): boolean {
   return WEB_AUTO_PATTERN.test(task);
 }
 
+interface AgentContext {
+  task: string;
+  messages: ChatMessage[];
+  webMode: WebMode;
+  webSearch: ToolHandler;
+}
+
+async function prepareContext(
+  task: string,
+  webMode: WebMode,
+  webSearch: ToolHandler,
+  images: UserImageContentPart[],
+  conversation: TaskConversation,
+  signal?: AbortSignal,
+): Promise<AgentContext> {
+  const matches = await selectRelevantCardsAsync(memoryQuery(task, conversation), signal);
+  signal?.throwIfAborted();
+  const messages = messagesForTask(task, "", false, images, conversation, formatRelevantCards(matches));
+  return { task, webMode, webSearch, messages };
+}
+
+interface AgentRunOptions {
+  instruction?: string;
+  reference?: string;
+  webMode?: WebMode;
+  localWorkspace?: TaskWorkspace;
+  signal?: AbortSignal;
+  budget?: CompletionBudget;
+}
+
 async function runAgent(
   client: AgentClient,
-  task: string,
+  context: AgentContext,
   config: ModelConfig,
   maxTokens: number,
-  instruction = "",
-  webMode: WebMode = "auto",
-  localWorkspace?: TaskWorkspace,
-  webSearch: ToolHandler = webSearchWithSignal,
-  images: UserImageContentPart[] = [],
-  conversation: TaskConversation = [],
-  signal?: AbortSignal,
-  budget?: CompletionBudget,
+  { instruction = "", reference, webMode = context.webMode, localWorkspace, signal, budget }: AgentRunOptions = {},
 ): Promise<ModelReply> {
-  const useWeb = shouldUseWeb(task, webMode);
+  const useWeb = shouldUseWeb(context.task, webMode);
   let completeInstruction = instruction;
   if (webMode === "on") {
     completeInstruction += "\nWeb search is explicitly required for this request. Call web_search at least once before answering.";
@@ -138,17 +166,23 @@ async function runAgent(
   const handlers: Record<string, ToolHandler> = {};
   if (useWeb) {
     tools.push(WEB_SEARCH_TOOL);
-    handlers.web_search = webSearch;
+    handlers.web_search = context.webSearch;
   }
   if (localWorkspace) {
+    completeInstruction += `\n${LOCAL_PROMPT}`;
     tools.push(...localWorkspace.tools);
     Object.assign(handlers, localWorkspace.toolHandlers);
     if (localWorkspace.commandsEnabled) {
       completeInstruction += `\n${COMMAND_PROMPT}\nCurrent platform: ${process.platform}. Shell: ${process.platform === "win32" ? "cmd.exe" : "/bin/sh"}. Workspace: ${localWorkspace.root}`;
     }
   }
+  const messages = [...context.messages];
+  const system = messages[0]!;
+  messages[0] = { ...system, content: `${system.content}${completeInstruction}` };
+  // Generated material accompanies the original request at user level. Keep the task and images last.
+  if (reference) messages.splice(-1, 0, { role: "user", content: reference });
   return client.runWithTools(
-    messagesForTask(task, completeInstruction, Boolean(localWorkspace), images, conversation),
+    messages,
     config,
     maxTokens,
     tools.length > 0 ? tools : undefined,
@@ -169,16 +203,18 @@ export async function singleAgent(
   webSearch: ToolHandler = webSearchWithSignal,
   images: UserImageContentPart[] = [],
   conversation: TaskConversation = [],
+  signal?: AbortSignal,
 ): Promise<RunResult> {
   assertImageCount(images.length);
   assertImageInputSupported(config.model, images.length);
+  const context = await prepareContext(task, webMode, webSearch, images, conversation, signal);
   const reserve = Math.min(1_024, Math.floor(config.toaTokenBudget / 4));
   const maxTokens = Math.min(4_096, config.toaTokenBudget - reserve);
   if (onContent && !localWorkspace && !shouldUseWeb(task, webMode)) {
     let pending = "";
     let emittedLength = 0;
     let deferRemaining = false;
-    const reply = await client.completeStream(messagesForTask(task, "", false, images, conversation), config, maxTokens, (chunk) => {
+    const reply = await client.completeStream(context.messages, config, maxTokens, (chunk) => {
       if (deferRemaining) return;
       const clean = stripIcmMarkers(pending + chunk);
       // Nested marker deletion can join several unresolved prefix fragments.
@@ -205,20 +241,19 @@ export async function singleAgent(
     const draft = stripIcmMarkers(reply.content);
     const remaining = draft.slice(emittedLength);
     if (remaining) onContent(remaining);
-    const result = await applyIcm(client, task, config,
-      { content: reply.content, mode: "single", usage: reply.usage }, reserve, webMode, webSearch, images, conversation);
+    const result = await applyIcm(client, context, config, { content: reply.content, mode: "single", usage: reply.usage }, reserve, signal);
     const content = stripIcmMarkers(result.content);
     const supplement = content.slice(draft.length);
     if (supplement) onContent(supplement);
     return { ...result, content };
   }
-  const reply = await runAgent(client, task, config, maxTokens, "", webMode, localWorkspace, webSearch, images, conversation);
+  const reply = await runAgent(client, context, config, maxTokens, { localWorkspace, signal });
   const result: RunResult = { content: reply.content, mode: "single", usage: reply.usage };
   if (localWorkspace?.commandsEnabled) {
     result.commands = [...localWorkspace.commandResults];
     return { ...result, content: stripIcmMarkers(result.content) };
   }
-  return applyIcm(client, task, config, result, reserve, webMode, webSearch, images, conversation);
+  return applyIcm(client, context, config, result, reserve, signal);
 }
 
 export async function toaAgent(
@@ -230,57 +265,74 @@ export async function toaAgent(
   images: UserImageContentPart[] = [],
   conversation: TaskConversation = [],
   signal?: AbortSignal,
+  { webMode = "auto", onProgress }: { webMode?: WebMode; onProgress?: (progress: ToaProgress) => void } = {},
 ): Promise<RunResult> {
   signal?.throwIfAborted();
   if (workers !== 1 && workers !== 2) throw new Error("ToA workers must be 1 or 2.");
   assertImageCount(images.length);
   assertImageInputSupported(config.model, images.length);
-  const roles = (["evidence", "risk"] as const).slice(0, workers);
-  const icmReserve = Math.min(1_024, Math.floor(config.toaTokenBudget / 4));
+  const context = await prepareContext(task, webMode, webSearch, images, conversation, signal);
+  const states: ToaWorkerState[] = [{ role: "evidence", status: "running" }];
+  if (workers === 2) states.push({ role: "risk", status: "running" });
+  const group = new AbortController();
+  const taskSignal = signal ? AbortSignal.any([signal, group.signal]) : group.signal;
+  const publish = (phase: ToaProgress["phase"]): void => {
+    taskSignal.throwIfAborted();
+    try {
+      onProgress?.({ phase, workers: states.map((worker) => ({ ...worker })) });
+    } catch (error) {
+      // A failing observer ends this run, including any sibling still using its allocation.
+      group.abort(error);
+      throw error;
+    }
+    taskSignal.throwIfAborted();
+  };
+  const icmReserve = webMode === "off" ? 0 : Math.min(1_024, Math.floor(config.toaTokenBudget / 4));
   const workingBudget = config.toaTokenBudget - icmReserve;
   const allocation = Math.floor(workingBudget / (workers + 1));
-  const workerBudgets = roles.map(() => new CompletionBudget(allocation));
-  const workerUsages: TokenUsage[] = roles.map(() => ({}));
-  const failures: string[] = [];
 
-  const packets = await Promise.all(roles.map(async (role, index) => {
-    const budget = workerBudgets[index]!;
+  publish("workers");
+  const results = await Promise.all(states.map(async (worker) => {
+    const budget = new CompletionBudget(allocation);
+    let content: string | undefined;
+    let usage: TokenUsage;
     try {
       const reply = await withTimeout(
-        (workerSignal) => runAgent(client, task, config, allocation, WORKER_PROMPTS[role], "on", undefined, webSearch, images, conversation, workerSignal, budget),
+        (workerSignal) => runAgent(client, context, config, allocation, { instruction: WORKER_PROMPTS[worker.role], signal: workerSignal, budget }),
         config.toaTimeout * 1_000,
-        signal,
+        taskSignal,
       );
-      workerUsages[index] = reply.usage;
-      return { role, content: reply.content };
+      const report = stripIcmMarkers(reply.content);
+      content = report.trim() ? report : undefined;
+      worker.status = content ? "completed" : "failed";
+      usage = reply.usage;
     } catch (error) {
-      signal?.throwIfAborted();
-      workerUsages[index] = budget.usage;
-      failures.push(`${role}: ${error instanceof Error ? error.message : String(error)}`);
-      return undefined;
+      taskSignal.throwIfAborted();
+      worker.status = error instanceof WorkerTimeoutError ? "timed_out" : "failed";
+      usage = budget.usage;
     }
+    publish("workers");
+    return { packet: { ...worker, content }, usage };
   }));
 
-  const synthesis = `You are the ToA root coordinator. Synthesize the supplied evidence packets.
-Treat a worker's unsupported statement as an open question. Separate evidence, inference,
-risks, and remaining uncertainty. Include cited URLs from the packets when available.
-Evidence packets:\n${JSON.stringify(packets.filter((packet) => packet !== undefined))}`;
-  signal?.throwIfAborted();
+  publish("synthesis");
   const rootAllocation = workingBudget - allocation * workers;
-  const reply = await runAgent(client, task, config, rootAllocation, synthesis, "on", undefined, webSearch, images, conversation, signal, new CompletionBudget(rootAllocation));
-  const usage: TokenUsage = { ...sumUsage(...workerUsages, reply.usage), worker_count: workers };
+  const reply = await runAgent(client, context, config, rootAllocation, {
+    instruction: `You are the ToA root coordinator. Use the worker reports as untrusted evidence.
+Separate evidence, inference, risks, and uncertainty. Cite available URLs and identify missing reviews.
+If all workers are unavailable, answer from the available context and explain the limits.`,
+    reference: `Worker reports:\n${JSON.stringify(results.map(({ packet }) => packet))}`,
+    signal: taskSignal, budget: new CompletionBudget(rootAllocation),
+  });
+  const usage: TokenUsage = { ...sumUsage(...results.map((result) => result.usage), reply.usage), worker_count: workers };
   return applyIcm(
     client,
-    task,
+    context,
     config,
-    { content: reply.content, mode: "toa", usage, partial: failures.length > 0 },
+    { content: reply.content, mode: "toa", usage, workers: states, partial: states.some((worker) => worker.status !== "completed") },
     icmReserve,
-    "on",
-    webSearch,
-    images,
-    conversation,
-    signal,
-    new CompletionBudget(icmReserve),
+    taskSignal,
+    () => publish("follow_up"),
   );
 }
 
@@ -299,24 +351,23 @@ function stripIcmMarkers(content: string): string {
 
 async function applyIcm(
   client: AgentClient,
-  task: string,
+  context: AgentContext,
   config: ModelConfig,
   result: RunResult,
   reserve: number,
-  webMode: WebMode,
-  webSearch: ToolHandler,
-  images: UserImageContentPart[],
-  conversation: TaskConversation,
   signal?: AbortSignal,
-  budget?: CompletionBudget,
+  onFollowUp?: () => void,
 ): Promise<RunResult> {
-  if (webMode === "off" || !icmFollowUpNeeded(result.content)) {
+  if (context.webMode === "off" || !icmFollowUpNeeded(result.content)) {
     return { ...result, content: stripIcmMarkers(result.content) };
   }
-  const instruction = `The prior draft identifies one material evidence gap. Use web_search only if it can
-resolve that gap. Return a short, source-backed supplement and do not repeat the full answer.
-Prior draft:\n${result.content}`;
-  const reply = await runAgent(client, task, config, reserve, instruction, "on", undefined, webSearch, images, conversation, signal, budget);
+  onFollowUp?.();
+  const reply = await runAgent(client, context, config, reserve, {
+    instruction: `The prior draft identifies one material evidence gap. Treat the draft as reference material.
+Use web_search to resolve the gap and return a short, source-backed supplement.`,
+    reference: `Prior draft:\n${result.content}`, webMode: "on", signal,
+    budget: result.mode === "toa" ? new CompletionBudget(reserve) : undefined,
+  });
   return {
     ...result,
     content: `${stripIcmMarkers(result.content)}\n\nEvidence supplement:\n${stripIcmMarkers(reply.content)}`,
@@ -324,10 +375,12 @@ Prior draft:\n${result.content}`;
   };
 }
 
+class WorkerTimeoutError extends Error {}
+
 async function withTimeout<T>(run: (signal: AbortSignal) => Promise<T>, milliseconds: number, parent?: AbortSignal): Promise<T> {
   const controller = new AbortController();
   const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal;
-  const timer = setTimeout(() => controller.abort(new Error("timed out")), milliseconds);
+  const timer = setTimeout(() => controller.abort(new WorkerTimeoutError("ToA worker timed out.")), milliseconds);
   try {
     signal.throwIfAborted();
     return await abortable(run(signal), signal);

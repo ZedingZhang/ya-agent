@@ -119,7 +119,9 @@ describe("conversation context in model requests", () => {
     expect(requests).toHaveLength(mode === "toa" ? 3 : 1);
     for (const request of requests) {
       expect(request.messages[0]?.role).toBe("system");
-      expect(request.messages.slice(1)).toEqual([...history, { role: "user", content: "继续" }]);
+      expect(request.messages.slice(1, 1 + history.length)).toEqual(history);
+      expect(request.messages.at(-1)).toEqual({ role: "user", content: "继续" });
+      if (mode === "toa") expect(request).not.toHaveProperty("tools");
     }
     if (mode === "streaming") expect(chunks).toEqual(["继续创建 ya.md。"]);
   });
@@ -135,7 +137,8 @@ describe("conversation context in model requests", () => {
       history, webMode: "auto", clientFactory: (key) => new DeepSeekClient(key, fetcher),
     });
     expect(requests).toHaveLength(2);
-    for (const messages of requests) expect(messages.slice(1)).toEqual([...history, { role: "user", content: "继续" }]);
+    expect(requests[0]!.slice(1)).toEqual([...history, { role: "user", content: "继续" }]);
+    expect(requests[1]!.slice(1)).toEqual([...history, { role: "user", content: "Prior draft:\nDraft [ICM_GAP]" }, { role: "user", content: "继续" }]);
   });
 
   it("sends the same compact bot history to ToA workers, synthesis and the evidence follow-up", async () => {
@@ -153,12 +156,14 @@ describe("conversation context in model requests", () => {
       toa: true, images: [...images], clientFactory: (key) => new DeepSeekClient(key, fetcher),
     });
     expect(requests).toHaveLength(4);
-    for (const messages of requests) {
+    const sharedHistory = requests[0]!.slice(2, -1);
+    expect(Buffer.byteLength(JSON.stringify(sharedHistory))).toBeLessThanOrEqual(BOT_HISTORY_BYTES);
+    expect(sharedHistory.slice(-history.length)).toEqual(history);
+    for (const [index, messages] of requests.entries()) {
       expect(messages[0]?.role).toBe("system");
       expect(messages[1]).toEqual({ role: "user", content: `Bot profile: ${JSON.stringify(botProfile)}` });
-      expect(messages.slice(2)).toEqual(requests[0]!.slice(2));
-      expect(Buffer.byteLength(JSON.stringify(messages.slice(2, -1)))).toBeLessThanOrEqual(BOT_HISTORY_BYTES);
-      expect(messages.slice(-3)).toEqual([...history, { role: "user", content: [{ type: "text", text: task }, ...images] }]);
+      expect(messages.slice(2, index < 2 ? -1 : -2)).toEqual(sharedHistory);
+      expect(messages.at(-1)).toEqual({ role: "user", content: [{ type: "text", text: task }, ...images] });
     }
   });
 
