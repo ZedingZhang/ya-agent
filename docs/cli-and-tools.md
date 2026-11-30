@@ -69,10 +69,11 @@ ya ask --image file-api-EXISTING_ID "Read this uploaded image"
 
 ## Tree of Agents (ToA)
 
-ToA runs a root coordinator alongside one or two temporary evidence/risk workers and always displays a preflight before starting:
+After the preflight, an evidence researcher and an optional risk reviewer work in parallel. They share the task's conversation, images, and one asynchronous lookup of approved relevant memory with the coordinator. The coordinator sees which roles returned evidence and synthesizes the available reports.
 
 ```sh
 ya ask --toa --toa-workers 2 "Evaluate this strategic decision"
+ya ask --toa --web off "Review the assumptions in this proposal"
 ```
 
 Non-interactive shells require explicit authorization for that invocation:
@@ -83,6 +84,8 @@ ya ask --toa --yes "Evaluate this strategic decision"
 
 - `--local` and `--toa` cannot be combined.
 - Optional flags: `--toa-workers <1|2>` (default `2`), `--toa-token-budget <tokens>` (`1000–16000`, default `8000`), and `--toa-timeout <seconds>` (`30–180`, default `90`).
+- Workers and the coordinator inherit `--web`. With `auto`, they can search for research-oriented tasks and the coordinator can request one evidence follow-up. With `off`, Ya skips web search and the follow-up, leaving the full completion budget for workers and synthesis.
+- The CLI reports worker progress on stderr. The desktop shows the same progress in the current turn. A timeout or failure leaves the other worker running. The coordinator can still answer with the available evidence, and the desktop saves the missing role and its status with a partial answer.
 - **Cancellation:** declining the ToA preflight cancels the task, sends no API or web-search requests, and exits with code `0` (a normal user cancellation).
 - **Budget accounting:** the completion-token budget covers every tool round across the workers, root synthesis, and optional ICM follow-up. Each allocation reserves tokens for a final answer and caps subsequent requests at its remaining allowance. When a response omits usage, Ya conservatively charges its requested allowance. Reported usage totals all provider-reported rounds, including completed rounds of a worker that later times out.
 

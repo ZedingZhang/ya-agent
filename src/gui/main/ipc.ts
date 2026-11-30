@@ -268,6 +268,7 @@ function registerTaskIpc(runtime: DesktopRuntime): void {
           send({ type: "started" });
         },
         onContent: (content) => send({ type: "content", content }),
+        onToaProgress: (progress) => send({ type: "toa-progress", progress }),
         onLocalActivity: (activity) => send({ type: "activity", activity }),
         onCommandEvent: (commandEvent) => send({ type: "command", event: commandEvent }),
         onFileChange: (change) => send({ type: "file-change", change }),

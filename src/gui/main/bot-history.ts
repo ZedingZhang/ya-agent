@@ -18,7 +18,7 @@ function readMetadata(value: unknown, id: string): BotMetadata {
 }
 
 function decodeTurn(row: Row): ConversationTurn {
-  const details = JSON.parse(String(row.details)) as Pick<ConversationTurn, "images" | "commands" | "partial" | "committedActivities">;
+  const details = JSON.parse(String(row.details)) as Pick<ConversationTurn, "images" | "commands" | "partial" | "workers" | "committedActivities">;
   const status = row.status as ConversationTurn["status"];
   return {
     ...details, turnId: String(row.turn_id), task: String(row.task), answer: String(row.answer),

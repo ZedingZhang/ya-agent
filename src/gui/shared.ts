@@ -6,7 +6,7 @@ import type { LocalAction, LocalActivity } from "../local-tools";
 import type { MemoryCard, MemoryKind, MemoryMatch, MemoryStatus } from "../memory";
 import type { RunResult } from "../orchestrator";
 import type { BotIndex, BotPage, ConversationTurn, HistoryUpdate } from "./transcript";
-import type { BotProfile, ConversationMessage, ImageDetail, WebMode } from "../types";
+import type { BotProfile, ConversationMessage, ImageDetail, ToaProgress, WebMode } from "../types";
 import type { Language } from "./controller";
 
 export interface SerializedConfig {
@@ -97,6 +97,7 @@ export interface CommittedOutcome {
 export type TaskEvent =
   | { type: "started" }
   | { type: "content"; content: string }
+  | { type: "toa-progress"; progress: ToaProgress }
   | FileOutcome
   | { type: "command"; event: CommandEvent }
   | { type: "committed"; outcome: CommittedOutcome }

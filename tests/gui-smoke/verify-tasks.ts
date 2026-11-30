@@ -354,6 +354,57 @@ export async function verifyApprovalAccessibility(runtime: DesktopRuntime, windo
   }
 }
 
+export async function verifyToaProgress(runtime: DesktopRuntime, window: BrowserWindow): Promise<void> {
+  const previous = runtime.controller;
+  const fetcher: FetchLike = async (_input, init) => {
+    const payload = JSON.parse(String(init?.body));
+    if (payload.tools?.length) throw new Error("Web Off exposed tools to a ToA request.");
+    const system = String(payload.messages[0]?.content);
+    const content = system.includes("skeptical reviewer") ? "" : system.includes("root coordinator") ? "Partial synthesis[ICM_GAP]" : "Evidence report";
+    return Response.json({ choices: [{ message: { content } }] });
+  };
+  runtime.controller = new GuiController((apiKey, task, config, options) => runTask(apiKey, task, config, {
+    ...options, clientFactory: (key, signal) => new DeepSeekClient(key, fetcher, undefined, signal),
+  }));
+  runtime.controller.setSessionApiKey("smoke-only-key");
+  try {
+    await window.webContents.executeJavaScript(`(async () => {
+      const original = currentBot;
+      const confirm = window.confirm;
+      const web = element('web-mode').value;
+      const bot = createBot();
+      await selectBot(bot);
+      const seen = [];
+      const unsubscribe = bridge.onTaskEvent((event) => {
+        if (event.type === 'toa-progress') seen.push(activeAnswer?.textContent);
+      });
+      try {
+        window.confirm = () => true;
+        element('local-enabled').checked = false;
+        element('toa-enabled').checked = true;
+        element('toa-workers').value = '2';
+        element('web-mode').value = 'off';
+        element('task-input').value = 'Compare options';
+        await runTask();
+        if (!seen.some((text) => text?.includes(t('evidenceWorker')) && text.includes(t('working')))
+          || !seen.some((text) => text?.includes(t('synthesizing')))) throw new Error('Missing live ToA progress.');
+        const saved = (await bridge.botPage(bot.id)).turns.at(-1);
+        if (!saved.partial || saved.answer !== 'Partial synthesis' || saved.workers[1]?.status !== 'failed') {
+          throw new Error('The saved ToA turn lost its worker outcome.');
+        }
+        bot.turns = [saved];
+        renderBot();
+        const warning = element('timeline').querySelector('.warning')?.textContent;
+        if (!warning?.includes(t('riskWorker')) || !warning.includes(t('failed'))) throw new Error('Missing saved risk warning.');
+      } finally {
+        unsubscribe(); window.confirm = confirm;
+        element('toa-enabled').checked = false; element('web-mode').value = web;
+        await selectBot(original);
+      }
+    })()`);
+  } finally { runtime.controller = previous; }
+}
+
 export async function verifyIcmHistory(runtime: DesktopRuntime, window: BrowserWindow): Promise<void> {
   const originalController = runtime.controller;
   let requests = 0;

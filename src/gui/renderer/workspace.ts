@@ -1,4 +1,5 @@
 import { BOT_PAGE_SIZE } from "../transcript";
+import type { ToaWorkerState } from "../../types";
 import { renderMarkdown, StreamingAnswerPreview } from "./answer-view";
 import { clearPendingAction, decideLocalAction, renderActivities, renderPendingAction, renderPendingMutation } from "./approvals";
 import { botChanges, fileChangeCard, renderChanges } from "./diff-view";
@@ -81,6 +82,19 @@ export interface WorkspaceActions {
 function scrollTimelineToEnd(): void {
   const timeline = element<HTMLDivElement>("timeline");
   timeline.scrollTop = timeline.scrollHeight;
+}
+
+function workerSummary(store: RendererStore, workers: ToaWorkerState[]): string {
+  return workers.map(({ role, status }) => {
+    const name = t(store, role === "evidence" ? "evidenceWorker" : "riskWorker");
+    const state = t(store, status === "running" ? "working" : status === "completed" ? "done" : status);
+    return `${name} (${state})`;
+  }).join(" · ");
+}
+
+function partialWarning(store: RendererStore, turn: ConversationTurn): string {
+  const missing = turn.workers?.filter(({ status }) => status === "failed" || status === "timed_out");
+  return missing?.length ? workerSummary(store, missing) : t(store, "partial");
 }
 
 function resizeTaskInput(): void {
@@ -243,7 +257,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       if (turn.partial || turn.status === "interrupted") {
         const warning = document.createElement("p");
         warning.className = "warning";
-        warning.textContent = t(store, turn.status === "interrupted" ? "interrupted" : "partial");
+        warning.textContent = turn.status === "interrupted" ? t(store, "interrupted") : partialWarning(store, turn);
         answer.append(warning);
       }
       store.activeAnswer = answer;
@@ -412,6 +426,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     const local = element<HTMLInputElement>("local-enabled").checked;
     const folderGrantVersion = local ? store.displayedGrantVersion : undefined;
     const toa = element<HTMLInputElement>("toa-enabled").checked;
+    const webMode = element<HTMLSelectElement>("web-mode").value as WebMode;
     if (local && toa) {
       setStatus(store, `${t(store, "taskError")}: Local workspace mode cannot be used with Tree of Agents.`, "error");
       return;
@@ -424,7 +439,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       const config = store.state.config;
       const thinking = config.thinkingEnabled ? t(store, "on") : t(store, "off");
       const imageLine = taskImages.length > 0 ? `\n${t(store, "images")}: ${taskImages.length} (${t(store, "imagesToa")})` : "";
-      const message = `${t(store, "confirmToa")}\n\n${config.model}\n${t(store, "thinking")}: ${thinking} (${config.reasoningEffort})\n${t(store, "workers")}: ${element<HTMLSelectElement>("toa-workers").value}\n${t(store, "budget")}: ${config.toaTokenBudget}\n${t(store, "timeout")}: ${config.toaTimeout}s${imageLine}`;
+      const message = `${t(store, "confirmToa")}\n\n${config.model}\n${t(store, "thinking")}: ${thinking} (${config.reasoningEffort})\n${t(store, "workers")}: ${element<HTMLSelectElement>("toa-workers").value}\n${t(store, "web")}: ${t(store, webMode)}\n${t(store, "budget")}: ${config.toaTokenBudget}\n${t(store, "timeout")}: ${config.toaTimeout}s${imageLine}`;
       if (!window.confirm(message)) return;
     }
 
@@ -471,7 +486,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
         turnId,
         task,
         botProfile: { name: store.currentBot.title, instructions: store.currentBot.instructions },
-        webMode: element<HTMLSelectElement>("web-mode").value as WebMode,
+        webMode,
         toa,
         toaWorkers: element<HTMLSelectElement>("toa-workers").value === "1" ? 1 : 2,
         stream: store.state.stream,
@@ -507,13 +522,14 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       turn.answer = result.content;
       turn.status = "complete";
       turn.partial = result.partial;
+      turn.workers = result.workers;
       store.lastAnswer = result.content;
       answer.classList.remove("busy-answer");
       renderMarkdown(answer, result.content);
       if (result.partial) {
         const warning = document.createElement("p");
         warning.className = "warning";
-        warning.textContent = t(store, "partial");
+        warning.textContent = partialWarning(store, turn);
         answer.append(warning);
       }
       if (store.activePreview) {
@@ -967,6 +983,11 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
       actions.applyCommittedOutcome(event.outcome);
     } else if (event.type === "started") {
       store.onTaskStarted?.();
+    } else if (event.type === "toa-progress" && store.activeAnswer) {
+      const { phase, workers } = event.progress;
+      const summary = workerSummary(store, workers);
+      store.activeAnswer.textContent = phase === "workers" ? summary
+        : `${t(store, phase === "synthesis" ? "synthesizing" : "evidenceFollowUp")} ${summary}`;
     } else if (event.type === "content" && store.activeTurn && store.activeAnswer) {
       store.activeTurn.answer += event.content;
       store.activePreview ??= new StreamingAnswerPreview(store.activeAnswer, scrollTimelineToEnd);

@@ -1,9 +1,9 @@
 import { join } from "node:path";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelConfig } from "../src/config";
 import { LocalWorkspace } from "../src/local";
-import { createCandidate, setStatus } from "../src/memory";
+import * as memory from "../src/memory";
 import {
   messagesForTask,
   shouldUseWeb,
@@ -13,17 +13,17 @@ import {
 } from "../src/orchestrator";
 import { DeepSeekClient, type FetchLike, type ModelReply } from "../src/deepseek";
 import { search } from "../src/web";
-import type { ChatMessage, ToolDefinition, ToolHandler, UserImageContentPart } from "../src/types";
+import type { ChatMessage, ToaProgress, ToolDefinition, ToolHandler, UserImageContentPart } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
 
 function reply(content: string): ModelReply {
   return { content, toolCalls: [], usage: {}, assistantMessage: { role: "assistant", content } };
 }
 
-function evidencePackets(messages: ChatMessage[]): unknown {
-  const payload = /Evidence packets:\n([^\n]+)/u.exec(String(messages[0]?.content))?.[1];
-  expect(payload).toBeDefined();
-  return JSON.parse(payload!);
+function workerReports(messages: ChatMessage[]): unknown {
+  const reference = messages.find((message) => message.role === "user" && String(message.content).startsWith("Worker reports:\n"));
+  expect(reference).toBeDefined();
+  return JSON.parse(String(reference!.content).slice("Worker reports:\n".length));
 }
 
 const image: UserImageContentPart = {
@@ -209,8 +209,8 @@ describe("agent orchestration", () => {
   });
 
   it("injects only task-relevant approved memory", { timeout: 30_000 }, () => {
-    const matching = setStatus(createCandidate("Use PostgreSQL indexes", "evidence").id, "approved");
-    const unrelated = setStatus(createCandidate("Use dark terminal themes", "evidence").id, "approved");
+    const matching = memory.setStatus(memory.createCandidate("Use PostgreSQL indexes", "evidence").id, "approved");
+    const unrelated = memory.setStatus(memory.createCandidate("Use dark terminal themes", "evidence").id, "approved");
     const messages = messagesForTask("Explain PostgreSQL indexes");
     expect(messages[0]!.content).toContain(matching.text);
     expect(messages[0]!.content).not.toContain(unrelated.text);
@@ -323,21 +323,43 @@ describe("agent orchestration", () => {
     if (mode === "stream") expect(chunks.join("")).toBe(result.content);
   });
 
-  it("runs bounded evidence and risk workers before synthesis", async () => {
+  it("forks one memory snapshot and passes generated reports and drafts at user level", async () => {
     const client = new FakeClient();
+    const card: memory.MemoryCard = { id: "1", text: "shared approved memory", kind: "preference",
+      evidence: "user feedback", status: "approved", createdAt: "2026-01-01", version: 1 };
+    const recall = vi.spyOn(memory, "selectRelevantCardsAsync").mockResolvedValueOnce([{ card, score: null }]).mockResolvedValue([]);
     client.runWithTools = async (messages) => {
       client.calls.push({ messages });
       const system = String(messages[0]?.content ?? "");
       if (system.includes("strongest available evidence")) return reply("evidence packet");
       if (system.includes("skeptical reviewer")) return reply("risk packet");
-      expect(system).toContain("evidence packet");
-      expect(system).toContain("risk packet");
-      return reply("synthesis");
+      if (system.includes("root coordinator")) {
+        expect(system).not.toContain("evidence packet");
+        expect(system).not.toContain("risk packet");
+        expect(workerReports(messages)).toEqual([
+          { role: "evidence", status: "completed", content: "evidence packet" },
+          { role: "risk", status: "completed", content: "risk packet" },
+        ]);
+        return reply("draft text[ICM_GAP]");
+      }
+      expect(system).not.toContain("draft text");
+      expect(messages.at(-2)).toEqual({ role: "user", content: "Prior draft:\ndraft text[ICM_GAP]" });
+      return reply("supplement");
     };
-    const result = await toaAgent(client, "Compare options", new ModelConfig(), 2);
-    expect(result).toMatchObject({ content: "synthesis", mode: "toa", partial: false });
-    expect(result.usage.worker_count).toBe(2);
-    expect(client.calls).toHaveLength(3);
+    try {
+      const progress: ToaProgress[] = [];
+      const result = await toaAgent(client, "Compare options", new ModelConfig(), 2, undefined, [], [], undefined,
+        { onProgress: (event) => progress.push(event) });
+      expect(result).toMatchObject({ content: "draft text\n\nEvidence supplement:\nsupplement", mode: "toa", partial: false, usage: { worker_count: 2 } });
+      expect(recall).toHaveBeenCalledTimes(1);
+      expect(client.calls).toHaveLength(4);
+      for (const call of client.calls) expect(call.messages[0]?.content).toContain("shared approved memory");
+      expect(progress.at(-1)).toEqual({ phase: "follow_up", workers: result.workers });
+      const next = new FakeClient();
+      await toaAgent(next, "Compare options", new ModelConfig(), 2);
+      expect(recall).toHaveBeenCalledTimes(2);
+      for (const call of next.calls) expect(call.messages[0]?.content).not.toContain("Approved relevant memory");
+    } finally { recall.mockRestore(); }
   });
 
   it.each(["evidence", "risk"] as const)("keeps role order when %s finishes first", async (first) => {
@@ -352,26 +374,36 @@ describe("agent orchestration", () => {
         started.push(role);
         return new Promise<ModelReply>((resolve) => { finish[role] = resolve; });
       }
-      expect(evidencePackets(messages)).toEqual([
-        { role: "evidence", content: "evidence packet" },
-        { role: "risk", content: "risk packet" },
+      expect(workerReports(messages)).toEqual([
+        { role: "evidence", status: "completed", content: "evidence packet" },
+        { role: "risk", status: "completed", content: "risk packet" },
       ]);
       return reply("synthesis");
     };
-    const running = toaAgent(client, "Compare options", new ModelConfig(), 2);
+    const progress: ToaProgress[] = [];
+    const running = toaAgent(client, "Compare options", new ModelConfig(), 2, undefined, [], [], undefined,
+      { onProgress: (event) => progress.push(event) });
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(started).toEqual(["evidence", "risk"]);
     finish[first]!(reply(`${first} packet`));
     await new Promise<void>((resolve) => setImmediate(resolve));
     const second = first === "evidence" ? "risk" : "evidence";
+    expect(progress.map(({ phase }) => phase)).toEqual(["workers", "workers"]);
+    expect(progress[1]!.workers.find(({ role }) => role === first)?.status).toBe("completed");
+    expect(progress[1]!.workers.find(({ role }) => role === second)?.status).toBe("running");
     finish[second]!(reply(`${second} packet`));
     expect(await running).toMatchObject({ content: "synthesis", partial: false });
+    expect(progress[0]!.workers.map(({ status }) => status)).toEqual(["running", "running"]);
+    expect(progress.at(-1)).toEqual({ phase: "synthesis", workers: [
+      { role: "evidence", status: "completed" }, { role: "risk", status: "completed" },
+    ] });
   });
 
   it("synthesizes a single evidence worker", async () => {
     const client = new FakeClient();
     client.runWithTools = async (messages) => {
       if (String(messages[0]?.content).includes("strongest available evidence")) return reply("evidence packet");
-      expect(evidencePackets(messages)).toEqual([{ role: "evidence", content: "evidence packet" }]);
+      expect(workerReports(messages)).toEqual([{ role: "evidence", status: "completed", content: "evidence packet" }]);
       return reply("synthesis");
     };
     expect(await toaAgent(client, "Compare options", new ModelConfig(), 1))
@@ -390,28 +422,32 @@ describe("agent orchestration", () => {
     );
     expect(client.calls).toHaveLength(3);
     for (const call of client.calls) {
-      expect(call.messages[1]!.content).toEqual([{ type: "text", text: "Explain the chart" }, image]);
+      expect(call.messages.at(-1)!.content).toEqual([{ type: "text", text: "Explain the chart" }, image]);
     }
   });
 
-  it.each(["evidence", "risk"] as const)("omits the failed %s worker from synthesis", async (failed) => {
+  it.each(["evidence", "risk"] as const)("identifies the failed %s worker without forwarding its error", async (failed) => {
     const client = new FakeClient();
     client.runWithTools = async (messages) => {
       const system = String(messages[0]?.content);
       const role = system.includes("strongest available evidence") ? "evidence"
         : system.includes("skeptical reviewer") ? "risk" : undefined;
-      if (role === failed) throw new Error("worker failed");
+      if (role === failed) throw new Error("private provider error");
       if (role) return reply(`${role} packet`);
       const remaining = failed === "evidence" ? "risk" : "evidence";
-      expect(evidencePackets(messages)).toEqual([{ role: remaining, content: `${remaining} packet` }]);
+      expect(workerReports(messages)).toEqual(expect.arrayContaining([
+        { role: failed, status: "failed" }, { role: remaining, status: "completed", content: `${remaining} packet` },
+      ]));
+      expect(JSON.stringify(messages)).not.toContain("private provider error");
       return reply("partial synthesis");
     };
     const result = await toaAgent(client, "Compare options", new ModelConfig(), 2);
     expect(result.partial).toBe(true);
     expect(result.content).toBe("partial synthesis");
+    expect(result.workers).toContainEqual({ role: failed, status: "failed" });
   });
 
-  it.each(["evidence", "risk"] as const)("omits the timed-out %s worker from synthesis", async (timedOut) => {
+  it.each(["evidence", "risk"] as const)("identifies the timed-out %s worker in the coordinator's report", async (timedOut) => {
     vi.useFakeTimers();
     try {
       const client = new FakeClient();
@@ -422,12 +458,15 @@ describe("agent orchestration", () => {
         if (role === timedOut) return new Promise<ModelReply>(() => undefined);
         if (role) return reply(`${role} packet`);
         const remaining = timedOut === "evidence" ? "risk" : "evidence";
-        expect(evidencePackets(messages)).toEqual([{ role: remaining, content: `${remaining} packet` }]);
+        expect(workerReports(messages)).toEqual(expect.arrayContaining([
+          { role: timedOut, status: "timed_out" }, { role: remaining, status: "completed", content: `${remaining} packet` },
+        ]));
         return reply("partial synthesis");
       };
       const running = toaAgent(client, "Compare options", new ModelConfig({ toaTimeout: 30 }), 2);
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(await running).toMatchObject({ content: "partial synthesis", partial: true });
+      expect(await running).toMatchObject({ content: "partial synthesis", partial: true,
+        workers: expect.arrayContaining([{ role: timedOut, status: "timed_out" }]) });
     } finally {
       vi.useRealTimers();
     }
@@ -435,6 +474,28 @@ describe("agent orchestration", () => {
 
   it("rejects more than two ToA workers", async () => {
     await expect(toaAgent(new FakeClient(), "task", new ModelConfig(), 3)).rejects.toThrow(/1 or 2/u);
+  });
+
+  it("uses the full Web Off budget for workers and synthesis when both reports are empty", async () => {
+    const client = new FakeClient();
+    const allocations: number[] = [];
+    client.runWithTools = async (messages, _config, maxTokens, tools, handlers) => {
+      allocations.push(maxTokens);
+      expect(tools).toBeUndefined();
+      expect(handlers?.web_search).toBeUndefined();
+      const system = String(messages[0]?.content);
+      if (system.includes("strongest available evidence")) return reply("   ");
+      if (system.includes("skeptical reviewer")) return reply("[ICM_GAP]");
+      expect(workerReports(messages)).toEqual([
+        { role: "evidence", status: "failed" }, { role: "risk", status: "failed" },
+      ]);
+      return reply("Limited answer[ICM_GAP]");
+    };
+    const result = await toaAgent(client, "Compare options", new ModelConfig({ toaTokenBudget: 1_000 }), 2,
+      undefined, [], [], undefined, { webMode: "off" });
+    expect(allocations).toEqual([333, 333, 334]);
+    expect(result).toMatchObject({ content: "Limited answer", partial: true });
+    expect(result.usage.icm_follow_up).toBeUndefined();
   });
 
   it.each(["fetch", "search"])("aborts an in-flight worker %s on timeout and issues no later requests", async (pending) => {
@@ -487,12 +548,46 @@ describe("agent orchestration", () => {
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     }));
     const client = new DeepSeekClient("key", fetcher, undefined, cancellation.signal);
-    const running = toaAgent(client, "Compare options", new ModelConfig(), 2, undefined, [], [], cancellation.signal);
+    const onProgress = vi.fn();
+    const running = toaAgent(client, "Compare options", new ModelConfig(), 2, undefined, [], [], cancellation.signal, { onProgress });
     const rejected = expect(running).rejects.toThrow("Stop task");
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(signals).toHaveLength(2);
     cancellation.abort(new Error("Stop task"));
     await rejected;
     expect(signals.every((signal) => signal.aborted)).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(onProgress).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels pending memory recall before dispatching workers", async () => {
+    writeFileSync(join(home.path, "memory.json"), "[]");
+    const client = new FakeClient();
+    const stop = new AbortController();
+    const onProgress = vi.fn();
+    const running = toaAgent(client, "Compare options", new ModelConfig(), 2, undefined, [], [], stop.signal, { onProgress });
+    stop.abort(new Error("Stopped during recall"));
+    await expect(running).rejects.toThrow("Stopped during recall");
+    expect(client.calls).toEqual([]);
+    expect(onProgress).not.toHaveBeenCalled();
+  });
+
+  it("aborts a pending sibling when the progress consumer fails", async () => {
+    let pendingSignal: AbortSignal | undefined;
+    const fetcher = vi.fn<FetchLike>(async (_input, init) => {
+      const system = JSON.parse(String(init!.body)).messages[0].content;
+      if (system.includes("strongest available evidence")) {
+        return Response.json({ choices: [{ message: { content: "evidence" } }] });
+      }
+      const signal = init!.signal!;
+      pendingSignal = signal;
+      return new Promise<Response>((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    });
+    const client = new DeepSeekClient("key", fetcher);
+    await expect(toaAgent(client, "task", new ModelConfig(), 2, undefined, [], [], undefined, {
+      onProgress: ({ workers }) => { if (workers.some(({ status }) => status === "completed")) throw new Error("listener failed"); },
+    })).rejects.toThrow("listener failed");
+    expect(pendingSignal?.aborted).toBe(true);
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
@@ -511,7 +606,10 @@ describe("agent orchestration", () => {
       const role = system.includes("prior draft identifies") ? "icm" : system.includes("root coordinator") ? "root"
         : system.includes("skeptical reviewer") ? "risk" : "evidence";
       if (role === "root") {
-        const packets = JSON.parse(/Evidence packets:\n([^\n]+)/u.exec(system)![1]!);
+        const inputs = payload.messages.filter((message: ChatMessage) => message.role === "user")
+          .flatMap((message: ChatMessage) => Array.isArray(message.content) ? message.content.flatMap((part) => part.type === "text" ? [part.text] : []) : [message.content]);
+        const reports = inputs.find((value: unknown) => typeof value === "string" && value.startsWith("Worker reports:\n"));
+        const packets = JSON.parse(reports.slice("Worker reports:\n".length));
         expect(packets).toHaveLength(workers);
         expect(packets.every((packet: object) => !Object.hasOwn(packet, "usage"))).toBe(true);
       }

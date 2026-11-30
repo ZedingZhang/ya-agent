@@ -62,7 +62,8 @@ export function makeIo(context?: CliContext): CliIo {
   if (context?.io) return context.io;
   const stdin = process.stdin as InputStream;
   const stdout = process.stdout as OutputStream;
-  return { stdin, stdout, stderr: process.stderr as OutputStream, prompt: defaultPrompt(stdin, stdout) };
+  const stderr = process.stderr as OutputStream;
+  return { stdin, stdout, stderr, prompt: defaultPrompt(stdin, stdout.isTTY ? stdout : stderr) };
 }
 
 export function parseInteger(value: string, label: string): number {
