@@ -47,6 +47,9 @@ describe("GUI main IPC validators (without Electron mocks)", () => {
       history: [{ role: "user", content: "hi" }],
     });
 
+    const ordinary = { task: "hi", webMode: "off", toaWorkers: 1 };
+    expect(validateTaskOptions({ ...ordinary, mcpServer: "notes" }).mcpServer).toBe("notes");
+    expect(() => validateTaskOptions({ ...ordinary, mcpServer: { command: "node" } })).toThrow("Invalid MCP server name.");
     expect(() => validateTaskOptions({ task: "hi", webMode: "off", toaWorkers: 1, exec: true }))
       .toThrow("Shell commands are unavailable for folder-scoped bots.");
     expect(() => validateTaskOptions({ task: "hi", webMode: "off", toaWorkers: 3 }))

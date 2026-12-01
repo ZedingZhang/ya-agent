@@ -46,6 +46,65 @@ ya config set reasoning-effort max
 - **Request timeouts:** API attempts allow up to 90 seconds for the initial response. Non-streaming attempts have a 90-second total deadline. After a streaming response starts, its 90-second idle timeout resets as data or heartbeats arrive, so an active answer can continue beyond 90 seconds. These limits apply to both API keys and platform accounts and are independent of the ToA worker timeout. Stop or `Ctrl+C` cancels the request; a failed stream is not retried after visible text has been delivered.
 - **Configuration storage and migration:** stored at `~/.ya/config.json` (set `YA_HOME` to choose another state directory) and compatible with earlier Python releases. Older model names (`deepseek-v4-flash`, `deepseek-v4-flash-vision-exp`, the `vision` alias, and the `deepseek-v4.1-flash` and `deepseek-v4-pro-0813` names this project briefly shipped) are normalized to the current API IDs when loaded. DeepSeek also continues to accept the two older Flash API IDs and routes them to `DeepSeek-V4.1-Flash-1017`.
 
+## Agent skills
+
+A skill is a reusable workflow for a task. For example, save the following as `~/.ya/skills/meeting-notes/SKILL.md` (or under `$YA_HOME/skills`).
+
+```markdown
+---
+name: meeting-notes
+description: Turn meeting notes into decisions and action items.
+---
+Group decisions by topic. List each action item with its owner and due date.
+Mark missing owners and dates as open questions.
+```
+
+Type `$meeting-notes Summarize these notes …` in a desktop bot, or use the CLI. Single quotes preserve the dollar sign in PowerShell and POSIX shells.
+
+```shell
+ya skills list
+ya ask '$meeting-notes Summarize these notes: June will send the proposal on Friday.'
+ya skills list --workspace .
+ya ask --local --workspace . '$meeting-notes Summarize notes/planning.md'
+```
+
+For a shared project workflow, commit `.agents/skills/<name>/SKILL.md` at the workspace root. The CLI discovers project skills with `--local`. A desktop bot discovers them through its folder grant when folder tools are active for the task. Personal skills are available to all bots and take precedence when names match.
+
+Start a request with `$<name>` and a space to load that skill directly. For other requests, Ya gives the model the available names, scopes and short descriptions. The model can call `load_skill` to read the instructions it needs. Turns with automatic skill selection buffer the answer. Explicit skill requests can stream when other tools are off. In Tree of Agents, the coordinator can use personal skills during synthesis.
+
+Use a lowercase name of up to 64 letters, digits and single internal hyphens matching the directory name. Supply a YAML description of up to 1,024 characters and a nonempty Markdown body. Ya considers up to 32 immediate skill directories per location and skips invalid files and files over 32 KiB. Each new task picks up changes. A workspace skill can reference nearby files relative to its directory through the bot’s existing workspace tools. Applying a skill uses the task’s existing permissions and approval prompts.
+
+## MCP tools
+
+Define trusted MCP servers in `~/.ya/mcp.json` (under `YA_HOME` when set). For example, replace the local script path or remote endpoint below with your server.
+
+```json
+{
+  "mcpServers": {
+    "notes": {
+      "command": "node",
+      "args": ["/absolute/path/to/notes-server.js"]
+    },
+    "catalog": {
+      "url": "https://catalog.example.com/mcp",
+      "bearerTokenEnv": "CATALOG_TOKEN"
+    }
+  }
+}
+```
+
+```sh
+ya mcp list
+ya mcp tools notes
+ya ask --mcp notes "Find my release checklist"
+```
+
+`list` reads the configuration. `tools` connects to one server, prints its model-facing tool names, then disconnects. Stdio servers run as your OS user, with Ya's data directory as their working directory. Use an absolute script path. The SDK inherits a small platform-specific set of environment variables such as `PATH`. To pass another variable, add its name to the server's `env` array. For Streamable HTTP, use HTTPS or loopback HTTP. Set `bearerTokenEnv` to the name of an environment variable if the server needs a bearer token.
+
+Select one server per task. In the desktop app, reopen Ya after editing the configuration, then choose the server under **Task options → MCP**. The selection clears when the turn starts or you switch bots. A server uses its own filesystem and network permissions, independently of a bot's folder grant. Only configure programs and endpoints you trust. Ya’s built-in workspace tools treat files named `mcp.json` as sensitive.
+
+Ya shows the server, tool name and arguments for each approval. In scripts, add `--approve-mcp` to authorize calls to the selected server for that task. Tool results, including server-reported errors, return to the model. Ya includes text and structured data, omits binary blocks, and truncates long results. In Tree of Agents, the root coordinator can call MCP tools during synthesis. The connection closes when the task ends or is cancelled.
+
 ## Vision input
 
 Vision is native to `deepseek-flash` (the default model), so images work without switching models; the text-only `deepseek-v4-pro` rejects them. `--image` is repeatable and accepts a local file, an HTTP(S) URL, a base64 data URL, or an existing DeepSeek Files API ID:

@@ -12,7 +12,7 @@ import {
   type AgentClient,
 } from "../src/orchestrator";
 import { DeepSeekClient, type FetchLike, type ModelReply } from "../src/deepseek";
-import { search } from "../src/web";
+import { search, WEB_SEARCH_TOOL } from "../src/web";
 import type { ChatMessage, ToaProgress, ToolDefinition, ToolHandler, UserImageContentPart } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
 
@@ -62,6 +62,62 @@ describe("agent orchestration", () => {
   let home: TempHome;
   beforeEach(() => { home = tempHome(); });
   afterEach(() => home.cleanup());
+
+  function installNotesSkill(): void {
+    const directory = join(home.path, "skills", "notes");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, "SKILL.md"), "---\nname: notes\ndescription: Organize meeting notes.\n---\nGroup decisions by owner.");
+  }
+
+  it("offers skill metadata to a named bot and delivers the buffered answer to streaming callers", async () => {
+    installNotesSkill();
+    const client = new FakeClient();
+    const visible: string[] = [];
+    await singleAgent(client, "Summarize the meeting", new ModelConfig(), "off", (chunk) => visible.push(chunk),
+      undefined, undefined, [], { botProfile: { name: "Secretary", instructions: "" }, history: [] });
+    const { tools, handlers, messages } = client.calls[0]!;
+    expect(visible).toEqual(["answer"]);
+    expect(tools?.map((tool) => tool.function.name)).toEqual(["load_skill"]);
+    expect(messages.find((m) => String(m.content).includes("Organize meeting notes."))?.role).toBe("user");
+    expect(messages.at(-1)?.content).toBe("Summarize the meeting");
+    expect(JSON.stringify(messages)).not.toContain("Group decisions by owner.");
+    expect(JSON.parse(await handlers!.load_skill!({ name: "notes" })).instructions).toBe("Group decisions by owner.");
+    expect(() => handlers!.load_skill!({ name: "../notes" })).toThrow(/catalog/u);
+  });
+
+  it("loads an explicitly named skill for a tool-free streaming task and preserves the image request", async () => {
+    installNotesSkill();
+    const client = new FakeClient();
+    client.completeStream = async (messages, _config, _tokens, emit) => {
+      expect(messages.at(-2)).toMatchObject({ role: "user", content: expect.stringContaining("Group decisions by owner.") });
+      expect(messages.at(-1)?.content).toEqual([{ type: "text", text: "$notes Summarize this" }, image]);
+      emit("summary");
+      return reply("summary");
+    };
+    const emit = vi.fn();
+    await singleAgent(client, "$notes Summarize this", new ModelConfig(), "off", emit, undefined, undefined, [image]);
+    expect(emit).toHaveBeenCalledWith("summary");
+    expect(client.calls).toHaveLength(0);
+  });
+
+  it("only offers personal skills to the ToA coordinator", async () => {
+    installNotesSkill();
+    const client = new FakeClient();
+    await toaAgent(client, "Summarize the meeting", new ModelConfig(), 2, undefined, [], [], undefined, { webMode: "off" });
+    expect(client.calls.map(({ tools }) => tools?.map((tool) => tool.function.name))).toEqual([undefined, undefined, ["load_skill"]]);
+    expect(JSON.stringify(client.calls.slice(0, 2))).not.toContain("Organize meeting notes.");
+  });
+
+  it("exposes external tools only during root synthesis in Tree of Agents", async () => {
+    const client = new FakeClient();
+    const mcp = {
+      tools: [{ ...WEB_SEARCH_TOOL, function: { ...WEB_SEARCH_TOOL.function, name: "mcp__notes__lookup" } }],
+      handlers: { mcp__notes__lookup: () => "answer" },
+    };
+    await toaAgent(client, "Gather evidence", new ModelConfig(), 2, undefined, [], [], undefined, { webMode: "off", mcp });
+    expect(client.calls.map(({ tools }) => tools?.map((tool) => tool.function.name))).toEqual([undefined, undefined, ["mcp__notes__lookup"]]);
+    expect(client.calls[2]!.handlers?.mcp__notes__lookup).toBe(mcp.handlers.mcp__notes__lookup);
+  });
 
   it("keeps automatic web search conservative", () => {
     expect(shouldUseWeb("Explain recursion", "auto")).toBe(false);

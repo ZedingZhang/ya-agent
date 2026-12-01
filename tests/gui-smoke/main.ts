@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { app } from "electron";
@@ -35,6 +35,8 @@ app.setName("Ya");
 
 const smokeRoot = mkdtempSync(join(tmpdir(), "ya-desktop-smoke-"));
 process.env.YA_HOME = join(smokeRoot, "home");
+mkdirSync(process.env.YA_HOME);
+writeFileSync(join(process.env.YA_HOME, "mcp.json"), JSON.stringify({ mcpServers: { notes: { url: "https://notes.example.invalid/mcp" } } }));
 const profile = join(smokeRoot, "electron");
 mkdirSync(profile);
 app.setPath("userData", profile);

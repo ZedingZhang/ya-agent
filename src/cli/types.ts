@@ -58,6 +58,8 @@ export interface AskOptions {
   approve: boolean;
   exec: boolean;
   approveCommands: boolean;
+  mcp?: string;
+  approveMcp?: boolean;
   image: string[];
   imageDetail: ImageDetail;
 }

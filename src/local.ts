@@ -165,9 +165,13 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     }
   }
 
-  private resolveInput(value: unknown): string {
+  assertAccess(): void {
     this.options.assertAccess?.();
     this.options.signal?.throwIfAborted();
+  }
+
+  private resolveInput(value: unknown): string {
+    this.assertAccess();
     if (typeof value !== "string" || !value.trim()) throw new Error("A non-empty path is required.");
     const expanded = expandHome(value);
     const candidate = resolve(isAbsolute(expanded) ? expanded : join(this.root, expanded));

@@ -8,7 +8,8 @@ import { atomicWriteFileSync } from "../fs-utils";
 import { isRecord } from "../guards";
 import { loadApiKey, saveApiKey } from "../keychain";
 import { LocalWorkspace, type TaskWorkspace } from "../local";
-import type { LocalActivity, LocalConfirmation } from "../local-tools";
+import type { ApprovalAction } from "./shared";
+import type { LocalActivity } from "../local-tools";
 import {
   cardsToPrune,
   createCandidate,
@@ -51,6 +52,7 @@ export interface GuiTaskOptions {
   history?: ConversationMessage[];
   memoryQuery?: string;
   webMode?: WebMode;
+  mcpServer?: string;
   toa?: boolean;
   toaWorkers?: number;
   stream?: boolean;
@@ -65,7 +67,7 @@ export interface GuiRunCallbacks {
   onStarted?: () => void;
   onContent?: (content: string) => void;
   onToaProgress?: (progress: ToaProgress) => void;
-  onLocalAction?: LocalConfirmation;
+  onLocalAction?: (action: ApprovalAction) => boolean | Promise<boolean>;
   onLocalActivity?: (activity: LocalActivity) => void;
   onCommandEvent?: (event: CommandEvent) => void;
   onFileChange?: (change: FileChange) => void;
@@ -232,6 +234,7 @@ export class GuiController {
   canStream(options: GuiTaskOptions): boolean {
     return (options.stream ?? true)
       && !options.toa
+      && !options.mcpServer
       && !options.local
       && !shouldUseWeb(options.task, options.webMode ?? "auto");
   }
@@ -266,6 +269,12 @@ export class GuiController {
       onToaProgress: callbacks.onToaProgress,
       onContent: this.canStream(options) ? callbacks.onContent : undefined,
       localWorkspace,
+      mcp: options.mcpServer ? {
+        server: options.mcpServer,
+        confirm: (server, tool, args) => callbacks.onLocalAction?.({
+          operation: "mcp", summary: `MCP · ${server} / ${tool}`, paths: [], diff: JSON.stringify(args, null, 2),
+        }) ?? false,
+      } : undefined,
       images,
       signal: callbacks.signal,
     });

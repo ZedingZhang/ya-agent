@@ -1,6 +1,5 @@
 import { execFileSync, fork, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -182,7 +181,8 @@ describe("conversation context in model requests", () => {
 
 describe("durable task identity and lifecycle records", () => {
   let home: TempHome;
-  const compiled = mkdtempSync(join(tmpdir(), "ya-tasks-build-"));
+  // The isolated service build must resolve the same runtime packages as dist/typescript.
+  const compiled = mkdtempSync(resolve("node_modules", ".ya-tasks-build-"));
   beforeAll(() => {
     execFileSync(process.execPath, [
       resolve("node_modules/typescript/bin/tsc"),

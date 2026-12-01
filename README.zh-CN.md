@@ -20,6 +20,8 @@ Ya（丫丫）是一个面向 DeepSeek 的桌面端与 CLI Agent，**用长期�
 - **按 Bot 授权目录与 diff 确认**：桌面 Bot 默认无任何本地目录权限，需为单个 Bot 显式授权文件夹；文件工具不能删除文件，每次写入和编辑都会先展示 diff 等你确认；CLI 命令执行（`--local --exec`）与 ToA 也需单独确认。
 - **可审核的本地长期记忆**：回答后的用户反馈会写入本地 SQLite（`octop-memory==1.0.4`）作为候选记忆，只有经你批准的条目才会在后续任务中召回。
 - **联网检索与 Tree of Agents（ToA）** 支持最多两个工作 Agent 分工收集证据和评估风险。确认后，它们沿用本次任务的联网设置，受总 Token 预算和各自的超时时限约束。CLI 和桌面端都会显示进度。允许联网时，协调 Agent 可针对证据缺口补查一次。
+- **技能（Skills）** 让桌面 bot 和 CLI 复用 `SKILL.md` 中的工作流程。把个人技能放在 `~/.ya/skills/<名称>/SKILL.md`，项目技能放在已授权工作区的 `.agents/skills/<名称>/SKILL.md`。用 `$技能名` 开头可直接调用，也可以让 Ya 按需选择。运行 `ya skills list` 可查看个人技能。[编写与使用示例](docs/cli-and-tools.md#agent-skills)
+- **MCP 工具** 支持按任务连接本地或远程服务。桌面端在「任务选项」选择服务，CLI 使用 `ya ask --mcp <服务名>`。调用前会展示工具名和参数供确认。[配置与用法](docs/cli-and-tools.md#mcp-tools)
 - **桌面端与 CLI 共用底层**：两端共享配置、认证、长期记忆与跨进程任务记录；Electron 渲染进程没有 Node.js 或直接文件访问权限，仅通过窄化 preload IPC 桥接与主进程通信。
 
 ## 快速开始

@@ -18,6 +18,7 @@ import { answerDisplayText, parseInlineTokens, parseMarkdownBlocks } from "../sr
 import { appendAuditRecord, LocalWorkspace } from "../src/local";
 import { DeepSeekClient } from "../src/deepseek";
 import { TaskStore, runTask } from "../src/service";
+import { discoverSkills } from "../src/skills";
 import type { ConversationMessage, UserImageContentPart } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
 import { clearAccountCredential, saveAccountCredential } from "../src/credentials";
@@ -37,6 +38,44 @@ describe("GUI controller", () => {
   let home: TempHome;
   beforeEach(() => { home = tempHome(); });
   afterEach(() => home.cleanup());
+
+  it("loads project skills through the active bot's folder grant and drops access when bots switch", async () => {
+    const folder = join(home.path, "project");
+    const directory = join(folder, ".agents", "skills", "notes");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, "SKILL.md"), "---\nname: notes\ndescription: Organize notes.\n---\nList decisions first.");
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", mode: "single", usage: {} }));
+    const controller = new GuiController(runner);
+    controller.activeBotId = "first";
+    controller.setSessionApiKey("key");
+    const { folderGrantVersion } = await controller.grantFolder("first", folder);
+    try {
+      await controller.run({ sessionId: "first", task: "Summarize notes", local: true, folderGrantVersion });
+      const workspace = runner.mock.calls[0]![3]!.localWorkspace!;
+      const notes = (await discoverSkills(workspace)).get("notes")!;
+      expect(JSON.parse(await notes.load()).instructions).toBe("List decisions first.");
+      controller.activeBotId = "second";
+      await expect(notes.load()).rejects.toThrow("Select this bot");
+      await expect(discoverSkills(workspace)).rejects.toThrow("Select this bot");
+    } finally {
+      controller.activeBotId = "first";
+      controller.revokeFolder("first");
+    }
+  });
+
+  it("routes an external tool approval to the active task and leaves the next turn unconnected", async () => {
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", mode: "single", usage: {} }));
+    const controller = new GuiController(runner);
+    controller.setSessionApiKey("key");
+    const onLocalAction = vi.fn(() => false);
+    await controller.run({ task: "Check notes", mcpServer: "notes" }, { onLocalAction, onContent: vi.fn() });
+    const options = runner.mock.calls[0]![3]!;
+    expect(options.onContent).toBeUndefined();
+    expect(await options.mcp!.confirm("notes", "lookup", { topic: "release" })).toBe(false);
+    expect(onLocalAction).toHaveBeenCalledWith(expect.objectContaining({ operation: "mcp", summary: "MCP · notes / lookup", diff: expect.stringContaining("release") }));
+    await controller.run({ task: "Continue" });
+    expect(runner.mock.calls[1]![3]!.mcp).toBeUndefined();
+  });
 
   it("defaults to English and persists language and streaming preferences", () => {
     const controller = new GuiController();

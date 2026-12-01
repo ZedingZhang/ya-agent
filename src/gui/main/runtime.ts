@@ -5,6 +5,8 @@ import type { DeepSeekCredential } from "../../credentials";
 import { DeepSeekClient, type FetchLike } from "../../deepseek";
 import type { ImageFileInfo } from "../../images";
 import type { RunResult } from "../../orchestrator";
+import { loadMcpServers } from "../../mcp-config";
+import { errorMessage } from "../../guards";
 import { runTask } from "../../service";
 import { search } from "../../web";
 import { VERSION } from "../../version";
@@ -30,6 +32,7 @@ export function createDesktopController(fetcher: FetchLike = createElectronFetch
     ...options,
     // Electron's network stack follows the operating system proxy and trust
     // configuration while the CLI continues to use Node's native fetch.
+    mcp: options.mcp ? { ...options.mcp, fetch: fetcher } : undefined,
     clientFactory: (key, signal) => new DeepSeekClient(key, fetcher, undefined, signal),
     webSearch: (arguments_) => search(arguments_, fetcher, undefined, options.signal),
   }));
@@ -74,12 +77,17 @@ export class DesktopRuntime {
 
   appState(): AppState {
     const logs = this.controller.auditLogs();
+    let mcpServers: string[] = [];
+    let mcpConfigError: string | undefined;
+    try { mcpServers = [...loadMcpServers().keys()]; }
+    catch (error) { mcpConfigError = errorMessage(error); }
     let credential: DeepSeekCredential | undefined;
     let accountError = false;
     try { credential = this.controller.apiKey(); }
     catch { accountError = true; }
     return {
       version: VERSION,
+      mcpServers, mcpConfigError,
       platform: process.platform,
       language: this.controller.language,
       ...this.controller.folderState(),

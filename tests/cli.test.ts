@@ -1,6 +1,6 @@
 import { PassThrough, Writable } from "node:stream";
-import { join } from "node:path";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main, localConfirm, type CliIo } from "../src/cli";
 import { configPath, loadConfig } from "../src/config";
@@ -90,6 +90,45 @@ describe("CLI", () => {
   let home: TempHome;
   beforeEach(() => { home = tempHome(); });
   afterEach(() => home.cleanup());
+
+  it("lists project skills only for the requested workspace, without requiring a model connection", async () => {
+    const skill = join(home.path, "repo", ".agents", "skills", "notes");
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, "SKILL.md"), "---\nname: notes\ndescription: Organize meeting notes.\n---\nGroup decisions by owner.");
+    const capture = fakeIo();
+    const cli = context(capture.io);
+    cli.runtime.loadApiKey = () => { throw new Error("Unexpected credential lookup"); };
+    expect(await main(["skills", "list"], cli)).toBe(0);
+    expect(capture.stdout.output).toContain("No skills found");
+    expect(await main(["skills", "list", "--workspace", join(home.path, "repo")], cli)).toBe(0);
+    expect(capture.stdout.output).toContain("notes [workspace]  Organize meeting notes.");
+    expect(capture.stdout.output).not.toContain("Group decisions by owner.");
+  });
+
+  it("requires MCP approval independently of ToA consent and records only the server name", async () => {
+    writeFileSync(join(home.path, "mcp.json"), JSON.stringify({ mcpServers: {
+      demo: { command: process.execPath, args: [resolve("tests/mcp-server-fixture.cjs")] },
+    } }));
+    const client = fakeClient();
+    const invoke = vi.fn(async (_messages, _config, _tokens, tools?: ToolDefinition[], handlers?: Record<string, ToolHandler>) => {
+      expect(tools?.map((tool) => tool.function.name)).toContain("mcp__demo__echo_text");
+      return modelReply(await handlers!.mcp__demo__echo_text!({ text: "test MCP argument" }));
+    });
+    client.runWithTools = invoke;
+    for (const approve of [false, true]) {
+      const capture = fakeIo();
+      const flags = approve ? ["--approve-mcp"] : ["--yes"];
+      expect(await main(["ask", "Use the configured tool", "--mcp", "demo", "--web", "off", ...flags], context(capture.io, client))).toBe(0);
+      expect(JSON.parse(capture.stdout.output)).toMatchObject({ isError: !approve });
+    }
+    const events = readFileSync(join(home.path, "mcp-events.jsonl"), "utf8");
+    expect(events.match(/"tool":"echo_text"/gu)).toHaveLength(1);
+    expect(events.match(/"closed":true/gu)).toHaveLength(2);
+    const records = listTasks();
+    expect(records).toHaveLength(2);
+    expect(records.every((record) => record.options.mcpServer === "demo")).toBe(true);
+    expect(JSON.stringify(records)).not.toContain("test MCP argument");
+  }, 20_000);
 
   it("shows module help", async () => {
     const capture = fakeIo();
