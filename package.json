@@ -34,7 +34,7 @@
     "pregui": "npm run build:folder-identity",
     "prepackage:gui": "npm run build:folder-identity",
     "build:smoke": "tsc -p tsconfig.smoke.json",
-    "build": "tsc -p tsconfig.json && node dist/typescript/scripts/copy-assets.js && node dist/typescript/scripts/bundle-renderer.js",
+    "build": "tsc -p tsconfig.json && esbuild src/mcp.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/typescript/mcp.js --sourcemap && node dist/typescript/scripts/copy-assets.js && node dist/typescript/scripts/bundle-renderer.js",
     "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
@@ -51,10 +51,12 @@
     "diff": "9.0.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "22.20.1",
     "@yao-pkg/pkg": "6.22.0",
     "electron": "44.2.0",
     "electron-builder": "26.15.3",
+    "esbuild": "0.28.2",
     "typescript": "7.0.2",
     "vitest": "5.0.0"
   },

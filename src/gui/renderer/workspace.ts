@@ -361,6 +361,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       await clearImages(store);
       Object.assign(store.state, await getBridge().selectBot(bot.id));
       store.currentBot = bot;
+      element<HTMLSelectElement>("mcp-server").value = "";
       store.currentDirectory = ".";
       setDrawer(undefined);
       switchPage("workspace");
@@ -426,6 +427,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     const local = element<HTMLInputElement>("local-enabled").checked;
     const folderGrantVersion = local ? store.displayedGrantVersion : undefined;
     const toa = element<HTMLInputElement>("toa-enabled").checked;
+    const mcpServer = element<HTMLSelectElement>("mcp-server").value || undefined;
     const webMode = element<HTMLSelectElement>("web-mode").value as WebMode;
     if (local && toa) {
       setStatus(store, `${t(store, "taskError")}: Local workspace mode cannot be used with Tree of Agents.`, "error");
@@ -449,6 +451,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     const beginTurn = () => {
       if (store.activeTurn && store.activeAnswer) return { turn: store.activeTurn, answer: store.activeAnswer };
       input.value = "";
+      element<HTMLSelectElement>("mcp-server").value = "";
       resizeTaskInput();
       store.currentBot.draft = "";
       store.currentBot.updatedAt = Date.now();
@@ -487,6 +490,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
         task,
         botProfile: { name: store.currentBot.title, instructions: store.currentBot.instructions },
         webMode,
+        mcpServer,
         toa,
         toaWorkers: element<HTMLSelectElement>("toa-workers").value === "1" ? 1 : 2,
         stream: store.state.stream,
@@ -592,6 +596,13 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       node.setAttribute("aria-label", label);
       node.title = label;
     });
+    const mcp = element<HTMLSelectElement>("mcp-server");
+    const selected = mcp.value;
+    const servers = store.state.mcpServers ?? [];
+    element<HTMLLabelElement>("mcp-control").hidden = !servers.length && !store.state.mcpConfigError;
+    mcp.replaceChildren(new Option(store.state.mcpConfigError ?? t(store, "off"), ""), ...servers.map((name) => new Option(name, name)));
+    mcp.disabled = Boolean(store.state.mcpConfigError);
+    if (servers.includes(selected)) mcp.value = selected;
     element<HTMLSelectElement>("web-mode").options[0]!.text = t(store, "auto");
     element<HTMLSelectElement>("web-mode").options[1]!.text = t(store, "on");
     element<HTMLSelectElement>("web-mode").options[2]!.text = t(store, "off");

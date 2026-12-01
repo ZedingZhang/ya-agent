@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { isReasoningEffort, VALID_MODELS } from "../../config";
+import { isMcpServerName } from "../../mcp-config";
 import { isRecord } from "../../guards";
 import { isImageDetail, MAX_IMAGES_PER_REQUEST } from "../../images";
 import type { ConversationMessage } from "../../types";
@@ -55,6 +56,7 @@ export function validateTaskOptions(value: unknown): RendererTaskOptions {
       || typeof profile.instructions !== "string" || profile.instructions.length > 4000) throw new Error("Invalid bot profile.");
     botProfile = { name: profile.name.trim(), instructions: profile.instructions.trim() };
   }
+  if (value.mcpServer !== undefined && !isMcpServerName(value.mcpServer)) throw new Error("Invalid MCP server name.");
   const webMode = value.webMode;
   if (webMode !== "auto" && webMode !== "on" && webMode !== "off") throw new Error("Invalid web mode.");
   const workers = value.toaWorkers;
@@ -83,6 +85,7 @@ export function validateTaskOptions(value: unknown): RendererTaskOptions {
     task: value.task.trim(),
     history: messages,
     webMode,
+    ...(value.mcpServer ? { mcpServer: value.mcpServer } : {}),
     toa: Boolean(value.toa),
     toaWorkers: workers,
     stream: Boolean(value.stream),

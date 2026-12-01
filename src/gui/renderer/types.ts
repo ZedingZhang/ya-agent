@@ -8,6 +8,7 @@ import type { ConversationMessage, ImageDetail, WebMode } from "../../types";
 import type { Language } from "../controller";
 import type {
   AppState,
+  ApprovalAction,
   CommittedOutcome,
   FolderAccess,
   RendererTaskOptions,
@@ -60,7 +61,7 @@ export const SETTINGS_TABS: readonly SettingsTab[] = ["general", "providers", "s
 
 export interface PendingActionState {
   id: string;
-  action: LocalAction;
+  action: ApprovalAction;
   responding?: boolean;
 }
 

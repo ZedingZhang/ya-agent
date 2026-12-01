@@ -27,7 +27,7 @@ export function isSensitive(path: string): boolean {
   const parts = path.toLocaleLowerCase("und").split(sep);
   if (parts.includes(".git") || parts.includes(BOT_PERMISSIONS_DIR)) return true;
   if (lowered === ".env" || lowered.startsWith(".env.")) return true;
-  if (["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "credentials.json", ".git-credentials", ".netrc", ".npmrc"].includes(lowered)) return true;
+  if (["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "credentials.json", "mcp.json", ".git-credentials", ".netrc", ".npmrc"].includes(lowered)) return true;
   return [".pem", ".key", ".p12", ".pfx", ".kdbx", ".der", ".token"].includes(extension) || lowered.includes("secret");
 }
 

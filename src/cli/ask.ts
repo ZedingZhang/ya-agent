@@ -135,6 +135,7 @@ function showCommandEvent(event: CommandEvent, io: CliIo): void {
 
 export async function runAskCommand(task: string, options: AskOptions, io: CliIo, runtime: CliRuntime): Promise<void> {
   if (options.local && options.toa) throw new Error("--local and --toa cannot be used together.");
+  if (options.approveMcp && !options.mcp) throw new Error("--approve-mcp requires --mcp <server>.");
   if (options.workspace && !options.local) throw new Error("--workspace requires --local.");
   if (options.approve && !options.local) throw new Error("--approve requires --local.");
   if (options.exec && !options.local) throw new Error("--exec requires --local.");
@@ -166,6 +167,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     const stdoutIsTty = Boolean(io.stdout.isTTY);
     const canStream = options.stream === "auto"
       && !options.toa
+      && !options.mcp
       && !options.local
       && !shouldUseWeb(task, options.web)
       && options.format !== "markdown"
@@ -186,6 +188,18 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       onToaProgress: (progress) => showToaProgress(progress, io),
       onContent: emit,
       localWorkspace: workspace,
+      mcp: options.mcp ? {
+        server: options.mcp,
+        confirm: async (server, tool, args) => {
+          write(io.stderr, `\n[MCP] ${escapeTerminalControls(server)} / ${escapeTerminalControls(tool)}\n${escapeTerminalControls(JSON.stringify(args, null, 2))}\n`);
+          if (!io.stdin.isTTY) {
+            if (!options.approveMcp) write(io.stderr, "MCP call denied. Use --approve-mcp to authorize non-interactive calls.\n");
+            return Boolean(options.approveMcp);
+          }
+          const answer = await io.prompt("Call this MCP tool? [y/N] ", false, cancellation.signal);
+          return ["y", "yes"].includes(answer.trim().toLowerCase());
+        },
+      } : undefined,
       clientFactory: (key, signal) => runtime.createClient(key, signal),
       images,
       signal: cancellation.signal,

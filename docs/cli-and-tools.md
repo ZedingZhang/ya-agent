@@ -46,6 +46,37 @@ ya config set reasoning-effort max
 - **Request timeouts:** API attempts allow up to 90 seconds for the initial response. Non-streaming attempts have a 90-second total deadline. After a streaming response starts, its 90-second idle timeout resets as data or heartbeats arrive, so an active answer can continue beyond 90 seconds. These limits apply to both API keys and platform accounts and are independent of the ToA worker timeout. Stop or `Ctrl+C` cancels the request; a failed stream is not retried after visible text has been delivered.
 - **Configuration storage and migration:** stored at `~/.ya/config.json` (set `YA_HOME` to choose another state directory) and compatible with earlier Python releases. Older model names (`deepseek-v4-flash`, `deepseek-v4-flash-vision-exp`, the `vision` alias, and the `deepseek-v4.1-flash` and `deepseek-v4-pro-0813` names this project briefly shipped) are normalized to the current API IDs when loaded. DeepSeek also continues to accept the two older Flash API IDs and routes them to `DeepSeek-V4.1-Flash-1017`.
 
+## MCP tools
+
+Define trusted MCP servers in `~/.ya/mcp.json` (under `YA_HOME` when set). For example, replace the local script path or remote endpoint below with your server.
+
+```json
+{
+  "mcpServers": {
+    "notes": {
+      "command": "node",
+      "args": ["/absolute/path/to/notes-server.js"]
+    },
+    "catalog": {
+      "url": "https://catalog.example.com/mcp",
+      "bearerTokenEnv": "CATALOG_TOKEN"
+    }
+  }
+}
+```
+
+```sh
+ya mcp list
+ya mcp tools notes
+ya ask --mcp notes "Find my release checklist"
+```
+
+`list` reads the configuration. `tools` connects to one server, prints its model-facing tool names, then disconnects. Stdio servers run as your OS user, with Ya's data directory as their working directory. Use an absolute script path. The SDK inherits a small platform-specific set of environment variables such as `PATH`. To pass another variable, add its name to the server's `env` array. For Streamable HTTP, use HTTPS or loopback HTTP. Set `bearerTokenEnv` to the name of an environment variable if the server needs a bearer token.
+
+Select one server per task. In the desktop app, reopen Ya after editing the configuration, then choose the server under **Task options → MCP**. The selection clears when the turn starts or you switch bots. A server uses its own filesystem and network permissions, independently of a bot's folder grant. Only configure programs and endpoints you trust. Ya’s built-in workspace tools treat files named `mcp.json` as sensitive.
+
+Ya shows the server, tool name and arguments for each approval. In scripts, add `--approve-mcp` to authorize calls to the selected server for that task. Tool results, including server-reported errors, return to the model. Ya includes text and structured data, omits binary blocks, and truncates long results. In Tree of Agents, the root coordinator can call MCP tools during synthesis. The connection closes when the task ends or is cancelled.
+
 ## Vision input
 
 Vision is native to `deepseek-flash` (the default model), so images work without switching models; the text-only `deepseek-v4-pro` rejects them. `--image` is repeatable and accepts a local file, an HTTP(S) URL, a base64 data URL, or an existing DeepSeek Files API ID:
