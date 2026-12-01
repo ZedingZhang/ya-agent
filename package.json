@@ -48,10 +48,12 @@
   },
   "dependencies": {
     "commander": "14.0.3",
-    "diff": "9.0.0"
+    "diff": "9.0.0",
+    "js-yaml": "4.3.2"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@types/js-yaml": "4.0.9",
     "@types/node": "22.20.1",
     "@yao-pkg/pkg": "6.22.0",
     "electron": "44.2.0",
