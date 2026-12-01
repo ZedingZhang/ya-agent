@@ -74,6 +74,11 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
   const firstChunk = "A streamed ";
   const markdown = ["A streamed reply.", "- one", "- two", "```ts", "const n = 1;", "```"].join("\n");
   runtime.controller = new GuiController(async (_apiKey, task, _config, options = {}) => {
+    if (task === "smoke-mcp") {
+      if (options.mcp?.server !== "notes") throw new Error("Missing MCP selection.");
+      const approved = await options.mcp.confirm("notes", "lookup", { topic: "release" });
+      return { content: approved ? "Approved" : "Declined", mode: "single", usage: {} };
+    }
     if (task === "smoke-error") throw new Error("Expected smoke failure");
     if (task === "smoke-stream" || task === "smoke-stream-characters") {
       options.onContent?.(firstChunk);
@@ -135,6 +140,18 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
           if (parsed.length !== 1 || parsed[0] !== markdown) throw new Error(task + ' parsed intermediate Markdown.');
         }
       } finally { renderMarkdown = render; }
+      const mcp = element('mcp-server');
+      mcp.value = 'notes';
+      input.value = 'smoke-mcp';
+      const mcpRun = runTask();
+      const mcpDeadline = Date.now() + 3000;
+      while (!pendingAction && Date.now() < mcpDeadline) await new Promise((resolve) => setTimeout(resolve, 20));
+      if (!pendingAction) { await bridge.cancelTask(); await mcpRun; throw new Error('Missing MCP approval.'); }
+      const mcpPreview = element('action-summary').textContent.includes('notes / lookup')
+        && element('action-diff').textContent.includes('release');
+      element('action-deny').click();
+      await mcpRun;
+      if (!mcpPreview || mcp.value || currentBot.turns.at(-1).answer !== 'Declined') throw new Error('MCP approval or turn reset failed.');
       document.querySelector('#local-enabled').checked = true;
       syncWorkspaceControls();
       input.value = 'smoke-approval';

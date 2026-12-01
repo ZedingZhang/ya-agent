@@ -2,6 +2,8 @@
 
 import { Argument, Command, CommanderError, Option } from "commander";
 import { REASONING_EFFORTS } from "./config";
+import { connectMcp } from "./mcp";
+import { loadMcpServers, mcpConfigPath } from "./mcp-config";
 import { DeepSeekError } from "./deepseek";
 import type { StoredHistoryKind } from "./history";
 import { VERSION } from "./version";
@@ -54,6 +56,8 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
     .addOption(new Option("--web <mode>").choices(["auto", "on", "off"]).default("auto"))
     .addOption(new Option("--stream <mode>").choices(["auto", "off"]).default("auto"))
     .option("--show-memory", "Show approved memory selected for this task", false)
+    .option("--mcp <server>", "Connect a configured MCP server for this task")
+    .option("--approve-mcp", "Approve calls to the selected MCP server in a non-interactive shell", false)
     .option("--local", "Allow workspace file tools for this task", false)
     .option("--workspace <path>", "Workspace root for --local (default: current directory)")
     .option("--approve", "Allow local file changes in a non-interactive shell", false)
@@ -62,6 +66,21 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
     .option("--image <source>", "Attach a local image, HTTP(S) URL, data URL, or file-api-* ID (repeatable)", collectValue, [])
     .addOption(new Option("--image-detail <detail>", "Image detail (low requires API-key authentication)").choices(["low", "high", "original", "auto"]).default("auto"))
     .action(async (task: string, options: AskOptions) => runAskCommand(task, options, io, runtime));
+
+  const mcp = program.command("mcp").description("Inspect configured MCP servers");
+  mcp.command("list")
+    .description("List configured servers without connecting")
+    .action(() => {
+      const servers = loadMcpServers();
+      write(io.stdout, servers.size ? [...servers.keys()].join("\n") + "\n" : `No MCP servers configured in ${mcpConfigPath()}.\n`);
+    });
+
+  mcp.command("tools <server>").description("Connect and list the tools available to Ya")
+    .action(async (server: string) => {
+      const session = await connectMcp(server, () => false);
+      try { write(io.stdout, session.tools.map((tool) => tool.function.name).join("\n") + "\n"); }
+      finally { await session.close(); }
+    });
 
   program.command("auth")
     .description("Store credentials in macOS Keychain (other platforms: set DEEPSEEK_API_KEY)")

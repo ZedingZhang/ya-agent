@@ -20,6 +20,7 @@ Work directly with the default **Ya** bot or create named bots for ongoing proje
 - **Per-bot folder access & diff approval:** desktop bots start with no filesystem access until you grant one folder; file tools cannot delete files and show diffs before writing; CLI shell execution (`--local --exec`) and ToA require separate confirmation.
 - **Reviewable local memory:** feedback after an answer creates candidate memory cards in local SQLite (`octop-memory==1.0.4`); only cards you approve are recalled in future tasks.
 - **Tree of Agents (ToA)** coordinates up to two workers under the task’s web setting, shared token budget, and per-worker timeout after confirmation. The CLI and desktop show each worker’s progress. The coordinator can request one evidence follow-up when web search is enabled.
+- **MCP tools** connect a local or remote server for one task. Select it in desktop Task options or pass `ya ask --mcp <server>`. Each call shows the tool and arguments for approval. [Configuration and examples](docs/cli-and-tools.md#mcp-tools)
 - **Desktop app & CLI:** both interfaces share config, auth, memory, and cross-process task history; the Electron renderer has no direct Node.js or filesystem access and talks to the main process over a narrow preload bridge.
 
 ## Quick start

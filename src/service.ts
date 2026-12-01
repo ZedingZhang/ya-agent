@@ -1,6 +1,7 @@
+import { connectMcp, type ConfirmMcpCall } from "./mcp";
 import { assertImageInputSupported, ModelConfig } from "./config";
 import { compactBotHistory, historyRecallQuery } from "./bot-history";
-import { DeepSeekClient } from "./deepseek";
+import { DeepSeekClient, type FetchLike } from "./deepseek";
 import { assertImageCount } from "./images";
 import type { TaskWorkspace } from "./local";
 import { singleAgent, toaAgent, type RunResult } from "./orchestrator";
@@ -60,6 +61,7 @@ export interface RunTaskOptions {
   onToaProgress?: (progress: ToaProgress) => void;
   onContent?: (content: string) => void;
   localWorkspace?: TaskWorkspace;
+  mcp?: { server: string; confirm: ConfirmMcpCall; fetch?: FetchLike };
   clientFactory?: (apiKey: DeepSeekCredential, signal?: AbortSignal) => DeepSeekClient;
   webSearch?: ToolHandler;
   images?: UserImageContentPart[];
@@ -137,6 +139,7 @@ export async function runTask(
       toaTokenBudget: config.toaTokenBudget,
       toaTimeout: config.toaTimeout,
       local: Boolean(localWorkspace),
+      mcpServer: options.mcp?.server,
       commandsEnabled: Boolean(localWorkspace?.commandsEnabled),
       stream: Boolean(options.onContent),
       imageCount: images.length,
@@ -158,22 +161,17 @@ export async function runTask(
       history: compactBotHistory(history, task),
       memoryQuery: options.memoryQuery ?? historyRecallQuery(task, history),
     } : history;
-    result = toa
-      ? await toaAgent(client, task, config, toaWorkers, webSearch, images, context, options.signal, {
-          webMode: options.webMode, onProgress: options.onToaProgress,
-        })
-      : await singleAgent(
-          client,
-          task,
-          config,
-          options.webMode ?? "auto",
-          options.onContent,
-          localWorkspace,
-          webSearch,
-          images,
-          context,
-          options.signal,
-        );
+    const mcp = options.mcp && await connectMcp(options.mcp.server, options.mcp.confirm, options.signal, options.mcp.fetch);
+    try {
+      result = toa
+        ? await toaAgent(client, task, config, toaWorkers, webSearch, images, context, options.signal, {
+            webMode: options.webMode, onProgress: options.onToaProgress, mcp,
+          })
+        : await singleAgent(client, task, config, options.webMode ?? "auto", options.onContent,
+            localWorkspace, webSearch, images, context, options.signal, mcp);
+    } finally {
+      await mcp?.close();
+    }
     options.signal?.throwIfAborted();
   } catch (error) {
     const terminalStatus = options.signal?.aborted ? "cancelled" : "failed";

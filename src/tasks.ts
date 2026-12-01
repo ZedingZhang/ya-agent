@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { atomicWriteFileSync, expandHome } from "./fs-utils";
+import { isMcpServerName } from "./mcp-config";
 import { isRecord } from "./guards";
 import {
   ModelConfig,
@@ -54,6 +55,7 @@ const FORBIDDEN_SECRET_KEYS = new Set([
 ]);
 
 export interface TaskExecutionOptions {
+  mcpServer?: string;
   model: ModelId;
   thinkingEnabled: boolean;
   reasoningEffort: ReasoningEffort;
@@ -87,6 +89,7 @@ export interface TaskRecord {
 }
 
 interface StoredTaskExecutionOptions {
+  mcp_server?: string;
   model: ModelId;
   thinking_enabled: boolean;
   reasoning_effort: ReasoningEffort;
@@ -290,6 +293,8 @@ function validateExecutionOptions(
   if (typeof localValue !== "boolean") {
     throw new Error("Task local option must be a boolean.");
   }
+  const mcpServer = source.mcp_server ?? source.mcpServer;
+  if (mcpServer !== undefined && !isMcpServerName(mcpServer)) throw new Error("Invalid MCP server name.");
   const commandsValue = source.commands_enabled ?? source.commandsEnabled ?? false;
   if (typeof commandsValue !== "boolean") {
     throw new Error("Task commandsEnabled option must be a boolean.");
@@ -317,6 +322,7 @@ function validateExecutionOptions(
     toaTokenBudget: budgetValue,
     toaTimeout: timeoutValue,
     local: localValue,
+    ...(mcpServer !== undefined ? { mcpServer } : {}),
     commandsEnabled: commandsValue,
     stream: streamValue,
     imageCount,
@@ -335,6 +341,7 @@ function toStoredOptions(options: TaskExecutionOptions): StoredTaskExecutionOpti
     toa_token_budget: options.toaTokenBudget,
     toa_timeout: options.toaTimeout,
     local: options.local,
+    ...(options.mcpServer ? { mcp_server: options.mcpServer } : {}),
     commands_enabled: options.commandsEnabled,
     stream: options.stream,
     image_count: options.imageCount,
@@ -451,6 +458,7 @@ function toPublicRecord(stored: StoredTaskRecord, isRunning: boolean): TaskRecor
       toaTokenBudget: stored.options.toa_token_budget,
       toaTimeout: stored.options.toa_timeout,
       local: stored.options.local,
+      ...(stored.options.mcp_server ? { mcpServer: stored.options.mcp_server } : {}),
       commandsEnabled: stored.options.commands_enabled,
       stream: stored.options.stream,
       imageCount: stored.options.image_count,

@@ -12,7 +12,7 @@ import {
   type AgentClient,
 } from "../src/orchestrator";
 import { DeepSeekClient, type FetchLike, type ModelReply } from "../src/deepseek";
-import { search } from "../src/web";
+import { search, WEB_SEARCH_TOOL } from "../src/web";
 import type { ChatMessage, ToaProgress, ToolDefinition, ToolHandler, UserImageContentPart } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
 
@@ -62,6 +62,17 @@ describe("agent orchestration", () => {
   let home: TempHome;
   beforeEach(() => { home = tempHome(); });
   afterEach(() => home.cleanup());
+
+  it("exposes external tools only during root synthesis in Tree of Agents", async () => {
+    const client = new FakeClient();
+    const mcp = {
+      tools: [{ ...WEB_SEARCH_TOOL, function: { ...WEB_SEARCH_TOOL.function, name: "mcp__notes__lookup" } }],
+      handlers: { mcp__notes__lookup: () => "answer" },
+    };
+    await toaAgent(client, "Gather evidence", new ModelConfig(), 2, undefined, [], [], undefined, { webMode: "off", mcp });
+    expect(client.calls.map(({ tools }) => tools?.map((tool) => tool.function.name))).toEqual([undefined, undefined, ["mcp__notes__lookup"]]);
+    expect(client.calls[2]!.handlers?.mcp__notes__lookup).toBe(mcp.handlers.mcp__notes__lookup);
+  });
 
   it("keeps automatic web search conservative", () => {
     expect(shouldUseWeb("Explain recursion", "auto")).toBe(false);

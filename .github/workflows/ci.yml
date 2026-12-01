@@ -90,3 +90,11 @@ jobs:
           npx pkg --config package.json --compress GZip --targets node22-macos-arm64 --output "release-cli/$CLI_ASSET" dist/typescript/cli.js
           bash .github/scripts/package-macos.sh
           "./release-cli/$CLI_ASSET" --help
+          export YA_HOME="$(mktemp -d)"
+          node --input-type=commonjs <<'NODE'
+          const { writeFileSync } = require("node:fs");
+          const { join, resolve } = require("node:path");
+          const fixture = { command: process.execPath, args: [resolve("tests/mcp-server-fixture.cjs")] };
+          writeFileSync(join(process.env.YA_HOME, "mcp.json"), JSON.stringify({ mcpServers: { fixture } }));
+          NODE
+          "./release-cli/$CLI_ASSET" mcp tools fixture

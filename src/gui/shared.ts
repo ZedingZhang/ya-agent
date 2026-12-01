@@ -18,6 +18,8 @@ export interface SerializedConfig {
 }
 
 export interface AppState {
+  mcpServers?: string[];
+  mcpConfigError?: string;
   version: string;
   platform: NodeJS.Platform;
   language: Language;
@@ -68,6 +70,7 @@ export interface RendererTaskOptions {
   task: string;
   history?: ConversationMessage[];
   webMode: WebMode;
+  mcpServer?: string;
   toa: boolean;
   toaWorkers: 1 | 2;
   stream: boolean;
@@ -94,6 +97,8 @@ export interface CommittedOutcome {
   event: FileOutcome;
 }
 
+export type ApprovalAction = Omit<LocalAction, "operation"> & { operation: LocalAction["operation"] | "mcp" };
+
 export type TaskEvent =
   | { type: "started" }
   | { type: "content"; content: string }
@@ -101,7 +106,7 @@ export type TaskEvent =
   | FileOutcome
   | { type: "command"; event: CommandEvent }
   | { type: "committed"; outcome: CommittedOutcome }
-  | { type: "local-action"; id: string; action: LocalAction }
+  | { type: "local-action"; id: string; action: ApprovalAction }
   | { type: "local-action-expired"; id: string }
   | { type: "local-action-resolved"; id: string };
 

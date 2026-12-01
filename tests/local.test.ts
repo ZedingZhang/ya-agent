@@ -272,7 +272,7 @@ describe("local workspace", () => {
     expect(existsSync(target)).toBe(false);
   });
 
-  it.each([".env", ".env.local", "credentials.json", "id_rsa", "client.key", ".git/config", ".git-credentials", ".NETRC", ".NpmRc"])(
+  it.each([".env", ".env.local", "credentials.json", "mcp.json", "id_rsa", "client.key", ".git/config", ".git-credentials", ".NETRC", ".NpmRc"])(
     "blocks creating or replacing sensitive file %s before approval", async (path) => {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       await expect(workspace.write({ path, content: "synthetic-new-value" })).rejects.toThrow(/sensitive/u);
@@ -336,7 +336,7 @@ describe("local workspace", () => {
     await expect(workspace.move({ source: "to.txt", destination: "other.txt" })).rejects.toThrow(/already exists/u);
   });
 
-  it.each([".env", ".env.local", "credentials.json", "id_rsa", "private.pem", ".git/config"])(
+  it.each([".env", ".env.local", "credentials.json", "mcp.json", "id_rsa", "private.pem", ".git/config"])(
     "blocks moving sensitive source %s before ordinary approval", async (source) => {
       mkdirSync(dirname(join(root, source)), { recursive: true });
       writeFileSync(join(root, source), "synthetic-credential", "utf8");
@@ -348,7 +348,7 @@ describe("local workspace", () => {
     },
   );
 
-  it.each([".env", ".env.production", "credentials.json", "id_ed25519", "client.key", ".git/config"])(
+  it.each([".env", ".env.production", "credentials.json", "mcp.json", "id_ed25519", "client.key", ".git/config"])(
     "blocks moving into sensitive destination %s before ordinary approval", async (destination) => {
       mkdirSync(dirname(join(root, destination)), { recursive: true });
       writeFileSync(join(root, "notes.txt"), "ordinary text", "utf8");
