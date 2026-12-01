@@ -12,6 +12,7 @@ import type {
   FolderAccess,
   RendererTaskOptions,
   SelectedImage,
+  WorkspaceModelSelection,
   YaBridge,
 } from "../shared";
 
@@ -36,6 +37,7 @@ export type {
   SelectedImage,
   StoredHistoryKind,
   WebMode,
+  WorkspaceModelSelection,
   YaBridge,
 };
 

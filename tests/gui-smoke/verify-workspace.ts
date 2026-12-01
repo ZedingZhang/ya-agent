@@ -495,7 +495,7 @@ export async function verifyUnavailableHistory(runtime: DesktopRuntime, window: 
       } finally { window.confirm = confirm; }
       if (!asked || currentBot.turns.length !== before + 1 || currentBot.turns.at(-1)?.answer !== 'Ordinary chat reply') return false;
       if (state.validWorkspace || !document.querySelector('#file-list').textContent.includes(t('folderMissing'))) return false;
-      await saveWorkspaceModelSelection();
+      await saveWorkspaceModelSelection("model");
       if (!local.disabled || local.checked || document.querySelector('#send-button').disabled) return false;
       const input = document.querySelector('#task-input');
       input.value = 'Saved draft';

@@ -109,10 +109,14 @@ export function validateSettings(value: unknown): SettingsUpdate {
 
 export function validateWorkspaceModelSelection(value: unknown): WorkspaceModelSelection {
   if (!isRecord(value)) throw new Error("Invalid workspace model selection.");
-  if (!Object.values(VALID_MODELS).includes(value.model as never)) throw new Error("Invalid model.");
-  if (!isReasoningEffort(value.reasoningEffort)) throw new Error("Invalid reasoning effort.");
-  return {
-    model: value.model as (typeof VALID_MODELS)[keyof typeof VALID_MODELS],
-    reasoningEffort: value.reasoningEffort,
-  };
+  switch (value.field) {
+    case "model":
+      if (!Object.values(VALID_MODELS).includes(value.model as never)) throw new Error("Invalid model.");
+      return { field: "model", model: value.model as (typeof VALID_MODELS)[keyof typeof VALID_MODELS] };
+    case "reasoningEffort":
+      if (!isReasoningEffort(value.reasoningEffort)) throw new Error("Invalid reasoning effort.");
+      return { field: "reasoningEffort", reasoningEffort: value.reasoningEffort };
+    default:
+      throw new Error("Invalid workspace model selection.");
+  }
 }

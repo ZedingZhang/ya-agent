@@ -3,7 +3,7 @@ import { FolderAccessChangedError, FolderGrants, type FolderGrant } from "./fold
 import { GrantedFolderIO } from "./folder-io";
 import { join } from "node:path";
 import { auditLogFiles, auditLogTotalBytes, clearAuditLogs } from "../audit-log";
-import { ModelConfig, dataHome, loadConfig, saveConfig, type ModelId, type ReasoningEffort } from "../config";
+import { ModelConfig, dataHome, loadConfig, saveConfig } from "../config";
 import { atomicWriteFileSync } from "../fs-utils";
 import { isRecord } from "../guards";
 import { loadApiKey, saveApiKey } from "../keychain";
@@ -33,7 +33,7 @@ import {
 import type { BotProfile, ConversationMessage, ToaProgress, UserImageContentPart, WebMode } from "../types";
 import type { CommandEvent } from "../commands";
 import type { FileChange } from "../file-diff";
-import type { FolderAccess, WorkspaceListing } from "./shared";
+import type { FolderAccess, WorkspaceListing, WorkspaceModelSelection } from "./shared";
 import { loadAccountCredential, type DeepSeekCredential } from "../credentials";
 
 export const LANGUAGES = ["en", "zh-CN"] as const;
@@ -198,14 +198,21 @@ export class GuiController {
     this.config = config;
   }
 
-  saveWorkspaceModelSelection(model: ModelId, reasoningEffort: ReasoningEffort): void {
-    this.saveModelConfig(new ModelConfig({
-      model,
-      reasoningEffort,
-      thinkingEnabled: this.config.thinkingEnabled,
-      toaTokenBudget: this.config.toaTokenBudget,
-      toaTimeout: this.config.toaTimeout,
-    }));
+  saveWorkspaceModelSelection(selection: WorkspaceModelSelection): void {
+    const latest = loadConfig();
+    switch (selection.field) {
+      case "model":
+        latest.model = selection.model;
+        break;
+      case "reasoningEffort":
+        latest.reasoningEffort = selection.reasoningEffort;
+        break;
+      default: {
+        const unreachable: never = selection;
+        throw new Error(`Unsupported workspace model selection: ${JSON.stringify(unreachable)}`);
+      }
+    }
+    this.saveModelConfig(latest);
   }
 
   setSessionApiKey(apiKey: string): void {

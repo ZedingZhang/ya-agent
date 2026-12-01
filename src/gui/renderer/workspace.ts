@@ -45,6 +45,7 @@ import {
   type SettingsTab,
   type ShellCommandEvent,
   type WebMode,
+  type WorkspaceModelSelection,
 } from "./types";
 
 export interface WorkspaceActions {
@@ -65,7 +66,7 @@ export interface WorkspaceActions {
   renderPendingAction: () => void;
   renderStorage: () => void;
   runTask: () => Promise<void>;
-  saveWorkspaceModelSelection: () => Promise<void>;
+  saveWorkspaceModelSelection: (field: WorkspaceModelSelection["field"]) => Promise<void>;
   selectBot: (bot: DesktopBot) => Promise<void>;
   selectSettingsTab: (tab: SettingsTab, options?: { preserveSearch?: boolean; focusTab?: boolean }) => void;
   setDrawer: (page: DrawerPage | undefined) => void;
@@ -680,7 +681,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     renderPendingAction: () => renderPendingAction(store),
     renderStorage: () => renderStorage(store),
     runTask,
-    saveWorkspaceModelSelection: () => saveWorkspaceModelSelection(store),
+    saveWorkspaceModelSelection: (field) => saveWorkspaceModelSelection(store, field),
     selectBot,
     selectSettingsTab: (tab, options) => selectSettingsTab(store, tab, options),
     setDrawer,
@@ -792,8 +793,8 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
   element<HTMLButtonElement>("refresh-files").addEventListener("click", () => void actions.renderFiles());
   element<HTMLButtonElement>("choose-images").addEventListener("click", () => void actions.chooseImages());
   element<HTMLButtonElement>("clear-images").addEventListener("click", () => void clearImages(store));
-  element<HTMLSelectElement>("task-model").addEventListener("change", () => void actions.saveWorkspaceModelSelection());
-  element<HTMLSelectElement>("task-reasoning").addEventListener("change", () => void actions.saveWorkspaceModelSelection());
+  element<HTMLSelectElement>("task-model").addEventListener("change", () => void actions.saveWorkspaceModelSelection("model"));
+  element<HTMLSelectElement>("task-reasoning").addEventListener("change", () => void actions.saveWorkspaceModelSelection("reasoningEffort"));
   element<HTMLButtonElement>("send-button").addEventListener("click", () => void actions.runTask());
   element<HTMLButtonElement>("stop-button").addEventListener("click", () => void stopTask());
   element<HTMLInputElement>("local-enabled").addEventListener("change", actions.syncWorkspaceControls);

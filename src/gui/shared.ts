@@ -46,10 +46,9 @@ export interface WorkspaceListing {
   entries: Array<{ path: string; type: string }>;
 }
 
-export interface WorkspaceModelSelection {
-  model: ModelId;
-  reasoningEffort: ReasoningEffort;
-}
+export type WorkspaceModelSelection =
+  | { field: "model"; model: ModelId }
+  | { field: "reasoningEffort"; reasoningEffort: ReasoningEffort };
 
 export interface SettingsUpdate {
   language: Language;

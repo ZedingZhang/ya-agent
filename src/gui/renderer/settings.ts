@@ -5,7 +5,7 @@ import { renderMemory } from "./memory";
 import { t, type RendererStore } from "./state";
 import { setStatus } from "./status";
 import { refreshStorage, renderStorage } from "./storage";
-import type { AppState, Language, SettingsSearchItem, SettingsTab } from "./types";
+import type { AppState, Language, SettingsSearchItem, SettingsTab, WorkspaceModelSelection } from "./types";
 
 export function parseBoundedInteger(input: HTMLInputElement, min: number, max: number): number | undefined {
   const raw = input.value.trim();
@@ -230,14 +230,15 @@ export async function signOutDeepSeek(store: RendererStore): Promise<void> {
   }
 }
 
-export async function saveWorkspaceModelSelection(store: RendererStore): Promise<void> {
-  const model = element<HTMLSelectElement>("task-model").value as AppState["config"]["model"];
-  const reasoningEffort = element<HTMLSelectElement>("task-reasoning").value as AppState["config"]["reasoningEffort"];
+export async function saveWorkspaceModelSelection(store: RendererStore, field: WorkspaceModelSelection["field"]): Promise<void> {
+  const selection: WorkspaceModelSelection = field === "model"
+    ? { field, model: element<HTMLSelectElement>("task-model").value as AppState["config"]["model"] }
+    : { field, reasoningEffort: element<HTMLSelectElement>("task-reasoning").value as AppState["config"]["reasoningEffort"] };
   store.workspaceModelSaving = true;
   syncWorkspaceControls(store);
   renderImages(store);
   try {
-    store.state = await getBridge().saveWorkspaceModelSelection({ model, reasoningEffort });
+    store.state = await getBridge().saveWorkspaceModelSelection(selection);
     fillWorkspaceModelSelection(store);
     if (!visionEnabled(store) && store.selectedImages.length > 0) await clearImages(store);
     renderImages(store);

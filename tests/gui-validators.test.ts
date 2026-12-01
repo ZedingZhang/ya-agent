@@ -69,10 +69,15 @@ describe("GUI main IPC validators (without Electron mocks)", () => {
     });
     expect(() => validateSettings({ language: "fr" })).toThrow("Invalid language.");
 
-    expect(validateWorkspaceModelSelection({ model: "deepseek-flash", reasoningEffort: "max" })).toEqual({
+    expect(validateWorkspaceModelSelection({ field: "model", model: "deepseek-flash", reasoningEffort: "max" })).toEqual({
+      field: "model",
       model: "deepseek-flash",
+    });
+    expect(validateWorkspaceModelSelection({ field: "reasoningEffort", model: "unknown", reasoningEffort: "max" })).toEqual({
+      field: "reasoningEffort",
       reasoningEffort: "max",
     });
-    expect(() => validateWorkspaceModelSelection({ model: "unknown", reasoningEffort: "high" })).toThrow("Invalid model.");
+    expect(() => validateWorkspaceModelSelection({ field: "model", model: "unknown" })).toThrow("Invalid model.");
+    expect(() => validateWorkspaceModelSelection({ model: "deepseek-flash", reasoningEffort: "high" })).toThrow("Invalid workspace model selection.");
   });
 });

@@ -47,9 +47,9 @@ vi.mock("../src/gui/controller", () => ({
   LANGUAGES: ["en"],
   GuiController: class {
     config = { model: "deepseek-v4-pro", reasoningEffort: "high" };
-    saveWorkspaceModelSelection(model: string, reasoningEffort: string) {
-      mocks.saveWorkspaceModelSelection(model, reasoningEffort);
-      this.config = { model, reasoningEffort };
+    saveWorkspaceModelSelection(selection: { field: string; model?: string; reasoningEffort?: string }) {
+      mocks.saveWorkspaceModelSelection(selection);
+      this.config = { ...this.config, ...(selection.field === "model" ? { model: selection.model! } : { reasoningEffort: selection.reasoningEffort! }) };
     }
 
     auditLogs() { return []; }
@@ -100,14 +100,33 @@ describe("GUI pending action lifecycle", () => {
   });
 
   it.each(["low", "high", "max"])("accepts %s reasoning effort through the workspace IPC boundary", async (reasoningEffort) => {
-    const state = await mocks.handlers.get("workspace:model-selection")!(event, { model: "deepseek-flash", reasoningEffort });
-    expect(mocks.saveWorkspaceModelSelection).toHaveBeenCalledExactlyOnceWith("deepseek-flash", reasoningEffort);
-    expect(state).toMatchObject({ config: { model: "deepseek-flash", reasoningEffort } });
+    const state = await mocks.handlers.get("workspace:model-selection")!(event, { field: "reasoningEffort", reasoningEffort });
+    expect(mocks.saveWorkspaceModelSelection).toHaveBeenCalledExactlyOnceWith({ field: "reasoningEffort", reasoningEffort });
+    expect(state).toMatchObject({ config: { model: "deepseek-v4-pro", reasoningEffort } });
+  });
+
+  it("forwards only the edited model through the workspace IPC boundary", async () => {
+    const state = await mocks.handlers.get("workspace:model-selection")!(event, {
+      field: "model", model: "deepseek-flash", reasoningEffort: "max",
+    });
+    expect(mocks.saveWorkspaceModelSelection).toHaveBeenCalledExactlyOnceWith({ field: "model", model: "deepseek-flash" });
+    expect(state).toMatchObject({ config: { model: "deepseek-flash", reasoningEffort: "high" } });
   });
 
   it.each(["none", "medium", "ultra", "", null, 1, {}])("rejects invalid reasoning effort %j at the IPC boundary", (reasoningEffort) => {
-    expect(() => mocks.handlers.get("workspace:model-selection")!(event, { model: "deepseek-flash", reasoningEffort }))
+    expect(() => mocks.handlers.get("workspace:model-selection")!(event, { field: "reasoningEffort", reasoningEffort }))
       .toThrow("Invalid reasoning effort.");
+    expect(mocks.saveWorkspaceModelSelection).not.toHaveBeenCalled();
+  });
+
+  it.each(["unknown", "", null, 1])("rejects invalid model %j at the IPC boundary", (model) => {
+    expect(() => mocks.handlers.get("workspace:model-selection")!(event, { field: "model", model })).toThrow("Invalid model.");
+    expect(mocks.saveWorkspaceModelSelection).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "thinkingEnabled", null])("rejects the unsupported workspace field %j at the IPC boundary", (field) => {
+    expect(() => mocks.handlers.get("workspace:model-selection")!(event, { field, model: "deepseek-flash", reasoningEffort: "low" }))
+      .toThrow("Invalid workspace model selection.");
     expect(mocks.saveWorkspaceModelSelection).not.toHaveBeenCalled();
   });
 
