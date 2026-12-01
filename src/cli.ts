@@ -3,6 +3,9 @@
 import { Argument, Command, CommanderError, Option } from "commander";
 import { REASONING_EFFORTS } from "./config";
 import { connectMcp } from "./mcp";
+import { LocalWorkspace } from "./local";
+import { discoverSkills } from "./skills";
+import { escapeTerminalControls } from "./terminal";
 import { loadMcpServers, mcpConfigPath } from "./mcp-config";
 import { DeepSeekError } from "./deepseek";
 import type { StoredHistoryKind } from "./history";
@@ -66,6 +69,18 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
     .option("--image <source>", "Attach a local image, HTTP(S) URL, data URL, or file-api-* ID (repeatable)", collectValue, [])
     .addOption(new Option("--image-detail <detail>", "Image detail (low requires API-key authentication)").choices(["low", "high", "original", "auto"]).default("auto"))
     .action(async (task: string, options: AskOptions) => runAskCommand(task, options, io, runtime));
+
+  program.command("skills").description("Inspect available skills").command("list")
+    .description("List personal skills and optionally those in a workspace")
+    .option("--workspace <path>", "Include skills from this workspace")
+    .action(async (options: { workspace?: string }) => {
+      const workspace = options.workspace ? new LocalWorkspace(options.workspace, () => false) : undefined;
+      const skills = await discoverSkills(workspace);
+      if (!skills.size) write(io.stdout, "No skills found. Place a SKILL.md in <YA_HOME>/skills/<name>/.\n");
+      for (const { name, scope, description } of skills.values()) {
+        write(io.stdout, `${name} [${scope}]  ${escapeTerminalControls(description)}\n`);
+      }
+    });
 
   const mcp = program.command("mcp").description("Inspect configured MCP servers");
   mcp.command("list")

@@ -1,6 +1,6 @@
 import { PassThrough, Writable } from "node:stream";
 import { join, resolve } from "node:path";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main, localConfirm, type CliIo } from "../src/cli";
 import { configPath, loadConfig } from "../src/config";
@@ -90,6 +90,20 @@ describe("CLI", () => {
   let home: TempHome;
   beforeEach(() => { home = tempHome(); });
   afterEach(() => home.cleanup());
+
+  it("lists project skills only for the requested workspace, without requiring a model connection", async () => {
+    const skill = join(home.path, "repo", ".agents", "skills", "notes");
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, "SKILL.md"), "---\nname: notes\ndescription: Organize meeting notes.\n---\nGroup decisions by owner.");
+    const capture = fakeIo();
+    const cli = context(capture.io);
+    cli.runtime.loadApiKey = () => { throw new Error("Unexpected credential lookup"); };
+    expect(await main(["skills", "list"], cli)).toBe(0);
+    expect(capture.stdout.output).toContain("No skills found");
+    expect(await main(["skills", "list", "--workspace", join(home.path, "repo")], cli)).toBe(0);
+    expect(capture.stdout.output).toContain("notes [workspace]  Organize meeting notes.");
+    expect(capture.stdout.output).not.toContain("Group decisions by owner.");
+  });
 
   it("requires MCP approval independently of ToA consent and records only the server name", async () => {
     writeFileSync(join(home.path, "mcp.json"), JSON.stringify({ mcpServers: {

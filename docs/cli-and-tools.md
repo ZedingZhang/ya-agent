@@ -46,6 +46,34 @@ ya config set reasoning-effort max
 - **Request timeouts:** API attempts allow up to 90 seconds for the initial response. Non-streaming attempts have a 90-second total deadline. After a streaming response starts, its 90-second idle timeout resets as data or heartbeats arrive, so an active answer can continue beyond 90 seconds. These limits apply to both API keys and platform accounts and are independent of the ToA worker timeout. Stop or `Ctrl+C` cancels the request; a failed stream is not retried after visible text has been delivered.
 - **Configuration storage and migration:** stored at `~/.ya/config.json` (set `YA_HOME` to choose another state directory) and compatible with earlier Python releases. Older model names (`deepseek-v4-flash`, `deepseek-v4-flash-vision-exp`, the `vision` alias, and the `deepseek-v4.1-flash` and `deepseek-v4-pro-0813` names this project briefly shipped) are normalized to the current API IDs when loaded. DeepSeek also continues to accept the two older Flash API IDs and routes them to `DeepSeek-V4.1-Flash-1017`.
 
+## Agent skills
+
+A skill is a reusable workflow for a task. For example, save the following as `~/.ya/skills/meeting-notes/SKILL.md` (or under `$YA_HOME/skills`).
+
+```markdown
+---
+name: meeting-notes
+description: Turn meeting notes into decisions and action items.
+---
+Group decisions by topic. List each action item with its owner and due date.
+Mark missing owners and dates as open questions.
+```
+
+Type `$meeting-notes Summarize these notes …` in a desktop bot, or use the CLI. Single quotes preserve the dollar sign in PowerShell and POSIX shells.
+
+```shell
+ya skills list
+ya ask '$meeting-notes Summarize these notes: June will send the proposal on Friday.'
+ya skills list --workspace .
+ya ask --local --workspace . '$meeting-notes Summarize notes/planning.md'
+```
+
+For a shared project workflow, commit `.agents/skills/<name>/SKILL.md` at the workspace root. The CLI discovers project skills with `--local`. A desktop bot discovers them through its folder grant when folder tools are active for the task. Personal skills are available to all bots and take precedence when names match.
+
+Start a request with `$<name>` and a space to load that skill directly. For other requests, Ya gives the model the available names, scopes and short descriptions. The model can call `load_skill` to read the instructions it needs. Turns with automatic skill selection buffer the answer. Explicit skill requests can stream when other tools are off. In Tree of Agents, the coordinator can use personal skills during synthesis.
+
+Use a lowercase name of up to 64 letters, digits and single internal hyphens matching the directory name. Supply a YAML description of up to 1,024 characters and a nonempty Markdown body. Ya considers up to 32 immediate skill directories per location and skips invalid files and files over 32 KiB. Each new task picks up changes. A workspace skill can reference nearby files relative to its directory through the bot’s existing workspace tools. Applying a skill uses the task’s existing permissions and approval prompts.
+
 ## MCP tools
 
 Define trusted MCP servers in `~/.ya/mcp.json` (under `YA_HOME` when set). For example, replace the local script path or remote endpoint below with your server.
