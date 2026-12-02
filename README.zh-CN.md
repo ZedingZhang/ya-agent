@@ -190,6 +190,7 @@ src/
   tokens.ts                ToA 累计生成 Token 预算跟踪
   cancellation.ts          共享 AbortSignal 取消传播辅助函数
   tasks.ts                 跨进程持久化任务身份与生命周期存储
+  task-records.ts          任务记录结构、校验与密钥脱敏
   task-store-lock.ts       任务存储跨进程文件锁
   service.ts               CLI/GUI 共享任务服务
   terminal.ts              安全终端 Markdown 渲染器
@@ -198,7 +199,7 @@ src/
   gui/
     main.ts                Electron 主进程与经校验的 IPC
     preload.ts             上下文隔离的窄化 preload 桥接
-    renderer.ts            桌面交互与安全 DOM 渲染
+    renderer/              桌面界面：工作区操作、DOM 事件、设置与设置搜索
     controller.ts          GUI 状态与共享服务门面
     layout.ts / menu.ts / markdown.ts / shared.ts / index.html / styles.css / settings.css
     folder-grants.ts       按 Bot 授权目录与原生目录标识校验
