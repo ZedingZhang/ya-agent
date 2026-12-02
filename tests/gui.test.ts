@@ -4,7 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { chmodSync, constants, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BOT_PERMISSIONS_DIR, ModelConfig, loadConfig } from "../src/config";
+import { BOT_PERMISSIONS_DIR, ModelConfig, configPath, loadConfig, saveConfig, type ModelId, type ReasoningEffort } from "../src/config";
 import {
   GuiController,
   loadPreferences,
@@ -695,14 +695,62 @@ describe("GUI controller", () => {
   it.each(["low", "high", "max"] as const)("persists %s workspace reasoning effort without changing settings-owned values", (reasoningEffort) => {
     const controller = new GuiController();
     controller.saveModelConfig(new ModelConfig({ thinkingEnabled: true, toaTokenBudget: 6_000, toaTimeout: 120 }));
-    controller.saveWorkspaceModelSelection("deepseek-v4-pro", reasoningEffort);
+    controller.saveWorkspaceModelSelection({ field: "reasoningEffort", reasoningEffort });
     expect(loadConfig()).toEqual(new ModelConfig({
-      model: "deepseek-v4-pro",
       reasoningEffort,
       thinkingEnabled: true,
       toaTokenBudget: 6_000,
       toaTimeout: 120,
     }));
+  });
+
+  it("keeps CLI-written settings when the open workspace changes only the model", () => {
+    const controller = new GuiController();
+    const cliConfig = new ModelConfig({
+      model: "deepseek-flash",
+      thinkingEnabled: true,
+      reasoningEffort: "max",
+      toaTokenBudget: 12_000,
+      toaTimeout: 150,
+    });
+    saveConfig(cliConfig);
+
+    controller.saveWorkspaceModelSelection({ field: "model", model: "deepseek-v4-pro" });
+
+    const expected = new ModelConfig({ ...cliConfig, model: "deepseek-v4-pro" });
+    expect(loadConfig()).toEqual(expected);
+    expect(controller.config).toEqual(expected);
+  });
+
+  it("keeps a CLI-chosen model when the open workspace changes only reasoning effort", () => {
+    const controller = new GuiController();
+    saveConfig(new ModelConfig({ model: "deepseek-v4-pro", thinkingEnabled: true, toaTokenBudget: 5_000, toaTimeout: 60 }));
+
+    controller.saveWorkspaceModelSelection({ field: "reasoningEffort", reasoningEffort: "low" });
+
+    const expected = new ModelConfig({
+      model: "deepseek-v4-pro",
+      thinkingEnabled: true,
+      reasoningEffort: "low",
+      toaTokenBudget: 5_000,
+      toaTimeout: 60,
+    });
+    expect(loadConfig()).toEqual(expected);
+    expect(controller.config).toEqual(expected);
+  });
+
+  it("leaves the saved configuration intact when a workspace selection is invalid", () => {
+    const controller = new GuiController();
+    const saved = new ModelConfig({ model: "deepseek-v4-pro", thinkingEnabled: true, reasoningEffort: "low" });
+    saveConfig(saved);
+    const path = configPath();
+    const before = readFileSync(path, "utf8");
+
+    expect(() => controller.saveWorkspaceModelSelection({ field: "model", model: "unknown" as ModelId })).toThrow();
+    expect(() => controller.saveWorkspaceModelSelection({ field: "reasoningEffort", reasoningEffort: "ultra" as ReasoningEffort })).toThrow();
+
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(loadConfig()).toEqual(saved);
   });
 
   it("streams only simple, non-local, non-ToA tasks", () => {

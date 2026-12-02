@@ -88,7 +88,7 @@ function registerWorkspaceIpc(runtime: DesktopRuntime): void {
     runtime.assertTrustedSender(event);
     if (runtime.taskRunning) throw new Error("The model cannot be changed while a task is running.");
     const selection = validateWorkspaceModelSelection(raw);
-    runtime.controller.saveWorkspaceModelSelection(selection.model, selection.reasoningEffort);
+    runtime.controller.saveWorkspaceModelSelection(selection);
     return runtime.appState();
   });
 
