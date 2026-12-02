@@ -1,7 +1,8 @@
 import { errorText } from "./dom";
 import { installSmokeBridge } from "./smoke-bridge";
 import { createRendererStore } from "./state";
-import { createWorkspaceActions, initializeRenderer } from "./workspace";
+import { initializeRenderer } from "./events";
+import { createWorkspaceActions } from "./workspace";
 
 const store = createRendererStore();
 const actions = createWorkspaceActions(store);

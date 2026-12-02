@@ -190,6 +190,7 @@ src/
   tokens.ts                ToA cumulative completion-token budget tracking
   cancellation.ts          shared AbortSignal propagation helpers
   tasks.ts                 durable cross-process task identity and lifecycle store
+  task-records.ts          task record schema, validation, and secret redaction
   task-store-lock.ts       cross-process file locking for task store
   service.ts               shared CLI/GUI task service
   terminal.ts              safe terminal Markdown renderer
@@ -198,7 +199,7 @@ src/
   gui/
     main.ts                Electron main process and validated IPC
     preload.ts             narrow context-isolated preload bridge
-    renderer.ts            desktop interaction and safe DOM rendering
+    renderer/              desktop UI: workspace actions, DOM events, settings and settings search
     controller.ts          GUI state and shared-service facade
     layout.ts / menu.ts / markdown.ts / shared.ts / index.html / styles.css / settings.css
     folder-grants.ts       per-bot directory grants and native identity checks
