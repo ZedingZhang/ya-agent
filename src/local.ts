@@ -1,95 +1,35 @@
-import {
-  accessSync,
-  constants,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  realpathSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import {
-  dirname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-  sep,
-} from "node:path";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createTwoFilesPatch } from "diff";
 import { appendAuditRecord } from "./audit-log";
 import { abortable } from "./cancellation";
-import {
-  DEFAULT_COMMAND_TIMEOUT_SECONDS,
-  MAX_COMMAND_TIMEOUT_SECONDS,
-  runCommand,
-  validateCommand,
-  type CommandResult,
-} from "./commands";
+import { DEFAULT_COMMAND_TIMEOUT_SECONDS, MAX_COMMAND_TIMEOUT_SECONDS, runCommand, validateCommand, type CommandResult } from "./commands";
 import { BOT_PERMISSIONS_DIR, dataHome } from "./config";
 import { applyTextEdits, textRevision } from "./edits";
 import { createFileChange } from "./file-diff";
 import { expandHome } from "./fs-utils";
 import { errorMessage } from "./guards";
+import { MAX_TEXT_BYTES, isSensitive, listDirectory, outsideWorkspace, physicalWorkspacePath, readText, searchFiles } from "./local-files";
 import {
-  MAX_TEXT_BYTES,
-  isSensitive,
-  listDirectory,
-  outsideWorkspace,
-  physicalWorkspacePath,
-  readText,
-  searchFiles,
-} from "./local-files";
-import {
-  LOCAL_RUN_TOOL,
-  LOCAL_TOOLS,
-  type ConfirmEdit,
-  type EditResult,
-  type LocalAction,
-  type LocalActivity,
-  type LocalActivityObserver,
-  type LocalConfirmation,
-  type LocalWorkspaceOptions,
-  type ScopedFolderIO,
+  LOCAL_RUN_TOOL, LOCAL_TOOLS,
+  type ConfirmEdit, type EditResult, type LocalAction, type LocalActivity,
+  type LocalActivityObserver, type LocalConfirmation, type LocalWorkspaceOptions, type ScopedFolderIO,
 } from "./local-tools";
 import { publishEdit } from "./publish-edit";
 import type { ToolArguments, ToolDefinition, ToolHandler } from "./types";
 
 export {
-  AUDIT_LOG_MAX_BYTES,
-  MAX_AUDIT_ARCHIVES,
-  appendAuditRecord,
-  auditHistoryEntries,
-  auditLogFiles,
-  auditLogPath,
-  auditLogTotalBytes,
-  clearAuditLogs,
-  deleteAuditHistory,
-  setAuditLogMaxBytesForTesting,
+  AUDIT_LOG_MAX_BYTES, MAX_AUDIT_ARCHIVES, appendAuditRecord, auditHistoryEntries, auditLogFiles,
+  auditLogPath, auditLogTotalBytes, clearAuditLogs, deleteAuditHistory, setAuditLogMaxBytesForTesting,
 } from "./audit-log";
 export {
-  MAX_LIST_ENTRIES,
-  MAX_SEARCH_RESULTS,
-  MAX_TEXT_BYTES,
-  isSensitive,
-  listDirectory,
-  openRegularFile,
-  physicalWorkspacePath,
-  readOpenedText,
-  readRegularText,
-  searchFiles,
+  MAX_LIST_ENTRIES, MAX_SEARCH_RESULTS, MAX_TEXT_BYTES, isSensitive, listDirectory,
+  openRegularFile, physicalWorkspacePath, readOpenedText, readRegularText, searchFiles,
 } from "./local-files";
 export { LOCAL_RUN_TOOL, LOCAL_TOOLS } from "./local-tools";
 export type {
-  ConfirmEdit,
-  EditResult,
-  LocalAction,
-  LocalActivity,
-  LocalActivityObserver,
-  LocalConfirmation,
-  LocalWorkspaceOptions,
-  ScopedFolderIO,
+  ConfirmEdit, EditResult, LocalAction, LocalActivity, LocalActivityObserver,
+  LocalConfirmation, LocalWorkspaceOptions, ScopedFolderIO,
 } from "./local-tools";
 
 export const MAX_DIFF_LINES = 200;
@@ -222,6 +162,36 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     return false;
   }
 
+  private async runAudited(
+    operation: "mkdir" | "write" | "edit" | "move" | "run",
+    paths: () => string[],
+    work: () => Promise<string>,
+  ): Promise<string> {
+    try {
+      return await work();
+    } catch (error) {
+      const current = paths();
+      this.audit(operation, current, "error", errorMessage(error));
+      this.activity(operation, current, "error");
+      throw error;
+    }
+  }
+
+  private finishMutation(
+    operation: "mkdir" | "write" | "edit" | "move",
+    paths: string[],
+    approved: boolean,
+    payload: Record<string, unknown> = { path: this.relativePath(paths[0]!) },
+    metadata?: Record<string, unknown>,
+  ): string {
+    if (!approved) {
+      return JSON.stringify({ status: "denied", operation, path: this.relativePath(paths[0]!), reason: "User declined this action." });
+    }
+    this.audit(operation, paths, "success", undefined, metadata);
+    this.activity(operation, paths, "success");
+    return JSON.stringify({ status: "ok", operation, ...payload });
+  }
+
   async run(arguments_: ToolArguments): Promise<string> {
     if (!this.commandsEnabled) throw new Error("Command execution is not enabled for this task.");
     const command = arguments_.command;
@@ -232,7 +202,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     }
     const cwdInput = arguments_.cwd ?? ".";
     const cwd = this.resolveInput(cwdInput);
-    try {
+    return this.runAudited("run", () => [cwd], async () => {
       if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`Not a directory: ${cwd}`);
       const lineCount = command.split("\n").length;
       const action: LocalAction = {
@@ -251,19 +221,20 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         signal: this.options.signal, onEvent: this.options.onCommandEvent,
       });
       this.commandResults.push(result);
-      const status = result.status === "success" ? "success" : "error";
       this.audit("run", [cwd], result.status, undefined, { exitCode: result.exitCode, durationMs: result.durationMs });
-      this.activity("run", [cwd], status);
+      this.activity("run", [cwd], result.status === "success" ? "success" : "error");
       return JSON.stringify(result);
-    } catch (error) {
-      this.audit("run", [cwd], "error", errorMessage(error));
-      this.activity("run", [cwd], "error");
-      throw error;
-    }
+    });
   }
 
   private operationSignal(signal?: AbortSignal): AbortSignal | undefined {
     return this.options.signal && signal ? AbortSignal.any([this.options.signal, signal]) : this.options.signal ?? signal;
+  }
+
+  private finishReadOnly(operation: "list" | "search", root: string, result: string): string {
+    this.activity(operation, [root], "success");
+    this.options.assertAccess?.();
+    return result;
   }
 
   list(this: LocalWorkspace<undefined>, arguments_: ToolArguments, signal?: AbortSignal): string;
@@ -272,15 +243,12 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     let path = this.resolveInput(arguments_.path ?? ".");
     if (isSensitive(path)) throw new Error("Listing sensitive directories is blocked in local mode.");
     const relative = this.relativePath(path);
-    const finish = (result: string): string => {
-      this.activity("list", [path], "success");
-      this.options.assertAccess?.();
-      return result;
-    };
-    if (this.options.scopedFolder) return this.options.scopedFolder.list(this.scopedPath(path), this.operationSignal(signal),
-      (resolved) => { path = join(this.root, resolved); }).then(finish);
+    if (this.options.scopedFolder) {
+      return this.options.scopedFolder.list(this.scopedPath(path), this.operationSignal(signal),
+        (resolved) => { path = join(this.root, resolved); }).then((result) => this.finishReadOnly("list", path, result));
+    }
     if (!existsSync(path) || !statSync(path).isDirectory()) throw new Error(`Not a directory: ${path}`);
-    return finish(listDirectory(path, relative));
+    return this.finishReadOnly("list", path, listDirectory(path, relative));
   }
 
   read(this: LocalWorkspace<undefined>, arguments_: ToolArguments, signal?: AbortSignal): string;
@@ -311,20 +279,14 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       return this.options.scopedFolder.search(this.scopedPath(root), query, active,
         (resolved) => { root = join(this.root, resolved); }).then((result) => {
         active?.throwIfAborted();
-        return this.finishSearch(root, result);
+        return this.finishReadOnly("search", root, result);
       });
     }
     if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error(`Not a directory: ${root}`);
     const result = this.options.searchFolder
       ? this.options.searchFolder(this.relativePath(root), query)
       : searchFiles(root, query, (path) => this.relativePath(path), this.options.assertAccess);
-    return this.finishSearch(root, result);
-  }
-
-  private finishSearch(root: string, result: string): string {
-    this.activity("search", [root], "success");
-    this.options.assertAccess?.();
-    return result;
+    return this.finishReadOnly("search", root, result);
   }
 
   // Keep observing the approved operation after a slow mount has outlived
@@ -358,7 +320,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
 
   private async applyMkdir(arguments_: ToolArguments): Promise<string> {
     let path = this.resolveInput(arguments_.path);
-    try {
+    return this.runAudited("mkdir", () => [path], async () => {
       if (isSensitive(path)) throw new Error("Creating sensitive directories is blocked in local mode.");
       const confirm = (resolved?: string): Promise<boolean> => {
         if (resolved !== undefined) path = this.approvalPath(resolved);
@@ -367,15 +329,8 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       const approved = this.options.scopedFolder
         ? await this.options.scopedFolder.mkdir(this.scopedPath(path), confirm, this.options.signal)
         : await this.mkdirUnscoped(path, confirm);
-      if (!approved) return JSON.stringify({ status: "denied", operation: "mkdir", path: this.relativePath(path), reason: "User declined this action." });
-      this.audit("mkdir", [path], "success");
-      this.activity("mkdir", [path], "success");
-      return JSON.stringify({ status: "ok", operation: "mkdir", path: this.relativePath(path) });
-    } catch (error) {
-      this.audit("mkdir", [path], "error", errorMessage(error));
-      this.activity("mkdir", [path], "error");
-      throw error;
-    }
+      return this.finishMutation("mkdir", [path], approved);
+    });
   }
 
   private async mkdirUnscoped(path: string, confirm: () => Promise<boolean>): Promise<boolean> {
@@ -395,7 +350,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     let path = this.resolveInput(arguments_.path);
     const content = arguments_.content;
     if (typeof content !== "string") throw new Error("Text content is required.");
-    try {
+    return this.runAudited("write", () => [path], async () => {
       if (isSensitive(path)) throw new Error("Writing sensitive files is blocked in local mode.");
       if (Buffer.byteLength(content, "utf8") > MAX_TEXT_BYTES) throw new Error("Text content larger than 1 MiB cannot be written.");
       const confirm = async (previous?: string, resolved?: string): Promise<boolean> => {
@@ -426,16 +381,9 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
           writeFileSync(path, content, { encoding: "utf8", flag: previous === undefined ? "wx" : "w" });
         }
       }
-      if (!approved) return JSON.stringify({ status: "denied", operation: "write", path: this.relativePath(path), reason: "User declined this action." });
-      this.fileChanged(path, previous, content, "write");
-      this.audit("write", [path], "success");
-      this.activity("write", [path], "success");
-      return JSON.stringify({ status: "ok", operation: "write", path: this.relativePath(path) });
-    } catch (error) {
-      this.audit("write", [path], "error", errorMessage(error));
-      this.activity("write", [path], "error");
-      throw error;
-    }
+      if (approved) this.fileChanged(path, previous, content, "write");
+      return this.finishMutation("write", [path], approved);
+    });
   }
 
   edit(arguments_: ToolArguments): Promise<string> {
@@ -444,7 +392,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
 
   private async applyEdit(arguments_: ToolArguments): Promise<string> {
     let path = this.resolveInput(arguments_.path);
-    try {
+    return this.runAudited("edit", () => [path], async () => {
       const revision = arguments_.expected_revision;
       if (typeof revision !== "string" || !/^[a-f0-9]{64}$/u.test(revision)) {
         throw new Error("expected_revision must be the revision returned by local_read.");
@@ -459,18 +407,10 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       const { approved, previous, content, count } = this.options.scopedFolder
         ? await this.options.scopedFolder.edit(this.scopedPath(path), revision, arguments_.edits, confirm, this.options.signal)
         : await this.editUnscoped(path, arguments_.path, revision, arguments_.edits, confirm);
-      if (!approved) {
-        return JSON.stringify({ status: "denied", operation: "edit", path: this.relativePath(path), reason: "User declined this action." });
-      }
-      this.fileChanged(path, previous, content, "edit");
-      this.audit("edit", [path], "success", undefined, { replacements: count });
-      this.activity("edit", [path], "success");
-      return JSON.stringify({ status: "ok", operation: "edit", path: this.relativePath(path), applied_edits: count, revision: textRevision(content) });
-    } catch (error) {
-      this.audit("edit", [path], "error", errorMessage(error));
-      this.activity("edit", [path], "error");
-      throw error;
-    }
+      if (approved) this.fileChanged(path, previous, content, "edit");
+      return this.finishMutation("edit", [path], approved,
+        { path: this.relativePath(path), applied_edits: count, revision: textRevision(content) }, { replacements: count });
+    });
   }
 
   private async editUnscoped(path: string, input: unknown, revision: string, edits: unknown, confirm: ConfirmEdit): Promise<EditResult> {
@@ -511,7 +451,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   private async applyMove(arguments_: ToolArguments): Promise<string> {
     let source = this.resolveInput(arguments_.source);
     let destination = this.resolveInput(arguments_.destination);
-    try {
+    return this.runAudited("move", () => [source, destination], async () => {
       if (isSensitive(source) || isSensitive(destination)) {
         throw new Error("Moving sensitive files or directories is blocked in local mode.");
       }
@@ -525,22 +465,9 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       const approved = this.options.scopedFolder
         ? await this.options.scopedFolder.move(this.scopedPath(source), this.scopedPath(destination), confirm, this.options.signal)
         : await this.moveUnscoped(arguments_, source, destination, confirm);
-      if (!approved) {
-        return JSON.stringify({ status: "denied", operation: "move", path: this.relativePath(source), reason: "User declined this action." });
-      }
-      this.audit("move", [source, destination], "success");
-      this.activity("move", [source, destination], "success");
-      return JSON.stringify({
-        status: "ok",
-        operation: "move",
-        source: this.relativePath(source),
-        destination: this.relativePath(destination),
-      });
-    } catch (error) {
-      this.audit("move", [source, destination], "error", errorMessage(error));
-      this.activity("move", [source, destination], "error");
-      throw error;
-    }
+      return this.finishMutation("move", [source, destination], approved,
+        { source: this.relativePath(source), destination: this.relativePath(destination) });
+    });
   }
 
   private async moveUnscoped(arguments_: ToolArguments, source: string, destination: string, confirm: () => Promise<boolean>): Promise<boolean> {

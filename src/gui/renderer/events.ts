@@ -6,18 +6,12 @@ import { checkSelectedFolder, clearImages } from "./files";
 import { createMemory, pruneMemory, refreshMemory, renderMemory } from "./memory";
 import { createBot, loadBotPage, loadSessionHistory, persistSessions, scheduleSessionSave } from "./sessions";
 import {
-  fillSettings,
-  parseBoundedInteger,
-  saveSettings,
-  setFieldError,
-  signInDeepSeek,
-  signOutDeepSeek,
-  updateAboutVersionLabel,
-  updateApiKeyToggleLabel,
+  fillSettings, parseBoundedInteger, saveSettings, setFieldError, signInDeepSeek,
+  signOutDeepSeek, updateAboutVersionLabel, updateApiKeyToggleLabel,
 } from "./settings";
 import { clearSettingsSearch, renderSettingsSearch, revealSettingTarget, setHighlightedSearchResult } from "./settings-search";
 import { t, type RendererStore } from "./state";
-import { setStatus } from "./status";
+import { reportTaskError, setStatus } from "./status";
 import { SETTINGS_TABS, type AppPage, type SettingsTab } from "./types";
 import { resizeTaskInput, scrollTimelineToEnd, workerSummary, type WorkspaceActions } from "./workspace";
 
@@ -54,6 +48,10 @@ function registerHomeSprout(): void {
 
 export function registerEvents(store: RendererStore, actions: WorkspaceActions): void {
   const bridge = getBridge();
+  const on = <K extends keyof HTMLElementEventMap>(id: string, type: K, fn: (event: HTMLElementEventMap[K]) => void): void => {
+    element(id).addEventListener(type, fn as EventListener);
+  };
+  const onClick = (id: string, fn: (event: MouseEvent) => void): void => on(id, "click", fn);
   const stopTask = async (): Promise<void> => {
     const button = element<HTMLButtonElement>("stop-button");
     button.disabled = true;
@@ -61,14 +59,8 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     try { await bridge.cancelTask(); }
     catch (error) { button.disabled = false; setStatus(store, errorText(error), "error"); }
   };
-  const learnFromAnswer = (): void => {
-    if (!store.lastAnswer && !store.currentBot.hasEarlierAnswer) return;
-    actions.switchPage("memory");
-    const input = element<HTMLTextAreaElement>("candidate-text");
-    input.focus();
-  };
 
-  element("older-turns").addEventListener("click", async () => {
+  onClick("older-turns", async () => {
     const bot = store.currentBot;
     if (bot.before === undefined || store.navigationPending || store.deletingHistory || document.body.classList.contains("task-running")) return;
     store.navigationPending = true;
@@ -93,51 +85,50 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
   document.querySelectorAll<HTMLButtonElement>(".tab").forEach((button) => {
     button.addEventListener("click", () => actions.switchPage(button.dataset.page as AppPage));
   });
-  element<HTMLButtonElement>("choose-workspace").addEventListener("click", () => void actions.updateFolderAccess(false));
-  element<HTMLButtonElement>("revoke-folder").addEventListener("click", () => void actions.updateFolderAccess(true));
-  element<HTMLButtonElement>("edit-bot").addEventListener("click", () => void actions.showBotEditor(store.currentBot));
-  element<HTMLButtonElement>("cancel-bot").addEventListener("click", () => element<HTMLDialogElement>("bot-editor").close());
+  onClick("choose-workspace", () => void actions.updateFolderAccess(false));
+  onClick("revoke-folder", () => void actions.updateFolderAccess(true));
+  onClick("edit-bot", () => void actions.showBotEditor(store.currentBot));
+  onClick("cancel-bot", () => element<HTMLDialogElement>("bot-editor").close());
   const name = element<HTMLInputElement>("bot-name");
   name.addEventListener("input", () => name.setCustomValidity(""));
-  element<HTMLFormElement>("bot-form").addEventListener("submit", (event) => {
+  on("bot-form", "submit", (event) => {
     if (!name.value.trim()) {
       event.preventDefault();
       name.setCustomValidity(t(store, "botNameRequired"));
       name.reportValidity();
     }
   });
-  element<HTMLButtonElement>("new-bot").addEventListener("click", () => void actions.showBotEditor());
-  element<HTMLButtonElement>("sidebar-toggle").addEventListener("click", () => {
+  onClick("new-bot", () => void actions.showBotEditor());
+  onClick("sidebar-toggle", () => {
     const collapsed = document.body.classList.toggle("sidebar-collapsed");
     element<HTMLButtonElement>("sidebar-toggle").setAttribute("aria-expanded", String(!collapsed));
     persistSessions(store);
   });
   for (const page of ["files", "changes", "activity"] as const) {
-    element<HTMLButtonElement>(`toggle-${page}`).addEventListener("click", () => actions.setDrawer(store.drawerPage === page ? undefined : page));
-    element<HTMLButtonElement>(`drawer-${page}-tab`).addEventListener("click", () => actions.setDrawer(page));
+    onClick(`toggle-${page}`, () => actions.setDrawer(store.drawerPage === page ? undefined : page));
+    onClick(`drawer-${page}-tab`, () => actions.setDrawer(page));
   }
-  element<HTMLButtonElement>("close-drawer").addEventListener("click", () => {
+  onClick("close-drawer", () => {
     const previous = store.drawerPage;
     actions.setDrawer(undefined);
     if (previous) element<HTMLButtonElement>(`toggle-${previous}`).focus();
   });
-  element<HTMLButtonElement>("refresh-files").addEventListener("click", () => void actions.renderFiles());
-  element<HTMLButtonElement>("choose-images").addEventListener("click", () => void actions.chooseImages());
-  element<HTMLButtonElement>("clear-images").addEventListener("click", () => void clearImages(store));
-  element<HTMLSelectElement>("task-model").addEventListener("change", () => void actions.saveWorkspaceModelSelection("model"));
-  element<HTMLSelectElement>("task-reasoning").addEventListener("change", () => void actions.saveWorkspaceModelSelection("reasoningEffort"));
-  element<HTMLButtonElement>("send-button").addEventListener("click", () => void actions.runTask());
-  element<HTMLButtonElement>("stop-button").addEventListener("click", () => void stopTask());
-  element<HTMLInputElement>("local-enabled").addEventListener("change", actions.syncWorkspaceControls);
-  element<HTMLTextAreaElement>("task-input").addEventListener("keydown", (event) => {
+  onClick("refresh-files", () => void actions.renderFiles());
+  onClick("choose-images", () => void actions.chooseImages());
+  onClick("clear-images", () => void clearImages(store));
+  on("task-model", "change", () => void actions.saveWorkspaceModelSelection("model"));
+  on("task-reasoning", "change", () => void actions.saveWorkspaceModelSelection("reasoningEffort"));
+  onClick("send-button", () => void actions.runTask());
+  onClick("stop-button", () => void stopTask());
+  on("local-enabled", "change", actions.syncWorkspaceControls);
+  on("task-input", "keydown", (event) => {
     if (!event.isComposing && (event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       void actions.runTask();
     }
   });
-  element<HTMLTextAreaElement>("task-input").addEventListener("input", (event) => {
-    const input = event.currentTarget as HTMLTextAreaElement;
-    store.currentBot.draft = input.value;
+  on("task-input", "input", (event) => {
+    store.currentBot.draft = (event.currentTarget as HTMLTextAreaElement).value;
     resizeTaskInput();
     scheduleSessionSave(store);
   });
@@ -171,14 +162,11 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
       if (settingsActive) {
         event.preventDefault();
         const search = element<HTMLInputElement>("settings-search");
-        if (search.value.trim()) {
-          clearSettingsSearch(store, true);
-        } else if (document.activeElement === search) {
+        if (search.value.trim()) clearSettingsSearch(store, true);
+        else if (document.activeElement === search) {
           search.blur();
           document.querySelector<HTMLElement>(".settings-screen")?.focus({ preventScroll: true });
-        } else {
-          actions.closeSettings();
-        }
+        } else actions.closeSettings();
         return;
       }
       const previous = store.drawerPage;
@@ -195,17 +183,17 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     store.currentBot.draft = element<HTMLTextAreaElement>("task-input").value;
     persistSessions(store);
   });
-  element<HTMLInputElement>("toa-enabled").addEventListener("change", (event) => {
+  on("toa-enabled", "change", (event) => {
     element<HTMLSelectElement>("toa-workers").disabled = !(event.currentTarget as HTMLInputElement).checked;
   });
-  element<HTMLButtonElement>("action-approve").addEventListener("click", () => actions.decideLocalAction(true));
-  element<HTMLButtonElement>("action-deny").addEventListener("click", () => actions.decideLocalAction(false));
-  element<HTMLButtonElement>("memory-create").addEventListener("click", () => void createMemory(store));
-  element<HTMLButtonElement>("memory-prune").addEventListener("click", () => void pruneMemory(store));
-  element<HTMLButtonElement>("memory-retry").addEventListener("click", () => void refreshMemory(store));
-  element<HTMLButtonElement>("settings-back").addEventListener("click", actions.closeSettings);
-  element<HTMLButtonElement>("settings-back-mobile").addEventListener("click", actions.closeSettings);
-  element<HTMLSelectElement>("settings-mobile-select").addEventListener("change", (event) => {
+  onClick("action-approve", () => actions.decideLocalAction(true));
+  onClick("action-deny", () => actions.decideLocalAction(false));
+  onClick("memory-create", () => void createMemory(store));
+  onClick("memory-prune", () => void pruneMemory(store));
+  onClick("memory-retry", () => void refreshMemory(store));
+  onClick("settings-back", actions.closeSettings);
+  onClick("settings-back-mobile", actions.closeSettings);
+  on("settings-mobile-select", "change", (event) => {
     actions.selectSettingsTab((event.currentTarget as HTMLSelectElement).value as SettingsTab);
   });
   document.querySelectorAll<HTMLButtonElement>("[data-settings-tab]").forEach((button) => {
@@ -224,9 +212,8 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     keyEvent.preventDefault();
     actions.selectSettingsTab(SETTINGS_TABS[nextIndex]!, { focusTab: true });
   });
-  const searchInput = element<HTMLInputElement>("settings-search");
-  searchInput.addEventListener("input", () => renderSettingsSearch(store));
-  searchInput.addEventListener("keydown", (event) => {
+  on("settings-search", "input", () => renderSettingsSearch(store));
+  on("settings-search", "keydown", (event) => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setHighlightedSearchResult(store, store.highlightedSearchIndex + 1);
@@ -239,24 +226,21 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
       if (target) revealSettingTarget(store, target.tab, target.target);
     }
   });
-  element<HTMLButtonElement>("settings-search-clear").addEventListener("click", () => clearSettingsSearch(store, true));
-  element<HTMLSelectElement>("setting-language").addEventListener("change", () => void saveSettings(store, actions.applyLanguage));
-  element<HTMLInputElement>("setting-stream").addEventListener("change", () => void saveSettings(store, actions.applyLanguage));
-  element<HTMLInputElement>("setting-thinking").addEventListener("change", () => void saveSettings(store, actions.applyLanguage));
-  const budgetInput = element<HTMLInputElement>("setting-budget");
-  budgetInput.addEventListener("input", () => {
-    if (budgetInput.getAttribute("aria-invalid") === "true" && parseBoundedInteger(budgetInput, 1_000, 16_000) !== undefined) {
-      setFieldError("setting-budget", "setting-budget-error");
-    }
-  });
-  budgetInput.addEventListener("change", () => void saveSettings(store, actions.applyLanguage, { validateField: "budget" }));
-  const timeoutInput = element<HTMLInputElement>("setting-timeout");
-  timeoutInput.addEventListener("input", () => {
-    if (timeoutInput.getAttribute("aria-invalid") === "true" && parseBoundedInteger(timeoutInput, 30, 180) !== undefined) {
-      setFieldError("setting-timeout", "setting-timeout-error");
-    }
-  });
-  timeoutInput.addEventListener("change", () => void saveSettings(store, actions.applyLanguage, { validateField: "timeout" }));
+  onClick("settings-search-clear", () => clearSettingsSearch(store, true));
+  for (const id of ["setting-language", "setting-stream", "setting-thinking"]) {
+    on(id, "change", () => void saveSettings(store, actions.applyLanguage));
+  }
+  const bindNumeric = (inputId: string, errorId: string, min: number, max: number, validateField: "budget" | "timeout"): void => {
+    const input = element<HTMLInputElement>(inputId);
+    input.addEventListener("input", () => {
+      if (input.getAttribute("aria-invalid") === "true" && parseBoundedInteger(input, min, max) !== undefined) {
+        setFieldError(inputId, errorId);
+      }
+    });
+    input.addEventListener("change", () => void saveSettings(store, actions.applyLanguage, { validateField }));
+  };
+  bindNumeric("setting-budget", "setting-budget-error", 1_000, 16_000, "budget");
+  bindNumeric("setting-timeout", "setting-timeout-error", 30, 180, "timeout");
   const apiKeyInput = element<HTMLInputElement>("setting-api-key");
   apiKeyInput.addEventListener("input", () => {
     element<HTMLButtonElement>("settings-save").disabled = !apiKeyInput.value.trim();
@@ -267,13 +251,13 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
       void saveSettings(store, actions.applyLanguage, { includeApiKey: true });
     }
   });
-  element<HTMLButtonElement>("toggle-api-key-visibility").addEventListener("click", () => {
+  onClick("toggle-api-key-visibility", () => {
     apiKeyInput.type = apiKeyInput.type === "password" ? "text" : "password";
     updateApiKeyToggleLabel(store);
     apiKeyInput.focus({ preventScroll: true });
   });
-  element<HTMLButtonElement>("settings-save").addEventListener("click", () => void saveSettings(store, actions.applyLanguage, { includeApiKey: true }));
-  element<HTMLButtonElement>("about-version").addEventListener("click", () => {
+  onClick("settings-save", () => void saveSettings(store, actions.applyLanguage, { includeApiKey: true }));
+  onClick("about-version", () => {
     void (async () => {
       try {
         await navigator.clipboard.writeText(`Ya ${store.state.version}`);
@@ -294,21 +278,25 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
       if (url) void bridge.openExternal(url);
     });
   });
-  element<HTMLButtonElement>("account-login").addEventListener("click", () => void signInDeepSeek(store));
-  element<HTMLButtonElement>("account-cancel").addEventListener("click", () => {
-    void bridge.cancelDeepSeekLogin().catch((error: unknown) => setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error"));
+  onClick("account-login", () => void signInDeepSeek(store));
+  onClick("account-cancel", () => {
+    void bridge.cancelDeepSeekLogin().catch((error: unknown) => reportTaskError(store, error));
   });
-  element<HTMLButtonElement>("account-logout").addEventListener("click", () => void signOutDeepSeek(store));
+  onClick("account-logout", () => void signOutDeepSeek(store));
   const today = localDay(new Date());
-  element("storage-kind").addEventListener("change", () => void actions.refreshStorage());
-  element("storage-period").addEventListener("change", actions.renderStorage);
+  on("storage-kind", "change", () => void actions.refreshStorage());
+  on("storage-period", "change", actions.renderStorage);
   for (const id of ["storage-from", "storage-to"]) {
     const input = element<HTMLInputElement>(id);
     input.value = today;
     input.addEventListener("input", actions.renderStorage);
   }
-  element("storage-delete").addEventListener("click", () => void actions.deleteSelectedHistory());
-  element<HTMLButtonElement>("learn-button").addEventListener("click", learnFromAnswer);
+  onClick("storage-delete", () => void actions.deleteSelectedHistory());
+  onClick("learn-button", () => {
+    if (!store.lastAnswer && !store.currentBot.hasEarlierAnswer) return;
+    actions.switchPage("memory");
+    element<HTMLTextAreaElement>("candidate-text").focus();
+  });
 
   bridge.onTaskEvent((event) => {
     if (event.type === "committed") {

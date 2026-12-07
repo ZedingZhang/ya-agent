@@ -96,12 +96,16 @@ export class ModelConfig implements ModelConfigValues {
     if (!isRecord(value)) {
       throw new Error("Ya configuration must be a JSON object.");
     }
+    const thinking = value.thinking_enabled ?? value.thinkingEnabled;
+    const effort = value.reasoning_effort ?? value.reasoningEffort;
+    const budget = value.toa_token_budget ?? value.toaTokenBudget;
+    const timeout = value.toa_timeout ?? value.toaTimeout;
     const config = new ModelConfig({
       model: readModel(value.model),
-      thinkingEnabled: readBoolean(value.thinking_enabled ?? value.thinkingEnabled, false),
-      reasoningEffort: readEffort(value.reasoning_effort ?? value.reasoningEffort),
-      toaTokenBudget: readNumber(value.toa_token_budget ?? value.toaTokenBudget, 8_000),
-      toaTimeout: readNumber(value.toa_timeout ?? value.toaTimeout, 90),
+      thinkingEnabled: typeof thinking === "boolean" ? thinking : false,
+      reasoningEffort: typeof effort === "string" ? (effort as ReasoningEffort) : "high",
+      toaTokenBudget: typeof budget === "number" ? budget : 8_000,
+      toaTimeout: typeof timeout === "number" ? timeout : 90,
     });
     config.validate();
     return config;
@@ -116,18 +120,6 @@ export class ModelConfig implements ModelConfigValues {
 function readModel(value: unknown): ModelId {
   if (typeof value !== "string") return VALID_MODELS.flash;
   return resolveModel(value) ?? (value as ModelId);
-}
-
-function readEffort(value: unknown): ReasoningEffort {
-  return typeof value === "string" ? (value as ReasoningEffort) : "high";
-}
-
-function readBoolean(value: unknown, fallback: boolean): boolean {
-  return typeof value === "boolean" ? value : fallback;
-}
-
-function readNumber(value: unknown, fallback: number): number {
-  return typeof value === "number" ? value : fallback;
 }
 
 export const BOT_PERMISSIONS_DIR = ".ya-bot-permissions";

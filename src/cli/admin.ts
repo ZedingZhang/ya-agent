@@ -5,8 +5,27 @@ import { cardsToPrune, listCards, pruneCards, setStatus, type MemoryStatus } fro
 import { write } from "./io";
 import type { CliIo, CliRuntime, HistoryClearOptions } from "./types";
 
-export async function authKeychain(provider: string, io: CliIo, runtime: CliRuntime): Promise<void> {
+function assertProvider(provider: string): void {
   if (provider !== "deepseek") throw new Error("provider must be 'deepseek'.");
+}
+
+async function confirmPrompt(
+  yes: boolean,
+  io: CliIo,
+  nonInteractiveError: string,
+  question: string,
+  cancelMessage: string,
+): Promise<boolean> {
+  if (yes) return true;
+  if (!io.stdin.isTTY) throw new Error(nonInteractiveError);
+  const answer = (await io.prompt(question)).trim().toLocaleLowerCase("und");
+  if (answer === "y" || answer === "yes") return true;
+  write(io.stdout, cancelMessage);
+  return false;
+}
+
+export async function authKeychain(provider: string, io: CliIo, runtime: CliRuntime): Promise<void> {
+  assertProvider(provider);
   if (runtime.platform !== "darwin") {
     throw new Error("ya auth deepseek is available only on macOS. Set DEEPSEEK_API_KEY instead.");
   }
@@ -16,7 +35,7 @@ export async function authKeychain(provider: string, io: CliIo, runtime: CliRunt
 }
 
 export async function loginAccount(provider: string, io: CliIo, runtime: CliRuntime): Promise<void> {
-  if (provider !== "deepseek") throw new Error("provider must be 'deepseek'.");
+  assertProvider(provider);
   const cancellation = new AbortController();
   const interrupt = (): void => cancellation.abort(new Error("DeepSeek sign-in cancelled."));
   process.once("SIGINT", interrupt);
@@ -37,14 +56,14 @@ export async function loginAccount(provider: string, io: CliIo, runtime: CliRunt
 }
 
 export async function logoutAccount(provider: string, io: CliIo, runtime: CliRuntime): Promise<void> {
-  if (provider !== "deepseek") throw new Error("provider must be 'deepseek'.");
+  assertProvider(provider);
   const revoked = await runtime.logoutDeepSeek();
   write(io.stdout, "Signed out of the DeepSeek account on this device.\n");
   if (!revoked) write(io.stderr, "The platform session could not be revoked. The local credential was removed.\n");
 }
 
 export function authStatus(provider: string, io: CliIo, runtime: CliRuntime): void {
-  if (provider !== "deepseek") throw new Error("provider must be 'deepseek'.");
+  assertProvider(provider);
   write(io.stdout, runtime.loadAccountCredential() ? "DeepSeek account is signed in.\n" : "DeepSeek account is signed out.\n");
 }
 
@@ -85,14 +104,8 @@ export async function memoryPrune(includeCandidates: boolean, yes: boolean, io: 
   }
   write(io.stdout, `Memory cards to delete (${cards.length}):\n`);
   for (const card of cards) write(io.stdout, `  ${card.id}  ${card.status.padEnd(9)} ${card.kind.padEnd(10)} ${card.text}\n`);
-  if (!yes) {
-    if (!io.stdin.isTTY) throw new Error("ya memory prune requires --yes in a non-interactive shell.");
-    const answer = (await io.prompt("Permanently delete these memory cards? [y/N] ")).trim().toLocaleLowerCase("und");
-    if (answer !== "y" && answer !== "yes") {
-      write(io.stdout, "No memory cards deleted.\n");
-      return;
-    }
-  }
+  if (!await confirmPrompt(yes, io, "ya memory prune requires --yes in a non-interactive shell.",
+    "Permanently delete these memory cards? [y/N] ", "No memory cards deleted.\n")) return;
   const removed = pruneCards(cards.map((card) => card.id), includeCandidates);
   write(io.stdout, `Deleted ${removed.length} memory card(s).\n`);
 }
@@ -140,14 +153,9 @@ export async function clearHistory(kind: StoredHistoryKind, options: HistoryClea
   const scope = kind === "tasks" ? "Finished task records (CLI and desktop)" : "Action audit records";
   write(io.stdout, `${scope}, ${period.label}: ${selected.length} matching record(s), approximately ${bytes} bytes.\n`);
   if (options.dryRun || selected.length === 0) return;
-  if (!options.yes) {
-    if (!io.stdin.isTTY) throw new Error("ya history clear requires --yes for non-interactive deletion. Use --dry-run to preview.");
-    const answer = await io.prompt("Permanently delete these records? [y/N] ");
-    if (!/^(y|yes)$/iu.test(answer.trim())) {
-      write(io.stdout, "No records deleted.\n");
-      return;
-    }
-  }
+  if (!await confirmPrompt(Boolean(options.yes), io,
+    "ya history clear requires --yes for non-interactive deletion. Use --dry-run to preview.",
+    "Permanently delete these records? [y/N] ", "No records deleted.\n")) return;
   const count = deleteStoredHistory(kind, selected.map((entry) => entry.id));
   write(io.stdout, `Deleted ${count} record(s).\n`);
 }
@@ -160,13 +168,7 @@ export async function auditClear(yes: boolean, io: CliIo): Promise<void> {
   }
   write(io.stdout, `Audit log files to delete (${logs.length}, ${auditLogTotalBytes()} bytes):\n`);
   for (const path of logs) write(io.stdout, `  ${path}\n`);
-  if (!yes) {
-    if (!io.stdin.isTTY) throw new Error("ya audit clear requires --yes in a non-interactive shell.");
-    const answer = (await io.prompt("Permanently delete these audit logs? [y/N] ")).trim().toLocaleLowerCase("und");
-    if (answer !== "y" && answer !== "yes") {
-      write(io.stdout, "No audit logs deleted.\n");
-      return;
-    }
-  }
+  if (!await confirmPrompt(yes, io, "ya audit clear requires --yes in a non-interactive shell.",
+    "Permanently delete these audit logs? [y/N] ", "No audit logs deleted.\n")) return;
   write(io.stdout, `Deleted ${clearAuditLogs().length} audit log file(s).\n`);
 }

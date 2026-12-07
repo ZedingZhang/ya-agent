@@ -1,28 +1,21 @@
-import { element, errorText, getBridge } from "./dom";
+import { el, element, getBridge } from "./dom";
 import { persistSessions } from "./sessions";
 import { t, type RendererStore } from "./state";
-import { setStatus } from "./status";
+import { reportTaskError } from "./status";
 import type { ConversationTurn } from "./types";
 
 export function renderActivities(store: RendererStore): void {
   const list = element<HTMLDivElement>("activity-list");
   list.replaceChildren();
   if (store.activities.length === 0) {
-    const empty = document.createElement("p");
-    empty.className = "empty";
-    empty.textContent = t(store, "noActivity");
-    list.append(empty);
+    list.append(el("p", "empty", t(store, "noActivity")));
     return;
   }
   for (const activity of store.activities) {
-    const item = document.createElement("div");
-    item.className = `activity-row ${activity.status}`;
-    const label = document.createElement("strong");
-    label.textContent = `${activity.operation} · ${activity.status}`;
-    const paths = document.createElement("span");
-    paths.textContent = activity.paths.join(" → ");
-    item.append(label, paths);
-    list.append(item);
+    list.append(el("div", `activity-row ${activity.status}`,
+      el("strong", undefined, `${activity.operation} · ${activity.status}`),
+      el("span", undefined, activity.paths.join(" → ")),
+    ));
   }
 }
 
@@ -80,7 +73,7 @@ export function decideLocalAction(store: RendererStore, approved: boolean): void
   catch (error) {
     store.pendingAction.responding = false;
     renderPendingAction(store);
-    setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+    reportTaskError(store, error);
   }
 }
 
@@ -88,11 +81,7 @@ export function renderPendingMutation(store: RendererStore, turn: ConversationTu
   const history = turn.committedActivities ?? [];
   if (!history.some((item) => item.status === "pending")) return;
   let label = container.querySelector<HTMLElement>(".mutation-status");
-  if (!label) {
-    label = document.createElement("p");
-    label.className = "mutation-status";
-    container.append(label);
-  }
+  if (!label) container.append(label = el("p", "mutation-status"));
   const outcome = history.at(-1)!;
   const status = outcome.status === "pending"
     ? t(store, "mutationPending")

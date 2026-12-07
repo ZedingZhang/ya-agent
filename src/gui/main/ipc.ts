@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { app, dialog, ipcMain, shell } from "electron";
+import { app, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import { loginDeepSeek, logoutDeepSeek } from "../../account";
 import { isVisionModel, ModelConfig, VALID_MODELS } from "../../config";
 import { isRecord } from "../../guards";
@@ -10,25 +10,31 @@ import { FolderAccessChangedError } from "../folder-grants";
 import { installApplicationMenu } from "../menu";
 import type { SelectedImage, TaskEvent, TaskTransportEvent } from "../shared";
 import { DesktopRuntime, LOCAL_ACTION_TIMEOUT_MS } from "./runtime";
-import {
-  restoreBotIds,
-  validateSettings,
-  validateTaskOptions,
-  validateWorkspaceModelSelection,
-  validBotId,
-} from "./validators";
+import { restoreBotIds, validateSettings, validateTaskOptions, validateWorkspaceModelSelection, validBotId } from "./validators";
 
-function registerWorkspaceIpc(runtime: DesktopRuntime): void {
-  ipcMain.handle("state:get", async (event) => {
-    runtime.assertTrustedSender(event);
+export function registerDesktopIpc(runtime: DesktopRuntime): void {
+  const handle = <A extends unknown[]>(
+    channel: string,
+    fn: (event: IpcMainInvokeEvent, ...args: A) => unknown,
+  ): void => {
+    ipcMain.handle(channel, (event, ...args) => {
+      runtime.assertTrustedSender(event);
+      return fn(event, ...(args as A));
+    });
+  };
+  const assertIdle = (message: string): void => {
+    if (runtime.taskRunning) throw new Error(message);
+  };
+
+  // Workspace & images
+  handle("state:get", async () => {
     // A replacement renderer must not accept tasks or navigation while cancellation is settling.
     if (runtime.activeTaskController?.signal.aborted) await runtime.activeTaskPromise?.catch(() => undefined);
     return runtime.appState();
   });
 
-  ipcMain.handle("workspace:choose", async (event, botId: unknown) => {
-    runtime.assertTrustedSender(event);
-    if (runtime.taskRunning) throw new Error("Folders cannot be changed while a task is running.");
+  handle("workspace:choose", async (_event, botId: unknown) => {
+    assertIdle("Folders cannot be changed while a task is running.");
     runtime.controller.assertActiveBot(botId);
     if (!runtime.mainWindow) return undefined;
     const revision = ++runtime.folderSelectionRevision;
@@ -40,7 +46,7 @@ function registerWorkspaceIpc(runtime: DesktopRuntime): void {
       buttonLabel: chinese ? "授予访问权限" : "Grant access",
     });
     const path = selection.filePaths[0];
-    if (runtime.taskRunning) throw new Error("Folders cannot be changed while a task is running.");
+    assertIdle("Folders cannot be changed while a task is running.");
     if (selection.canceled || !path) return undefined;
     return runtime.controller.grantFolder(botId, path, () => {
       if (runtime.taskRunning || revision !== runtime.folderSelectionRevision) {
@@ -49,9 +55,8 @@ function registerWorkspaceIpc(runtime: DesktopRuntime): void {
     }, expected);
   });
 
-  ipcMain.handle("bot:select", (event, botId: unknown) => {
-    runtime.assertTrustedSender(event);
-    if (runtime.taskRunning) throw new Error("Bots cannot be changed while a task is running.");
+  handle("bot:select", (_event, botId: unknown) => {
+    assertIdle("Bots cannot be changed while a task is running.");
     if (!validBotId(botId)) throw new Error("Invalid bot ID.");
     ++runtime.folderSelectionRevision;
     runtime.folderBrowserRequest?.abort();
@@ -59,42 +64,33 @@ function registerWorkspaceIpc(runtime: DesktopRuntime): void {
     return runtime.controller.folderState();
   });
 
-  ipcMain.handle("bot:restore-ids", (event, ids: unknown) => {
-    runtime.assertTrustedSender(event);
+  handle("bot:restore-ids", (_event, ids: unknown) => {
     if (!Array.isArray(ids)) throw new Error("Invalid bot history.");
     return restoreBotIds(ids);
   });
 
-  ipcMain.handle("workspace:revoke", (event, botId: unknown) => {
-    runtime.assertTrustedSender(event);
-    if (runtime.taskRunning) throw new Error("Folders cannot be changed while a task is running.");
+  handle("workspace:revoke", (_event, botId: unknown) => {
+    assertIdle("Folders cannot be changed while a task is running.");
     runtime.controller.assertActiveBot(botId);
     ++runtime.folderSelectionRevision;
     return runtime.controller.revokeFolder(botId);
   });
 
-  ipcMain.handle("workspace:check", (event, botId: unknown) => {
-    runtime.assertTrustedSender(event);
-    return runtime.readFolderForDisplay(botId, (_id, signal) => runtime.controller.folderAccess(signal));
-  });
+  handle("workspace:check", (_event, botId: unknown) =>
+    runtime.readFolderForDisplay(botId, (_id, signal) => runtime.controller.folderAccess(signal)));
 
-  ipcMain.handle("workspace:entries", (event, botId: unknown, path: unknown, version: unknown) => {
-    runtime.assertTrustedSender(event);
-    return runtime.readFolderForDisplay(botId, (id, signal) => runtime.controller.workspaceEntries(id,
-      typeof path === "string" ? path : ".", typeof version === "string" ? version : undefined, signal));
-  });
+  handle("workspace:entries", (_event, botId: unknown, path: unknown, version: unknown) =>
+    runtime.readFolderForDisplay(botId, (id, signal) => runtime.controller.workspaceEntries(
+      id, typeof path === "string" ? path : ".", typeof version === "string" ? version : undefined, signal)));
 
-  ipcMain.handle("workspace:model-selection", (event, raw: unknown) => {
-    runtime.assertTrustedSender(event);
-    if (runtime.taskRunning) throw new Error("The model cannot be changed while a task is running.");
-    const selection = validateWorkspaceModelSelection(raw);
-    runtime.controller.saveWorkspaceModelSelection(selection);
+  handle("workspace:model-selection", (_event, raw: unknown) => {
+    assertIdle("The model cannot be changed while a task is running.");
+    runtime.controller.saveWorkspaceModelSelection(validateWorkspaceModelSelection(raw));
     return runtime.appState();
   });
 
-  ipcMain.handle("images:choose", async (event) => {
-    runtime.assertTrustedSender(event);
-    if (runtime.taskRunning) throw new Error("Images cannot be changed while a task is running.");
+  handle("images:choose", async () => {
+    assertIdle("Images cannot be changed while a task is running.");
     if (!runtime.mainWindow) return undefined;
     const selection = await dialog.showOpenDialog(runtime.mainWindow, {
       properties: ["openFile", "multiSelections"],
@@ -110,30 +106,20 @@ function registerWorkspaceIpc(runtime: DesktopRuntime): void {
     });
   });
 
-  ipcMain.handle("images:clear", (event) => {
-    runtime.assertTrustedSender(event);
-    runtime.selectedImages.clear();
-  });
-}
+  handle("images:clear", () => { runtime.selectedImages.clear(); });
 
-function registerBotHistoryIpc(runtime: DesktopRuntime): void {
+  // Bot history
   app.on("will-quit", () => runtime.closeBotHistory());
-  ipcMain.handle("bot-history:index", (event) => {
-    runtime.assertTrustedSender(event);
-    return runtime.botHistory.index();
-  });
-  ipcMain.handle("bot-history:import", (event, legacy: unknown) => {
-    runtime.assertTrustedSender(event);
+  handle("bot-history:index", () => runtime.botHistory.index());
+  handle("bot-history:import", (_event, legacy: unknown) => {
     if (legacy !== null && typeof legacy !== "string") throw new Error("Invalid legacy bot history.");
     return runtime.botHistory.importLegacy(legacy);
   });
-  ipcMain.handle("bot-history:page", (event, id: unknown, before?: number) => {
-    runtime.assertTrustedSender(event);
+  handle("bot-history:page", (_event, id: unknown, before?: number) => {
     if (!validBotId(id) || (before !== undefined && !Number.isSafeInteger(before))) throw new Error("Invalid history cursor.");
     return runtime.botHistory.page(id, before);
   });
-  ipcMain.handle("bot-history:changes", (event, id: unknown, before: number) => {
-    runtime.assertTrustedSender(event);
+  handle("bot-history:changes", (_event, id: unknown, before: number) => {
     if (!validBotId(id) || !Number.isSafeInteger(before)) throw new Error("Invalid history cursor.");
     return runtime.botHistory.olderChanges(id, before);
   });
@@ -151,20 +137,17 @@ function registerBotHistoryIpc(runtime: DesktopRuntime): void {
       event.returnValue = true;
     } catch { event.returnValue = false; }
   });
-}
 
-function registerSettingsAndAccountIpc(runtime: DesktopRuntime): void {
-  ipcMain.handle("settings:save", (event, raw: unknown) => {
-    runtime.assertTrustedSender(event);
+  // Settings & account
+  handle("settings:save", (_event, raw: unknown) => {
     const settings = validateSettings(raw);
-    const config = new ModelConfig({
+    runtime.controller.saveModelConfig(new ModelConfig({
       model: runtime.controller.config.model,
       reasoningEffort: runtime.controller.config.reasoningEffort,
       thinkingEnabled: settings.thinkingEnabled,
       toaTokenBudget: settings.toaTokenBudget,
       toaTimeout: settings.toaTimeout,
-    });
-    runtime.controller.saveModelConfig(config);
+    }));
     runtime.controller.setLanguage(settings.language);
     installApplicationMenu(runtime.controller.language);
     runtime.controller.setStream(settings.stream);
@@ -175,8 +158,7 @@ function registerSettingsAndAccountIpc(runtime: DesktopRuntime): void {
     return runtime.appState();
   });
 
-  ipcMain.handle("account:login", async (event) => {
-    runtime.assertTrustedSender(event);
+  handle("account:login", async () => {
     if (runtime.taskRunning || runtime.activeLoginPromise) throw new Error("Finish the current task or sign-in attempt first.");
     const cancellation = new AbortController();
     runtime.activeLoginController = cancellation;
@@ -194,34 +176,23 @@ function registerSettingsAndAccountIpc(runtime: DesktopRuntime): void {
     }
   });
 
-  ipcMain.handle("account:cancel", (event) => {
-    runtime.assertTrustedSender(event);
+  handle("account:cancel", () => {
     runtime.activeLoginController?.abort(new Error("DeepSeek sign-in cancelled."));
   });
 
-  ipcMain.handle("account:logout", async (event) => {
-    runtime.assertTrustedSender(event);
-    if (runtime.taskRunning) throw new Error("Finish the current task before signing out.");
+  handle("account:logout", async () => {
+    assertIdle("Finish the current task before signing out.");
     runtime.activeLoginController?.abort(new Error("DeepSeek sign-in cancelled."));
     await runtime.activeLoginPromise?.catch(() => undefined);
     const revoked = await logoutDeepSeek(runtime.electronFetch, runtime.controller.language);
     return { state: runtime.appState(), revoked };
   });
-}
 
-function registerTaskIpc(runtime: DesktopRuntime): void {
-  ipcMain.handle("task:pending-outcomes", (event) => {
-    runtime.assertTrustedSender(event);
-    return Array.from(runtime.pendingOutcomes.values());
-  });
+  // Tasks & local action approvals
+  handle("task:pending-outcomes", () => Array.from(runtime.pendingOutcomes.values()));
+  handle("task:ack-outcome", (_event, id: string) => { runtime.pendingOutcomes.delete(id); });
 
-  ipcMain.handle("task:ack-outcome", (event, id: string) => {
-    runtime.assertTrustedSender(event);
-    runtime.pendingOutcomes.delete(id);
-  });
-
-  ipcMain.handle("task:run", async (event, raw: unknown) => {
-    runtime.assertTrustedSender(event);
+  handle("task:run", async (event, raw: unknown) => {
     if (runtime.activeLoginPromise) throw new Error("Finish or cancel DeepSeek sign-in before starting a task.");
     if (runtime.taskRunning) throw new Error("A task is already running.");
     const options = validateTaskOptions(raw);
@@ -307,17 +278,13 @@ function registerTaskIpc(runtime: DesktopRuntime): void {
     }
   });
 
-  ipcMain.handle("task:flush", (event, id: unknown) => {
-    runtime.assertTrustedSender(event);
+  handle("task:flush", (event, id: unknown) => {
     if (typeof id !== "string" || id.length === 0 || id.length > 128) throw new Error("Invalid task flush ID.");
     const marker: TaskTransportEvent = { type: "flush", id };
     event.sender.send("task:event", marker);
   });
 
-  ipcMain.handle("task:cancel", (event) => {
-    runtime.assertTrustedSender(event);
-    runtime.cancelTask(new Error("Task cancelled by the user."));
-  });
+  handle("task:cancel", () => { runtime.cancelTask(new Error("Task cancelled by the user.")); });
 
   ipcMain.on("local-action:response", (event, raw: unknown) => {
     const url = event.senderFrame?.url ?? event.sender.getURL();
@@ -330,22 +297,16 @@ function registerTaskIpc(runtime: DesktopRuntime): void {
     catch { /* Approval was accepted; renderer lifecycle handling owns disconnection. */ }
     pending.resolve(Boolean(raw.approved));
   });
-}
 
-function registerMemoryAndHistoryIpc(runtime: DesktopRuntime): void {
-  ipcMain.handle("memory:cards", (event) => {
-    runtime.assertTrustedSender(event);
-    return runtime.controller.cards();
-  });
-  ipcMain.handle("memory:relevant", (event, task: unknown, botId?: unknown) => {
-    runtime.assertTrustedSender(event);
+  // Memory, history & external links
+  handle("memory:cards", () => runtime.controller.cards());
+  handle("memory:relevant", (_event, task: unknown, botId?: unknown) => {
     const query = typeof task === "string" ? task : "";
     if (botId === undefined) return runtime.controller.relevantCards(query);
     runtime.controller.assertActiveBot(botId);
     return runtime.controller.relevantCards(runtime.botHistory.recallQuery(botId, query));
   });
-  ipcMain.handle("memory:create", (event, raw: unknown) => {
-    runtime.assertTrustedSender(event);
+  handle("memory:create", (_event, raw: unknown) => {
     if (!isRecord(raw) || typeof raw.text !== "string" || typeof raw.evidence !== "string") throw new Error("Invalid memory candidate.");
     try {
       return runtime.controller.createMemory(raw.text, raw.evidence, raw.kind as MemoryKind);
@@ -354,26 +315,15 @@ function registerMemoryAndHistoryIpc(runtime: DesktopRuntime): void {
       throw error;
     }
   });
-  ipcMain.handle("memory:status", (event, raw: unknown) => {
-    runtime.assertTrustedSender(event);
+  handle("memory:status", (_event, raw: unknown) => {
     if (!isRecord(raw) || typeof raw.cardId !== "string") throw new Error("Invalid memory action.");
     if (raw.status !== "approved" && raw.status !== "rejected" && raw.status !== "revoked") throw new Error("Invalid memory status.");
     return runtime.controller.setMemoryStatus(raw.cardId, raw.status);
   });
-  ipcMain.handle("memory:prune-preview", (event, includeCandidates: unknown) => {
-    runtime.assertTrustedSender(event);
-    return runtime.controller.prunePreview(Boolean(includeCandidates));
-  });
-  ipcMain.handle("memory:prune", (event, includeCandidates: unknown) => {
-    runtime.assertTrustedSender(event);
-    return runtime.controller.prune(Boolean(includeCandidates));
-  });
-  ipcMain.handle("audit:clear", (event) => {
-    runtime.assertTrustedSender(event);
-    return runtime.controller.clearAuditLogs().length;
-  });
-  ipcMain.handle("history:list", (event, kind: unknown) => {
-    runtime.assertTrustedSender(event);
+  handle("memory:prune-preview", (_event, includeCandidates: unknown) => runtime.controller.prunePreview(Boolean(includeCandidates)));
+  handle("memory:prune", (_event, includeCandidates: unknown) => runtime.controller.prune(Boolean(includeCandidates)));
+  handle("audit:clear", () => runtime.controller.clearAuditLogs().length);
+  handle("history:list", (_event, kind: unknown) => {
     if (kind === "chats") {
       if (runtime.botHistory.needsDates()) {
         let tasks;
@@ -387,8 +337,7 @@ function registerMemoryAndHistoryIpc(runtime: DesktopRuntime): void {
     if (kind === "tasks") runtime.botHistory.restoreDates(entries);
     return entries;
   });
-  ipcMain.handle("history:delete", (event, kind: unknown, ids: unknown) => {
-    runtime.assertTrustedSender(event);
+  handle("history:delete", (_event, kind: unknown, ids: unknown) => {
     if (kind !== "chats" && kind !== "tasks" && kind !== "audit") throw new Error("Invalid history category.");
     if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128)) {
       throw new Error("Invalid history selection.");
@@ -400,19 +349,10 @@ function registerMemoryAndHistoryIpc(runtime: DesktopRuntime): void {
     }
     return deleteStoredHistory(kind, ids);
   });
-  ipcMain.handle("external:open", async (event, raw: unknown) => {
-    runtime.assertTrustedSender(event);
+  handle("external:open", async (_event, raw: unknown) => {
     if (typeof raw !== "string") throw new Error("Invalid URL.");
     const url = new URL(raw);
     if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("Only HTTP links can be opened.");
     await shell.openExternal(url.toString());
   });
-}
-
-export function registerDesktopIpc(runtime: DesktopRuntime): void {
-  registerWorkspaceIpc(runtime);
-  registerBotHistoryIpc(runtime);
-  registerSettingsAndAccountIpc(runtime);
-  registerTaskIpc(runtime);
-  registerMemoryAndHistoryIpc(runtime);
 }

@@ -1,4 +1,4 @@
-import { element, errorText, getBridge } from "./dom";
+import { el, element, errorText, getBridge } from "./dom";
 import { setStatus } from "./status";
 import { interpolate, translate } from "./i18n";
 import { t, type RendererStore } from "./state";
@@ -43,120 +43,80 @@ export function fileChangeText(change: FileChange, language: Language = "en"): s
 }
 
 export function fileChangeCard(store: RendererStore, change: FileChange, open = false): HTMLDetailsElement {
-  const card = document.createElement("details");
-  card.className = "file-change";
-  card.dataset.changeId = change.id;
-  card.open = open;
-  const summary = document.createElement("summary");
-  const path = document.createElement("span");
-  path.className = "change-path";
-  path.textContent = change.path;
-  path.title = change.path;
-  const operation = document.createElement("span");
-  operation.className = "change-operation";
-  operation.textContent = t(store, change.operation === "create" ? "createdFile" : change.operation === "edit" ? "editedFile" : "replacedFile");
-  const stats = document.createElement("span");
-  stats.className = "change-stats";
-  if (change.additions !== null && change.deletions !== null) {
-    const additions = document.createElement("span");
-    additions.className = "diff-additions";
-    additions.textContent = `+${change.additions}`;
-    const deletions = document.createElement("span");
-    deletions.className = "diff-deletions";
-    deletions.textContent = `−${change.deletions}`;
-    stats.append(additions, deletions);
-  }
-  summary.append(path, operation, stats);
+  const card = el("details", { className: "file-change", open, dataset: { changeId: change.id } });
+  const summary = el("summary", undefined,
+    el("span", { className: "change-path", title: change.path }, change.path),
+    el("span", "change-operation", t(store, change.operation === "create" ? "createdFile" : change.operation === "edit" ? "editedFile" : "replacedFile")),
+    el("span", "change-stats",
+      change.additions !== null && change.deletions !== null && el("span", "diff-additions", `+${change.additions}`),
+      change.additions !== null && change.deletions !== null && el("span", "diff-deletions", `−${change.deletions}`),
+    ),
+  );
   card.append(summary);
   let loaded = false;
   const load = (): void => {
     if (loaded) return;
     loaded = true;
-    const body = document.createElement("div");
-    body.className = "diff-body";
+    const body = el("div", "diff-body");
     const language = store.state?.language ?? "en";
     const rows = diffDisplayLines(change, language);
     if (rows.length > 0) {
-      const toolbar = document.createElement("div");
-      toolbar.className = "diff-toolbar";
-      const copy = document.createElement("button");
-      copy.type = "button";
-      copy.className = "diff-copy";
-      copy.textContent = t(store, "copyDiff");
-      copy.addEventListener("click", () => {
-        void (async () => {
-          try {
-            await navigator.clipboard.writeText(fileChangeText(change, language));
-            copy.textContent = t(store, "copiedDiff");
-          } catch { copy.textContent = t(store, "copyDiffFailed"); }
-        })();
-      });
-      toolbar.append(copy);
-      const scroll = document.createElement("div");
-      scroll.className = "diff-lines";
-      scroll.tabIndex = 0;
-      scroll.setAttribute("role", "region");
-      scroll.setAttribute("aria-label", `${t(store, "changes")} · ${change.path}`);
-      const grid = document.createElement("div");
-      grid.className = "diff-grid";
-      scroll.append(grid);
+      const copy = el("button", {
+        type: "button",
+        className: "diff-copy",
+        onClick: () => {
+          void (async () => {
+            try {
+              await navigator.clipboard.writeText(fileChangeText(change, language));
+              copy.textContent = t(store, "copiedDiff");
+            } catch { copy.textContent = t(store, "copyDiffFailed"); }
+          })();
+        },
+      }, t(store, "copyDiff"));
+      const grid = el("div", "diff-grid");
+      const scroll = el("div", {
+        className: "diff-lines",
+        tabIndex: 0,
+        attrs: { role: "region", "aria-label": `${t(store, "changes")} · ${change.path}` },
+      }, grid);
       let expanded = false;
       const appendRow = (line: DiffDisplayLine): void => {
-        const row = document.createElement("div");
-        row.className = `diff-row ${line.kind}`;
-        if (line.kind === "hunk") row.textContent = line.text;
-        else {
-          for (const number of [line.oldLine, line.newLine]) {
-            const gutter = document.createElement("span");
-            gutter.className = "diff-number";
-            gutter.textContent = number === undefined ? "" : String(number);
-            gutter.setAttribute("aria-hidden", "true");
-            row.append(gutter);
-          }
-          const marker = document.createElement("span");
-          marker.className = "diff-marker";
-          marker.textContent = line.marker ?? "";
-          const code = document.createElement("code");
-          code.className = "diff-code";
-          code.textContent = line.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu,
-            (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
-          row.append(marker, code);
+        if (line.kind === "hunk") {
+          grid.append(el("div", "diff-row hunk", line.text));
+          return;
         }
-        grid.append(row);
+        const safeText = line.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu,
+          (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+        grid.append(el("div", `diff-row ${line.kind}`,
+          ...[line.oldLine, line.newLine].map((n) => el("span", { className: "diff-number", attrs: { "aria-hidden": "true" } }, n === undefined ? "" : String(n))),
+          el("span", "diff-marker", line.marker ?? ""),
+          el("code", "diff-code", safeText),
+        ));
       };
       const renderRows = (): void => {
         grid.replaceChildren();
         if (rows.length <= 16 || expanded) rows.forEach(appendRow);
         else rows.slice(0, 8).forEach(appendRow);
         if (rows.length > 16) {
-          const toggle = document.createElement("button");
-          toggle.type = "button";
-          toggle.className = "diff-expand";
-          toggle.textContent = expanded ? t(store, "collapseDiff") : interpolate(t(store, "showDiffLines"), { count: rows.length - 16 });
-          toggle.setAttribute("aria-expanded", String(expanded));
-          toggle.addEventListener("click", () => {
-            expanded = !expanded;
-            renderRows();
-            grid.querySelector<HTMLButtonElement>(".diff-expand")?.focus({ preventScroll: true });
-          });
-          grid.append(toggle);
+          grid.append(el("button", {
+            type: "button",
+            className: "diff-expand",
+            attrs: { "aria-expanded": String(expanded) },
+            onClick: () => {
+              expanded = !expanded;
+              renderRows();
+              grid.querySelector<HTMLButtonElement>(".diff-expand")?.focus({ preventScroll: true });
+            },
+          }, expanded ? t(store, "collapseDiff") : interpolate(t(store, "showDiffLines"), { count: rows.length - 16 })));
           if (!expanded) rows.slice(-8).forEach(appendRow);
         }
       };
       renderRows();
-      body.append(toolbar, scroll);
+      body.append(el("div", "diff-toolbar", copy), scroll);
     } else {
-      const empty = document.createElement("p");
-      empty.className = "diff-notice";
-      empty.textContent = t(store, change.additions === null ? "diffUnavailable" : change.operation === "create" ? "emptyFileCreated" : "noTextChanges");
-      body.append(empty);
+      body.append(el("p", "diff-notice", t(store, change.additions === null ? "diffUnavailable" : change.operation === "create" ? "emptyFileCreated" : "noTextChanges")));
     }
-    if (change.truncated && change.additions !== null) {
-      const notice = document.createElement("p");
-      notice.className = "diff-notice";
-      notice.textContent = t(store, "diffTruncated");
-      body.append(notice);
-    }
+    if (change.truncated && change.additions !== null) body.append(el("p", "diff-notice", t(store, "diffTruncated")));
     card.append(body);
   };
   card.addEventListener("toggle", () => { if (card.open) load(); });
@@ -190,10 +150,7 @@ export function renderChanges(store: RendererStore): void {
   const open = new Set(Array.from(list.querySelectorAll<HTMLDetailsElement>(".file-change[open]"), (card) => card.dataset.changeId));
   list.replaceChildren();
   if (changes.length === 0) {
-    const empty = document.createElement("p");
-    empty.className = "empty";
-    empty.textContent = t(store, "noChanges");
-    list.append(empty);
+    list.append(el("p", "empty", t(store, "noChanges")));
   } else {
     // Each entry is the diff at the time of the operation, including repeated edits to one path.
     for (const change of changes.toReversed()) list.append(fileChangeCard(store, change, open.has(change.id)));

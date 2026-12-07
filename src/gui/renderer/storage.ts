@@ -41,9 +41,7 @@ export function storageSelection(store: RendererStore): StorageItem[] | undefine
 export function renderStorage(store: RendererStore): void {
   const kind = storageKind();
   const custom = element<HTMLSelectElement>("storage-period").value === "custom";
-  element("storage-custom-dates-row").hidden = !custom;
-  element("storage-from-field").hidden = !custom;
-  element("storage-to-field").hidden = !custom;
+  for (const id of ["storage-custom-dates-row", "storage-from-field", "storage-to-field"]) element(id).hidden = !custom;
   const scope = t(store, kind === "chats" ? "chatScope" : kind === "tasks" ? "taskScope" : "auditScope");
   const undated = store.storageItems?.filter((item) => item.timestamp === null).length;
   element("storage-scope").textContent = undated ? scope + " " + interpolate(t(store, "undatedHint"), { count: undated }) : scope;

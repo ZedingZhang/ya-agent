@@ -22,25 +22,18 @@ function exposeState<K extends keyof RendererStore>(store: RendererStore, key: K
   });
 }
 
+const STATE_KEYS = [
+  "state", "currentDirectory", "activeAnswer", "pendingAction", "actionExpired",
+  "accountPending", "bots", "currentBot", "activeTurn", "navigationPending",
+  "drawerPage", "selectedImages", "activeSettingsTab", "settingsSaveQueue",
+] as const;
+
 /** Exposes renderer test hooks onto `window` exclusively during `--ya-smoke-test` runs. */
 export function installSmokeBridge(store: RendererStore, actions: WorkspaceActions): void {
   exposeValue("SESSION_STORAGE_KEY", SESSION_STORAGE_KEY);
   exposeValue("bridge", getBridge());
   exposeValue("commandLogs", store.commandLogs);
-  exposeState(store, "state");
-  exposeState(store, "currentDirectory");
-  exposeState(store, "activeAnswer");
-  exposeState(store, "pendingAction");
-  exposeState(store, "actionExpired");
-  exposeState(store, "accountPending");
-  exposeState(store, "bots");
-  exposeState(store, "currentBot");
-  exposeState(store, "activeTurn");
-  exposeState(store, "navigationPending");
-  exposeState(store, "drawerPage");
-  exposeState(store, "selectedImages");
-  exposeState(store, "activeSettingsTab");
-  exposeState(store, "settingsSaveQueue");
+  for (const key of STATE_KEYS) exposeState(store, key);
 
   defineGlobal("renderMarkdown", {
     get: getMarkdownRenderer,
@@ -55,33 +48,5 @@ export function installSmokeBridge(store: RendererStore, actions: WorkspaceActio
   exposeValue("fileChangeText", (change: FileChange) => fileChangeText(change, store.state?.language));
   exposeValue("fileChangeCard", (change: FileChange, open?: boolean) => fileChangeCard(store, change, open));
   exposeValue("validSavedFileChange", validSavedFileChange);
-
-  exposeValue("applyLanguage", actions.applyLanguage);
-  exposeValue("applyCommittedOutcome", actions.applyCommittedOutcome);
-  exposeValue("botChanges", actions.botChanges);
-  exposeValue("chooseImages", actions.chooseImages);
-  exposeValue("clearPendingAction", actions.clearPendingAction);
-  exposeValue("decideLocalAction", actions.decideLocalAction);
-  exposeValue("deleteSelectedHistory", actions.deleteSelectedHistory);
-  exposeValue("fillSettings", actions.fillSettings);
-  exposeValue("persistSessions", actions.persistSessions);
-  exposeValue("refreshStorage", actions.refreshStorage);
-  exposeValue("renderBot", actions.renderBot);
-  exposeValue("renderCommand", actions.renderCommand);
-  exposeValue("renderFiles", actions.renderFiles);
-  exposeValue("renderNavigation", actions.renderNavigation);
-  exposeValue("renderPendingAction", actions.renderPendingAction);
-  exposeValue("renderStorage", actions.renderStorage);
-  exposeValue("runTask", actions.runTask);
-  exposeValue("saveWorkspaceModelSelection", actions.saveWorkspaceModelSelection);
-  exposeValue("selectBot", actions.selectBot);
-  exposeValue("selectSettingsTab", actions.selectSettingsTab);
-  exposeValue("setDrawer", actions.setDrawer);
-  exposeValue("setRunning", actions.setRunning);
-  exposeValue("setStatus", actions.setStatus);
-  exposeValue("showBotEditor", actions.showBotEditor);
-  exposeValue("storageSelection", actions.storageSelection);
-  exposeValue("switchPage", actions.switchPage);
-  exposeValue("syncWorkspaceControls", actions.syncWorkspaceControls);
-  exposeValue("updateFolderAccess", actions.updateFolderAccess);
+  for (const [name, value] of Object.entries(actions)) exposeValue(name, value);
 }

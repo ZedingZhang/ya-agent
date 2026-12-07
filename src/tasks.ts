@@ -152,35 +152,41 @@ export class TaskStore {
     });
   }
 
-  private mutateStore<T>(
-    action: (file: string, records: StoredTaskRecord[]) => T,
-    file = this.path,
-  ): T {
+  private mutateStore<T>(action: (file: string, records: StoredTaskRecord[]) => T, file = this.path): T {
     return withTaskStoreLock(file, () => action(file, this.readStoreFile(file)));
+  }
+
+  private finishRecord(
+    current: StoredTaskRecord,
+    status: Exclude<TaskStatus, "running">,
+    details: { endedAt?: string; mode?: "single" | "toa"; partial?: boolean; error?: string } = {},
+  ): StoredTaskRecord {
+    const timestamp = nextTimestamp(this.now, current.updated_at);
+    const { runtime_id: _runtimeId, runtime_pid: _runtimePid, ...rest } = current;
+    return {
+      ...rest,
+      status,
+      revision: current.revision + 1,
+      updated_at: timestamp,
+      ended_at: details.endedAt ?? timestamp,
+      ...(status === "completed" ? { completed_at: timestamp } : {}),
+      ...(details.mode ? { mode: details.mode } : {}),
+      ...(details.partial !== undefined ? { partial: details.partial } : {}),
+      ...(details.error ? { error: details.error } : {}),
+    };
   }
 
   private interruptStaleRecords(records: readonly StoredTaskRecord[]): { records: StoredTaskRecord[]; changed: boolean } {
     let changed = false;
-    const updated = records.map((record): StoredTaskRecord => {
+    const updated = records.map((record) => {
       if (!this.isRecordStale(record)) return record;
       changed = true;
-      const timestamp = nextTimestamp(this.now, record.updated_at);
-      const { runtime_id: _runtimeId, runtime_pid: _runtimePid, ...rest } = record;
-      return {
-        ...rest,
-        status: "interrupted",
-        revision: record.revision + 1,
-        updated_at: timestamp,
-        ended_at: record.ended_at ?? timestamp,
-      };
+      return this.finishRecord(record, "interrupted", { endedAt: record.ended_at });
     });
     return { records: updated, changed };
   }
 
-  /**
-   * Classifies records without a live owner as interrupted.
-   * Does not start or resume task execution.
-   */
+  /** Classifies records without a live owner as interrupted. Does not start or resume task execution. */
   reconcileInterrupted(): TaskRecord[] {
     const file = this.path;
     let records = this.readStoreFile(file);
@@ -191,9 +197,7 @@ export class TaskStore {
         return updated;
       }, file);
     }
-    return records
-      .filter((record) => record.status === "interrupted")
-      .map((record) => toPublicRecord(record, false));
+    return records.filter((record) => record.status === "interrupted").map((record) => toPublicRecord(record, false));
   }
 
   create(input: CreateTaskInput, taskWorkspace?: TaskWorkspace): TaskRecord {
@@ -205,29 +209,18 @@ export class TaskStore {
     const workspace = input.workspace !== undefined ? validateWorkspaceIdentity(input.workspace)
       : taskWorkspace && (taskWorkspace.folderScoped ? taskWorkspace.root : validateWorkspaceIdentity(taskWorkspace.root));
     const options = validateExecutionOptions(
-      {
-        ...input.options,
-        ...(workspace !== undefined && input.options?.local === undefined ? { local: true } : {}),
-      },
+      { ...input.options, ...(workspace !== undefined && input.options?.local === undefined ? { local: true } : {}) },
       input.config,
       workspace !== undefined,
     );
-    if (options.local && !workspace) {
-      throw new Error("Local workspace tasks require a validated workspace directory.");
-    }
-    if (!options.local && workspace !== undefined) {
-      throw new Error("Non-local tasks cannot specify a workspace directory.");
-    }
+    if (options.local && !workspace) throw new Error("Local workspace tasks require a validated workspace directory.");
+    if (!options.local && workspace !== undefined) throw new Error("Non-local tasks cannot specify a workspace directory.");
 
     return this.mutateStore((file, existing) => {
-      if (existing.some((record) => this.isRecordActive(record))) {
-        throw new Error("A task is already running.");
-      }
+      if (existing.some((record) => this.isRecordActive(record))) throw new Error("A task is already running.");
       const { records: baseRecords } = this.interruptStaleRecords(existing);
       let id = randomUUID();
-      while (baseRecords.some((record) => record.id === id)) {
-        id = randomUUID();
-      }
+      while (baseRecords.some((record) => record.id === id)) id = randomUUID();
       const timestamp = nextTimestamp(this.now);
       const stored: StoredTaskRecord = {
         schema_version: TASK_STORE_VERSION,
@@ -249,19 +242,11 @@ export class TaskStore {
     });
   }
 
-  transition(
-    id: string,
-    nextStatus: Exclude<TaskStatus, "running">,
-    details: TransitionTaskInput = {},
-  ): TaskRecord {
+  transition(id: string, nextStatus: Exclude<TaskStatus, "running">, details: TransitionTaskInput = {}): TaskRecord {
     return this.mutateStore(this.transitionMutation(id, nextStatus, details));
   }
 
-  finish(
-    id: string,
-    status: "completed" | "failed" | "cancelled",
-    details: TransitionTaskInput,
-  ): Promise<TaskRecord> {
+  finish(id: string, status: "completed" | "failed" | "cancelled", details: TransitionTaskInput): Promise<TaskRecord> {
     const file = this.path;
     const update = this.transitionMutation(id, status, details);
     return withTaskStoreLockAsync(file, () => update(file, this.readStoreFile(file)));
@@ -269,14 +254,10 @@ export class TaskStore {
 
   private transitionMutation(id: string, nextStatus: Exclude<TaskStatus, "running">, details: TransitionTaskInput) {
     assertNoSecretFields(details, "transitionTask");
-    if (typeof id !== "string" || !id.trim()) {
-      throw new Error("Task ID is required.");
-    }
+    if (typeof id !== "string" || !id.trim()) throw new Error("Task ID is required.");
     return (file: string, records: StoredTaskRecord[]): TaskRecord => {
       const index = records.findIndex((candidate) => candidate.id === id);
-      if (index < 0) {
-        throw new Error(`Task record not found: ${id}`);
-      }
+      if (index < 0) throw new Error(`Task record not found: ${id}`);
       const current = records[index]!;
       if (details.expectedRevision !== undefined) {
         validatePositiveInt(details.expectedRevision, "expectedRevision");
@@ -292,34 +273,20 @@ export class TaskStore {
         );
       }
       if (nextStatus !== "interrupted" && !this.isRecordActive(current)) {
-        throw new StaleTaskRecordError(
-          `Stale task record update for ${id}: task is no longer active in this runtime.`,
-        );
+        throw new StaleTaskRecordError(`Stale task record update for ${id}: task is no longer active in this runtime.`);
       }
       if (details.mode !== undefined && details.mode !== "single" && details.mode !== "toa") {
         throw new Error(`Invalid task mode: ${String(details.mode)}.`);
       }
-      if (details.partial !== undefined && typeof details.partial !== "boolean") {
-        throw new Error("Invalid task partial flag.");
-      }
-      if (details.error !== undefined && typeof details.error !== "string") {
-        throw new Error("Invalid task error message.");
-      }
+      if (details.partial !== undefined && typeof details.partial !== "boolean") throw new Error("Invalid task partial flag.");
+      if (details.error !== undefined && typeof details.error !== "string") throw new Error("Invalid task error message.");
 
       const sanitizedError = details.error !== undefined ? redactSecrets(details.error) : undefined;
-      const timestamp = nextTimestamp(this.now, current.updated_at);
-      const { runtime_id: _runtimeId, runtime_pid: _runtimePid, ...rest } = current;
-      const updated: StoredTaskRecord = {
-        ...rest,
-        status: nextStatus,
-        revision: current.revision + 1,
-        updated_at: timestamp,
-        ended_at: timestamp,
-        ...(nextStatus === "completed" ? { completed_at: timestamp } : {}),
-        ...(details.mode ? { mode: details.mode } : {}),
-        ...(details.partial !== undefined ? { partial: details.partial } : {}),
-        ...(sanitizedError !== undefined && sanitizedError.length > 0 ? { error: sanitizedError } : {}),
-      };
+      const updated = this.finishRecord(current, nextStatus, {
+        mode: details.mode,
+        partial: details.partial,
+        error: sanitizedError,
+      });
       const nextRecords = [...records];
       nextRecords[index] = updated;
       this.writeStoreFile(file, nextRecords);
@@ -352,34 +319,23 @@ export class TaskStore {
   get(id: string): TaskRecord | undefined {
     if (typeof id !== "string" || !id.trim()) return undefined;
     const record = this.readStoreFile().find((candidate) => candidate.id === id);
-    if (!record) return undefined;
-    return toPublicRecord(record, this.isRecordRunning(record));
+    return record ? toPublicRecord(record, this.isRecordRunning(record)) : undefined;
   }
 
   list(options: ListTasksOptions = {}): TaskRecord[] {
-    const allowedStatuses = options.status === undefined
-      ? undefined
-      : Array.isArray(options.status)
-        ? new Set<TaskStatus>(options.status)
-        : new Set<TaskStatus>([options.status as TaskStatus]);
+    const allowed = options.status === undefined ? undefined
+      : new Set<TaskStatus>(Array.isArray(options.status) ? options.status : [options.status]);
     let normalizedWorkspace: string | undefined;
     if (options.workspace !== undefined) {
-      try {
-        normalizedWorkspace = validateWorkspaceIdentity(options.workspace);
-      } catch {
-        normalizedWorkspace = resolve(expandHome(options.workspace));
-      }
+      try { normalizedWorkspace = validateWorkspaceIdentity(options.workspace); }
+      catch { normalizedWorkspace = resolve(expandHome(options.workspace)); }
     }
-    const records = this.readStoreFile().map((record) =>
-      toPublicRecord(record, this.isRecordRunning(record)),
-    );
-    return records.filter((record) => {
-      if (allowedStatuses && !allowedStatuses.has(record.status)) return false;
-      if (options.sessionId !== undefined && record.sessionId !== options.sessionId) return false;
-      if (options.workspace !== undefined && record.workspace !== options.workspace && record.workspace !== normalizedWorkspace) {
-        return false;
-      }
-      return true;
-    });
+    return this.readStoreFile()
+      .map((record) => toPublicRecord(record, this.isRecordRunning(record)))
+      .filter((record) =>
+        (!allowed || allowed.has(record.status))
+        && (options.sessionId === undefined || record.sessionId === options.sessionId)
+        && (options.workspace === undefined || record.workspace === options.workspace || record.workspace === normalizedWorkspace),
+      );
   }
 }

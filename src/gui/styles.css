@@ -281,7 +281,6 @@ button.send-button { display: grid; width: 30px; min-height: 30px; flex: 0 0 aut
 .form-grid label input, .form-grid label select { width: 100%; min-width: 0; color: var(--text); font-weight: 400; }
 .span-two { grid-column: 1 / -1; }
 .align-end { display: block; margin: 12px 0 0 auto; }
-.align-start { margin-top: 14px; }
 .section-toolbar { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
 .section-toolbar h1 { flex: 1; margin: 0; }
 .table-scroll { max-width: 100%; height: calc(100% - 46px); overflow: auto; }

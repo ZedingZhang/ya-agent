@@ -1,24 +1,11 @@
-import { element, errorText, getBridge } from "./dom";
+import { el, element, errorText, getBridge } from "./dom";
 import { interpolate } from "./i18n";
 import { t, type RendererStore } from "./state";
-import { setStatus } from "./status";
+import { reportTaskError, setStatus } from "./status";
 import type { MemoryKind, MemoryStatus, MemoryView } from "./types";
 
-function cell(value: string, className = ""): HTMLTableCellElement {
-  const result = document.createElement("td");
-  result.textContent = value;
-  if (className) result.className = className;
-  return result;
-}
-
-function actionButton(label: string, action: () => Promise<void>): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "small-button";
-  button.textContent = label;
-  button.addEventListener("click", () => void action());
-  return button;
-}
+const actionButton = (label: string, onClick: () => Promise<void>): HTMLButtonElement =>
+  el("button", { type: "button", className: "small-button", onClick: () => void onClick() }, label);
 
 export function renderMemory(store: RendererStore): void {
   const cards = store.memoryView && "cards" in store.memoryView ? store.memoryView.cards : undefined;
@@ -34,20 +21,15 @@ export function renderMemory(store: RendererStore): void {
   const body = element<HTMLTableSectionElement>("memory-body");
   body.replaceChildren();
   for (const card of cards ?? []) {
-    const row = document.createElement("tr");
-    row.append(cell(card.id), cell(card.status), cell(card.kind), cell(card.text, "wide"), cell(card.evidence, "wide"));
-    const actions = document.createElement("td");
-    actions.className = "row-actions";
-    if (card.status === "candidate") {
-      actions.append(
-        actionButton(t(store, "approve"), () => updateMemory(store, card.id, "approved")),
-        actionButton(t(store, "reject"), () => updateMemory(store, card.id, "rejected")),
-      );
-    } else if (card.status === "approved") {
-      actions.append(actionButton(t(store, "revoke"), () => updateMemory(store, card.id, "revoked")));
-    }
-    row.append(actions);
-    body.append(row);
+    const actions = el("td", "row-actions",
+      card.status === "candidate" && actionButton(t(store, "approve"), () => updateMemory(store, card.id, "approved")),
+      card.status === "candidate" && actionButton(t(store, "reject"), () => updateMemory(store, card.id, "rejected")),
+      card.status === "approved" && actionButton(t(store, "revoke"), () => updateMemory(store, card.id, "revoked")),
+    );
+    body.append(el("tr", undefined,
+      el("td", undefined, card.id), el("td", undefined, card.status), el("td", undefined, card.kind),
+      el("td", "wide", card.text), el("td", "wide", card.evidence), actions,
+    ));
   }
 }
 
@@ -71,7 +53,7 @@ export async function updateMemory(store: RendererStore, cardId: string, status:
     await getBridge().setMemoryStatus(cardId, status);
     await refreshMemory(store);
   } catch (error) {
-    setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+    reportTaskError(store, error);
   }
 }
 
@@ -88,7 +70,7 @@ export async function createMemory(store: RendererStore): Promise<void> {
     await refreshMemory(store);
     setStatus(store, t(store, "saved"));
   } catch (error) {
-    setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+    reportTaskError(store, error);
   }
 }
 
@@ -101,7 +83,7 @@ export async function pruneMemory(store: RendererStore): Promise<void> {
     await getBridge().pruneMemory(includeCandidates);
     await refreshMemory(store);
   } catch (error) {
-    setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+    reportTaskError(store, error);
   }
 }
 
@@ -121,12 +103,7 @@ export async function refreshActivityMemory(store: RendererStore): Promise<void>
       return;
     }
     panel.className = "compact-list";
-    for (const match of matches) {
-      const item = document.createElement("div");
-      item.className = "memory-chip";
-      item.textContent = `${match.card.kind}\n${match.card.text}`;
-      panel.append(item);
-    }
+    for (const match of matches) panel.append(el("div", "memory-chip", `${match.card.kind}\n${match.card.text}`));
   } catch (error) {
     if (request === store.relevantMemoryRequest) panel.textContent = errorText(error);
   }

@@ -1,10 +1,15 @@
-import { element, errorText, getBridge } from "./dom";
+import { element, getBridge } from "./dom";
 import { clearImages, renderImages, renderWorkspaceLabel, visionEnabled } from "./files";
 import { renderMemory } from "./memory";
 import { t, type RendererStore } from "./state";
-import { setStatus } from "./status";
+import { reportTaskError, setStatus } from "./status";
 import { refreshStorage, renderStorage } from "./storage";
 import type { AppState, Language, SettingsTab, WorkspaceModelSelection } from "./types";
+
+const NUMERIC_FIELDS = {
+  budget: { inputId: "setting-budget", errorId: "setting-budget-error", min: 1_000, max: 16_000, errorKey: "budgetError" },
+  timeout: { inputId: "setting-timeout", errorId: "setting-timeout-error", min: 30, max: 180, errorKey: "timeoutError" },
+} as const;
 
 export function parseBoundedInteger(input: HTMLInputElement, min: number, max: number): number | undefined {
   const raw = input.value.trim();
@@ -23,15 +28,9 @@ export function setFieldError(inputId: string, errorId: string, message?: string
 }
 
 export function validateNumericField(store: RendererStore, field: "budget" | "timeout"): number | undefined {
-  if (field === "budget") {
-    const input = element<HTMLInputElement>("setting-budget");
-    const value = parseBoundedInteger(input, 1_000, 16_000);
-    setFieldError("setting-budget", "setting-budget-error", value === undefined ? t(store, "budgetError") : undefined);
-    return value;
-  }
-  const input = element<HTMLInputElement>("setting-timeout");
-  const value = parseBoundedInteger(input, 30, 180);
-  setFieldError("setting-timeout", "setting-timeout-error", value === undefined ? t(store, "timeoutError") : undefined);
+  const spec = NUMERIC_FIELDS[field];
+  const value = parseBoundedInteger(element<HTMLInputElement>(spec.inputId), spec.min, spec.max);
+  setFieldError(spec.inputId, spec.errorId, value === undefined ? t(store, spec.errorKey) : undefined);
   return value;
 }
 
@@ -176,9 +175,7 @@ export function fillSettings(store: RendererStore): void {
   setFieldError("setting-timeout", "setting-timeout-error");
   element<HTMLInputElement>("setting-stream").checked = store.state.stream;
   const hideKeychain = store.state.platform !== "darwin";
-  element<HTMLElement>("setting-keychain-row").hidden = hideKeychain;
-  element<HTMLInputElement>("setting-keychain").hidden = hideKeychain;
-  element<HTMLElement>("setting-keychain-label").hidden = hideKeychain;
+  for (const id of ["setting-keychain-row", "setting-keychain", "setting-keychain-label"]) element(id).hidden = hideKeychain;
   element<HTMLButtonElement>("settings-save").disabled = !element<HTMLInputElement>("setting-api-key").value.trim();
   const apiState = element<HTMLSpanElement>("api-state");
   apiState.textContent = store.state.accountError ? t(store, "accountInvalid")
@@ -198,7 +195,7 @@ export async function signInDeepSeek(store: RendererStore): Promise<void> {
     store.state = await getBridge().loginDeepSeek();
     setStatus(store, t(store, "accountSignedIn"));
   } catch (error) {
-    setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+    reportTaskError(store, error);
   } finally {
     try { store.state = await getBridge().state(); }
     catch { /* Release the sign-in controls even if the state refresh fails. */ }
@@ -215,7 +212,7 @@ export async function signOutDeepSeek(store: RendererStore): Promise<void> {
     store.state = result.state;
     setStatus(store, t(store, result.revoked ? "accountSignedOut" : "accountRevokeFailed"));
   } catch (error) {
-    setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+    reportTaskError(store, error);
   } finally {
     store.accountPending = undefined;
     fillSettings(store);
@@ -238,7 +235,7 @@ export async function saveWorkspaceModelSelection(store: RendererStore, field: W
   } catch (error) {
     fillWorkspaceModelSelection(store);
     renderImages(store);
-    setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+    reportTaskError(store, error);
   } finally {
     store.workspaceModelSaving = false;
     syncWorkspaceControls(store);
@@ -298,7 +295,7 @@ export async function saveSettings(
       setStatus(store, t(store, "saved"));
     } catch (error) {
       fillSettings(store);
-      setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+      reportTaskError(store, error);
     }
   });
   store.settingsSaveQueue = run.catch(() => undefined);
