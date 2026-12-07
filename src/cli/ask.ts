@@ -32,21 +32,27 @@ export function resolveConfig(options: AskOptions): ModelConfig {
   return config;
 }
 
+async function confirmYesNo(io: CliIo, question: string, signal?: AbortSignal): Promise<boolean> {
+  const answer = await abortable(io.prompt(question, false, signal), signal);
+  return ["y", "yes"].includes(answer.trim().toLocaleLowerCase("und"));
+}
+
 export async function toaConfirm(options: AskOptions, config: ModelConfig, io: CliIo, signal?: AbortSignal): Promise<boolean> {
   const out = io.stdout.isTTY ? io.stdout : io.stderr;
-  write(out, "\nToA preflight\n");
-  write(out, `  model: ${config.model}\n`);
-  write(out, `  thinking: ${config.thinkingEnabled ? "on" : "off"} (${config.reasoningEffort})\n`);
-  write(out, `  workers: ${options.toaWorkers} (${options.toaWorkers === "1" ? "evidence" : "evidence and risk"})\n`);
-  write(out, `  web search: ${options.web}\n`);
-  write(out, `  completion token budget: ${config.toaTokenBudget}\n`);
-  write(out, `  timeout per worker: ${config.toaTimeout}s\n`);
-  if (options.image.length > 0) {
-    write(out, `  images: ${options.image.length} (re-sent to every worker, the root synthesis, and follow-up requests)\n`);
-  }
+  write(out, [
+    "\nToA preflight",
+    `  model: ${config.model}`,
+    `  thinking: ${config.thinkingEnabled ? "on" : "off"} (${config.reasoningEffort})`,
+    `  workers: ${options.toaWorkers} (${options.toaWorkers === "1" ? "evidence" : "evidence and risk"})`,
+    `  web search: ${options.web}`,
+    `  completion token budget: ${config.toaTokenBudget}`,
+    `  timeout per worker: ${config.toaTimeout}s`,
+    ...(options.image.length > 0 ? [`  images: ${options.image.length} (re-sent to every worker, the root synthesis, and follow-up requests)`] : []),
+    "",
+  ].join("\n"));
   if (options.yes) return true;
   if (!io.stdin.isTTY) throw new Error("--toa requires interactive confirmation or --yes in a non-interactive shell.");
-  return ["y", "yes"].includes((await abortable(io.prompt("Start ToA for this task? [y/N] ", false, signal), signal)).trim().toLocaleLowerCase("und"));
+  return confirmYesNo(io, "Start ToA for this task? [y/N] ", signal);
 }
 
 function showToaProgress({ phase, workers }: ToaProgress, io: CliIo): void {
@@ -60,8 +66,7 @@ export async function collectFeedback(result: RunResult, disabled: boolean, io: 
   void result;
   if (disabled || !io.stdin.isTTY || !io.stdout.isTTY) return;
   const prompt = (question: string): Promise<string> => abortable(io.prompt(question, false, signal), signal);
-  const learn = (await prompt("\nLearn from this answer? [y/N] ")).trim().toLocaleLowerCase("und");
-  if (learn !== "y" && learn !== "yes") return;
+  if (!await confirmYesNo(io, "\nLearn from this answer? [y/N] ", signal)) return;
   const text = (await prompt("Candidate preference or procedure: ")).trim();
   if (!text) {
     write(io.stdout, "No candidate created.\n");
@@ -81,15 +86,9 @@ export async function collectFeedback(result: RunResult, disabled: boolean, io: 
     const card = createCandidate(text, evidence, rawKind as MemoryKind);
     write(io.stdout, `Created candidate ${card.id}. Review it with: ya memory review\n`);
   } catch (error) {
-    if (error instanceof DuplicateMemoryError) {
-      write(io.stdout, `Matching memory ${error.card.id} already exists; no new candidate created.\n`);
-      return;
-    }
-    if (error instanceof MemoryLimitError) {
-      write(io.stdout, `${error.message}. No candidate created.\n`);
-      return;
-    }
-    throw error;
+    if (error instanceof DuplicateMemoryError) write(io.stdout, `Matching memory ${error.card.id} already exists; no new candidate created.\n`);
+    else if (error instanceof MemoryLimitError) write(io.stdout, `${error.message}. No candidate created.\n`);
+    else throw error;
   }
 }
 
@@ -111,15 +110,12 @@ export async function localConfirm(action: LocalAction, approveNoninteractive: b
   if (action.diff) write(io.stdout, `\n${escapeTerminalControls(action.diff)}${action.diff.endsWith("\n") ? "" : "\n"}`);
   if (!io.stdin.isTTY) {
     const flag = action.operation === "run" ? "--approve-commands" : "--approve";
-    if (approveNoninteractive) {
-      write(io.stdout, `  Approved by ${flag} for this non-interactive task.\n`);
-      return true;
-    }
-    write(io.stdout, `  Denied: non-interactive ${action.operation === "run" ? "commands" : "local changes"} require ${flag}.\n`);
-    return false;
+    write(io.stdout, approveNoninteractive
+      ? `  Approved by ${flag} for this non-interactive task.\n`
+      : `  Denied: non-interactive ${action.operation === "run" ? "commands" : "local changes"} require ${flag}.\n`);
+    return approveNoninteractive;
   }
-  const question = action.operation === "run" ? "Run this command? [y/N] " : "Apply this file change? [y/N] ";
-  return ["y", "yes"].includes((await abortable(io.prompt(question, false, signal), signal)).trim().toLocaleLowerCase("und"));
+  return confirmYesNo(io, action.operation === "run" ? "Run this command? [y/N] " : "Apply this file change? [y/N] ", signal);
 }
 
 function showCommandEvent(event: CommandEvent, io: CliIo): void {

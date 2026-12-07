@@ -4,6 +4,40 @@ export function getBridge(): YaBridge {
   return (window as typeof window & { ya: YaBridge }).ya;
 }
 
+export interface ElProps {
+  className?: string;
+  textContent?: string;
+  title?: string;
+  type?: string;
+  href?: string;
+  disabled?: boolean;
+  hidden?: boolean;
+  open?: boolean;
+  tabIndex?: number;
+  attrs?: Record<string, string>;
+  dataset?: Record<string, string | undefined>;
+  onClick?: (event: MouseEvent) => void;
+}
+
+export function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  props?: ElProps | string,
+  ...children: Array<Node | string | false | undefined>
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (typeof props === "string") {
+    node.className = props;
+  } else if (props) {
+    const { attrs, dataset, onClick, ...rest } = props;
+    Object.assign(node, rest);
+    if (attrs) for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    if (dataset) for (const [k, v] of Object.entries(dataset)) if (v !== undefined) node.dataset[k] = v;
+    if (onClick) node.addEventListener("click", onClick as EventListener);
+  }
+  for (const child of children) if (child !== false && child !== undefined) node.append(child);
+  return node;
+}
+
 export function element<T extends HTMLElement>(id: string): T {
   const value = document.getElementById(id);
   if (!value) throw new Error(`Missing UI element: ${id}`);

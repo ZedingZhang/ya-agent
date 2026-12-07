@@ -1,6 +1,6 @@
-import { element, errorText, formatBytes, getBridge } from "./dom";
+import { el, element, errorText, formatBytes, getBridge } from "./dom";
 import { t, type RendererStore } from "./state";
-import { setStatus } from "./status";
+import { reportTaskError, setStatus } from "./status";
 import type { FolderAccess } from "./types";
 
 const VISION_MODEL = "deepseek-flash";
@@ -46,15 +46,10 @@ export function renderImages(store: RendererStore): void {
   }
   list.className = "image-list";
   for (const image of store.selectedImages) {
-    const chip = document.createElement("span");
-    chip.className = "image-chip";
-    const name = document.createElement("span");
-    name.textContent = image.name;
-    name.title = `${image.mimeType} · ${formatBytes(image.size)}`;
-    const size = document.createElement("span");
-    size.textContent = formatBytes(image.size);
-    chip.append(name, size);
-    list.append(chip);
+    list.append(el("span", "image-chip",
+      el("span", { title: `${image.mimeType} · ${formatBytes(image.size)}` }, image.name),
+      el("span", undefined, formatBytes(image.size)),
+    ));
   }
 }
 
@@ -66,7 +61,7 @@ export async function chooseImages(store: RendererStore): Promise<void> {
     renderImages(store);
     setStatus(store, t(store, "ready"));
   } catch (error) {
-    setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+    reportTaskError(store, error);
   }
 }
 
@@ -98,18 +93,11 @@ export async function checkSelectedFolder(store: RendererStore, onSyncControls: 
   }
 }
 
-function fileRow(name: string, type: string): HTMLButtonElement {
-  const row = document.createElement("button");
-  row.type = "button";
-  row.className = "file-row";
-  row.disabled = type !== "directory";
-  const icon = document.createElement("span");
-  icon.className = "file-icon";
-  icon.textContent = type === "directory" ? "▸" : type === "symlink" ? "↗" : "·";
-  const label = document.createElement("span");
-  label.textContent = name;
-  row.append(icon, label);
-  return row;
+function fileRow(name: string, type: string, onClick?: () => void): HTMLButtonElement {
+  return el("button", { type: "button", className: "file-row", disabled: type !== "directory", onClick },
+    el("span", "file-icon", type === "directory" ? "▸" : type === "symlink" ? "↗" : "·"),
+    el("span", undefined, name),
+  );
 }
 
 export async function renderFiles(store: RendererStore, onSyncControls: () => void): Promise<void> {
@@ -118,9 +106,8 @@ export async function renderFiles(store: RendererStore, onSyncControls: () => vo
   const directory = store.currentDirectory;
   const expectedVersion = directory === "." ? store.state.folderGrantVersion : store.directoryGrantVersion;
   const list = element<HTMLDivElement>("file-list");
-  const breadcrumb = element<HTMLDivElement>("file-location");
+  element<HTMLDivElement>("file-location").textContent = directory;
   list.replaceChildren();
-  breadcrumb.textContent = store.currentDirectory;
   try {
     const { access, entries } = await getBridge().workspaceEntries(botId, directory, expectedVersion);
     if (request !== store.fileRequest || botId !== store.currentBot.id || directory !== store.currentDirectory) return;
@@ -133,29 +120,23 @@ export async function renderFiles(store: RendererStore, onSyncControls: () => vo
     }
     list.replaceChildren();
     if (store.currentDirectory !== ".") {
-      const up = fileRow("..", "directory");
-      up.addEventListener("click", () => {
+      list.append(fileRow("..", "directory", () => {
         const pieces = store.currentDirectory.split(/[\\/]/u);
         pieces.pop();
         store.currentDirectory = pieces.join("/") || ".";
         void renderFiles(store, onSyncControls);
-      });
-      list.append(up);
+      }));
     }
     for (const entry of entries) {
-      const row = fileRow(entry.path.split(/[\\/]/u).at(-1) ?? entry.path, entry.type);
-      if (entry.type === "directory") row.addEventListener("click", () => {
+      list.append(fileRow(entry.path.split(/[\\/]/u).at(-1) ?? entry.path, entry.type, entry.type === "directory" ? () => {
         store.currentDirectory = entry.path;
         void renderFiles(store, onSyncControls);
-      });
-      list.append(row);
+      } : undefined));
     }
   } catch (error) {
-    if (request !== store.fileRequest || botId !== store.currentBot.id || directory !== store.currentDirectory) return;
-    const empty = document.createElement("p");
-    empty.className = "error-copy";
-    empty.textContent = errorText(error);
-    list.append(empty);
+    if (request === store.fileRequest && botId === store.currentBot.id && directory === store.currentDirectory) {
+      list.append(el("p", "error-copy", errorText(error)));
+    }
   }
 }
 
@@ -176,7 +157,7 @@ export async function updateFolderAccess(
     renderWorkspaceLabel(store);
     void renderFiles(store, onSyncControls);
   } catch (error) {
-    setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+    reportTaskError(store, error);
   } finally {
     setNavigationPending(false);
   }

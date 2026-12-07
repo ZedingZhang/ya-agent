@@ -1,4 +1,4 @@
-import { element } from "./dom";
+import { element, errorText } from "./dom";
 import { t, type RendererStore } from "./state";
 
 export type StatusTone = "normal" | "busy" | "error";
@@ -31,4 +31,8 @@ export function setStatus(store: RendererStore, text: string, tone: StatusTone =
   if (element("page-settings").classList.contains("active") && text !== t(store, "ready")) {
     showSettingsFeedback(store, text, tone);
   }
+}
+
+export function reportTaskError(store: RendererStore, error: unknown): void {
+  setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
 }

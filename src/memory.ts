@@ -122,10 +122,6 @@ function hasMemory(): boolean {
   return existsSync(memoryPath()) || existsSync(join(dataHome(), "memory.json"));
 }
 
-export function loadMemoryCards(): MemoryCard[] {
-  return listCards();
-}
-
 export function createCandidate(text: string, evidence: string, kind: MemoryKind = "procedure"): MemoryCard {
   if (!(["preference", "procedure", "knowledge"] as const).includes(kind)) {
     throw new Error("memory kind must be preference, procedure, or knowledge.");

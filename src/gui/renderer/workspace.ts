@@ -3,73 +3,25 @@ import type { ToaWorkerState } from "../../types";
 import { renderMarkdown } from "./answer-view";
 import { clearPendingAction, decideLocalAction, renderActivities, renderPendingAction, renderPendingMutation } from "./approvals";
 import { botChanges, fileChangeCard, renderChanges } from "./diff-view";
-import { element, errorText, getBridge } from "./dom";
+import { el, element, errorText, getBridge } from "./dom";
 import { checkSelectedFolder, chooseImages, clearImages, renderFiles, renderImages, renderWorkspaceLabel, updateFolderAccess, visionEnabled } from "./files";
 import { interpolate } from "./i18n";
 import { refreshActivityMemory, refreshMemory } from "./memory";
 import { createBot, loadBotPage, persistSessions, scheduleSessionSave } from "./sessions";
 import {
-  clearSearchReveal,
-  fillSettings,
-  renderShortcutsPlatform,
-  resetApiKeyVisibility,
-  saveWorkspaceModelSelection,
-  selectSettingsTab,
-  syncWorkspaceControls,
-  updateAboutVersionLabel,
-  updateApiKeyToggleLabel,
-  validateNumericField,
+  clearSearchReveal, fillSettings, renderShortcutsPlatform, resetApiKeyVisibility,
+  saveWorkspaceModelSelection, selectSettingsTab, syncWorkspaceControls,
+  updateAboutVersionLabel, updateApiKeyToggleLabel, validateNumericField,
 } from "./settings";
 import { clearSettingsSearch, renderSettingsSearch } from "./settings-search";
 import { t, type RendererStore } from "./state";
-import { hideSettingsFeedback, setStatus } from "./status";
+import { hideSettingsFeedback, reportTaskError, setStatus } from "./status";
 import { deleteSelectedHistory, refreshStorage, renderStorage, storageSelection } from "./storage";
-import {
-  type AppPage,
-  type CommittedOutcome,
-  type ConversationTurn,
-  type DesktopBot,
-  type DrawerPage,
-  type ImageDetail,
-  type RendererTaskOptions,
-  type SelectedImage,
-  type SettingsTab,
-  type ShellCommandEvent,
-  type WebMode,
-  type WorkspaceModelSelection,
+import type {
+  AppPage, CommittedOutcome, ConversationTurn, DesktopBot, DrawerPage,
+  ImageDetail, RendererTaskOptions, SelectedImage, SettingsTab,
+  ShellCommandEvent, WebMode, WorkspaceModelSelection,
 } from "./types";
-
-export interface WorkspaceActions {
-  applyLanguage: () => void;
-  botChanges: () => ReturnType<typeof botChanges>;
-  chooseImages: () => Promise<void>;
-  clearPendingAction: (expired?: boolean) => void;
-  closeSettings: () => void;
-  decideLocalAction: (approved: boolean) => void;
-  deleteSelectedHistory: () => Promise<void>;
-  fillSettings: () => void;
-  persistSessions: (bot?: DesktopBot, turn?: ConversationTurn) => boolean;
-  refreshStorage: () => Promise<void>;
-  renderBot: () => void;
-  renderCommand: (event: ShellCommandEvent) => void;
-  renderFiles: () => Promise<void>;
-  renderNavigation: () => void;
-  renderPendingAction: () => void;
-  renderStorage: () => void;
-  runTask: () => Promise<void>;
-  saveWorkspaceModelSelection: (field: WorkspaceModelSelection["field"]) => Promise<void>;
-  selectBot: (bot: DesktopBot) => Promise<void>;
-  selectSettingsTab: (tab: SettingsTab, options?: { preserveSearch?: boolean; focusTab?: boolean }) => void;
-  setDrawer: (page: DrawerPage | undefined) => void;
-  setRunning: (running: boolean) => void;
-  setStatus: (text: string, tone?: "normal" | "busy" | "error") => void;
-  showBotEditor: (bot?: DesktopBot) => Promise<void>;
-  storageSelection: () => ReturnType<typeof storageSelection>;
-  switchPage: (page: AppPage) => void;
-  syncWorkspaceControls: () => void;
-  updateFolderAccess: (revoke: boolean) => Promise<void>;
-  applyCommittedOutcome: (outcome: CommittedOutcome) => void;
-}
 
 export function scrollTimelineToEnd(): void {
   const timeline = element<HTMLDivElement>("timeline");
@@ -95,7 +47,7 @@ export function resizeTaskInput(): void {
   input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
 }
 
-export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
+export function createWorkspaceActions(store: RendererStore) {
   const syncControls = (): void => syncWorkspaceControls(store);
 
   const setTimelineEmpty = (empty: boolean): void => {
@@ -117,31 +69,20 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     list.replaceChildren();
     const disabled = store.navigationPending || document.body.classList.contains("task-running");
     for (const bot of [...store.bots].sort((a, b) => b.updatedAt - a.updatedAt)) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "bot-button";
-      button.classList.toggle("active", bot.id === store.currentBot?.id);
-      if (bot.id === store.currentBot?.id) button.setAttribute("aria-current", "true");
-      button.dataset.botId = bot.id;
-      button.disabled = disabled;
-      button.title = bot.title;
-      const title = document.createElement("span");
-      title.textContent = bot.title;
-      button.append(title);
-      if (bot.turnCount > 0) {
-        const count = document.createElement("span");
-        count.className = "bot-count";
-        count.textContent = String(bot.turnCount);
-        button.append(count);
-      }
-      button.addEventListener("click", () => void selectBot(bot));
-      list.append(button);
+      const active = bot.id === store.currentBot?.id;
+      list.append(el("button", {
+        type: "button",
+        className: active ? "bot-button active" : "bot-button",
+        disabled,
+        title: bot.title,
+        attrs: active ? { "aria-current": "true" } : undefined,
+        dataset: { botId: bot.id },
+        onClick: () => void selectBot(bot),
+      }, el("span", undefined, bot.title), bot.turnCount > 0 && el("span", "bot-count", String(bot.turnCount))));
     }
-    element<HTMLButtonElement>("older-turns").disabled = disabled;
-    element<HTMLButtonElement>("edit-bot").disabled = disabled;
-    element<HTMLButtonElement>("new-bot").disabled = disabled;
-    element<HTMLButtonElement>("choose-workspace").disabled = disabled;
-    element<HTMLButtonElement>("revoke-folder").disabled = disabled;
+    for (const id of ["older-turns", "edit-bot", "new-bot", "choose-workspace", "revoke-folder"]) {
+      element<HTMLButtonElement>(id).disabled = disabled;
+    }
   };
 
   const setNavigationPending = (pending: boolean): void => {
@@ -154,30 +95,12 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
   const appendTask = (task: string, images: SelectedImage[], scroll = true): HTMLElement => {
     const timeline = element<HTMLDivElement>("timeline");
     setTimelineEmpty(false);
-    const turn = document.createElement("article");
-    turn.className = "turn";
-    const prompt = document.createElement("div");
-    prompt.className = "prompt-bubble";
-    const promptText = document.createElement("div");
-    promptText.textContent = task;
-    prompt.append(promptText);
-    if (images.length > 0) {
-      const imageList = document.createElement("div");
-      imageList.className = "prompt-images";
-      for (const image of images) {
-        const label = document.createElement("span");
-        label.className = "prompt-image";
-        label.textContent = `▧ ${image.name}`;
-        imageList.append(label);
-      }
-      prompt.append(imageList);
-    }
-    const answer = document.createElement("div");
-    answer.className = "answer-card prose busy-answer";
-    answer.setAttribute("aria-live", "polite");
-    answer.textContent = t(store, "working");
-    turn.append(prompt, answer);
-    timeline.append(turn);
+    const prompt = el("div", "prompt-bubble",
+      el("div", undefined, task),
+      images.length > 0 && el("div", "prompt-images", ...images.map((image) => el("span", "prompt-image", `▧ ${image.name}`))),
+    );
+    const answer = el("div", { className: "answer-card prose busy-answer", attrs: { "aria-live": "polite" } }, t(store, "working"));
+    timeline.append(el("article", "turn", prompt, answer));
     if (scroll) scrollTimelineToEnd();
     return answer;
   };
@@ -198,16 +121,10 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     }
     if (event.type === "start") {
       if (!store.activeAnswer) return;
-      const details = document.createElement("details");
-      details.className = "command-run";
-      details.open = true;
-      const summary = document.createElement("summary");
-      summary.textContent = `${event.command} · ${event.cwd} · ${t(store, "working")}`;
-      const stdout = document.createElement("pre");
-      const stderr = document.createElement("pre");
-      stderr.className = "command-stderr";
-      details.append(summary, stdout, stderr);
-      store.activeAnswer.parentElement?.append(details);
+      const summary = el("summary", undefined, `${event.command} · ${event.cwd} · ${t(store, "working")}`);
+      const stdout = el("pre");
+      const stderr = el("pre", "command-stderr");
+      store.activeAnswer.parentElement?.append(el("details", { className: "command-run", open: true }, summary, stdout, stderr));
       store.commandLogs.set(event.id, { summary, stdout, stderr, command: event.command, cwd: event.cwd });
       if (store.activeTurn) setStatus(store, t(store, "working"), "busy");
     } else {
@@ -247,10 +164,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
         if (turn.status === "complete") store.lastAnswer = turn.answer;
       }
       if (turn.partial || turn.status === "interrupted") {
-        const warning = document.createElement("p");
-        warning.className = "warning";
-        warning.textContent = turn.status === "interrupted" ? t(store, "interrupted") : partialWarning(store, turn);
-        answer.append(warning);
+        answer.append(el("p", "warning", turn.status === "interrupted" ? t(store, "interrupted") : partialWarning(store, turn)));
       }
       store.activeAnswer = answer;
       for (const command of turn.commands) {
@@ -290,11 +204,9 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     element<HTMLElement>("details-drawer").hidden = page === undefined;
     document.querySelector(".workbench")?.classList.toggle("drawer-open", page !== undefined);
     document.querySelector(".workbench")?.classList.toggle("changes-open", page === "changes");
-    element<HTMLElement>("drawer-files").hidden = page !== "files";
-    element<HTMLElement>("drawer-changes").hidden = page !== "changes";
-    element<HTMLElement>("drawer-activity").hidden = page !== "activity";
     for (const name of ["files", "changes", "activity"] as const) {
-      element<HTMLButtonElement>(`drawer-${name}-tab`).classList.toggle("active", page === name);
+      element(`drawer-${name}`).hidden = page !== name;
+      element(`drawer-${name}-tab`).classList.toggle("active", page === name);
       const button = element<HTMLButtonElement>(`toggle-${name}`);
       button.classList.toggle("active", page === name);
       button.setAttribute("aria-expanded", String(page === name));
@@ -363,7 +275,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       persistSessions(store);
       element<HTMLTextAreaElement>("task-input").focus();
     } catch (error) {
-      setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+      reportTaskError(store, error);
     } finally {
       setNavigationPending(false);
     }
@@ -522,12 +434,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       store.lastAnswer = result.content;
       answer.classList.remove("busy-answer");
       renderMarkdown(answer, result.content);
-      if (result.partial) {
-        const warning = document.createElement("p");
-        warning.className = "warning";
-        warning.textContent = partialWarning(store, turn);
-        answer.append(warning);
-      }
+      if (result.partial) answer.append(el("p", "warning", partialWarning(store, turn)));
       if (store.activePreview) {
         store.activePreview.cancel();
         scrollTimelineToEnd();
@@ -536,7 +443,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       setStatus(store, t(store, "done"));
     } catch (error) {
       if (!store.activeTurn || !store.activeAnswer) {
-        setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+        reportTaskError(store, error);
         return;
       }
       const turn = store.activeTurn;
@@ -547,7 +454,7 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
       answer.textContent = `${t(store, "taskError")}: ${errorText(error)}`;
       turn.answer = answer.textContent;
       turn.status = "error";
-      setStatus(store, `${t(store, "taskError")}: ${errorText(error)}`, "error");
+      reportTaskError(store, error);
       if (store.state.accountSignedIn) {
         try { store.state = await getBridge().state(); fillSettings(store); }
         catch { /* Keep the task error visible if refreshing account state also fails. */ }
@@ -595,9 +502,8 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     mcp.replaceChildren(new Option(store.state.mcpConfigError ?? t(store, "off"), ""), ...servers.map((name) => new Option(name, name)));
     mcp.disabled = Boolean(store.state.mcpConfigError);
     if (servers.includes(selected)) mcp.value = selected;
-    element<HTMLSelectElement>("web-mode").options[0]!.text = t(store, "auto");
-    element<HTMLSelectElement>("web-mode").options[1]!.text = t(store, "on");
-    element<HTMLSelectElement>("web-mode").options[2]!.text = t(store, "off");
+    const webModeOptions = element<HTMLSelectElement>("web-mode").options;
+    (["auto", "on", "off"] as const).forEach((key, index) => { webModeOptions[index]!.text = t(store, key); });
     if (store.aboutCopyTimer !== undefined) window.clearTimeout(store.aboutCopyTimer);
     store.aboutCopyTimer = undefined;
     updateAboutVersionLabel(store, false);
@@ -669,12 +575,12 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     applyLanguage,
     botChanges: () => botChanges(store),
     chooseImages: () => chooseImages(store),
-    clearPendingAction: (expired) => clearPendingAction(store, expired),
+    clearPendingAction: (expired?: boolean) => clearPendingAction(store, expired),
     closeSettings,
-    decideLocalAction: (approved) => decideLocalAction(store, approved),
+    decideLocalAction: (approved: boolean) => decideLocalAction(store, approved),
     deleteSelectedHistory: () => deleteSelectedHistory(store, { renderBot, renderNavigation }),
     fillSettings: () => fillSettings(store),
-    persistSessions: (bot, turn) => persistSessions(store, bot, turn),
+    persistSessions: (bot?: DesktopBot, turn?: ConversationTurn) => persistSessions(store, bot, turn),
     refreshStorage: () => refreshStorage(store),
     renderBot,
     renderCommand,
@@ -683,17 +589,19 @@ export function createWorkspaceActions(store: RendererStore): WorkspaceActions {
     renderPendingAction: () => renderPendingAction(store),
     renderStorage: () => renderStorage(store),
     runTask,
-    saveWorkspaceModelSelection: (field) => saveWorkspaceModelSelection(store, field),
+    saveWorkspaceModelSelection: (field: WorkspaceModelSelection["field"]) => saveWorkspaceModelSelection(store, field),
     selectBot,
-    selectSettingsTab: (tab, options) => selectSettingsTab(store, tab, options),
+    selectSettingsTab: (tab: SettingsTab, options?: { preserveSearch?: boolean; focusTab?: boolean }) => selectSettingsTab(store, tab, options),
     setDrawer,
     setRunning,
-    setStatus: (text, tone) => setStatus(store, text, tone),
+    setStatus: (text: string, tone?: "normal" | "busy" | "error") => setStatus(store, text, tone),
     showBotEditor,
     storageSelection: () => storageSelection(store),
     switchPage,
     syncWorkspaceControls: syncControls,
-    updateFolderAccess: (revoke) => updateFolderAccess(store, revoke, setNavigationPending, syncControls),
+    updateFolderAccess: (revoke: boolean) => updateFolderAccess(store, revoke, setNavigationPending, syncControls),
     applyCommittedOutcome,
   };
 }
+
+export type WorkspaceActions = ReturnType<typeof createWorkspaceActions>;

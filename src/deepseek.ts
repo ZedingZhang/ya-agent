@@ -268,6 +268,12 @@ export class DeepSeekClient {
       const usage: TokenUsage = {};
       const accountBlocks: Record<string, unknown>[] = [];
       let receivedFinishReason = false;
+      const emit = (text: string): void => {
+        if (!text) return;
+        content.push(text);
+        markDelivered();
+        onContent(text);
+      };
       const done = await readServerSentEvents(response, (data) => {
         if (data === "[DONE]") return true;
         let chunk: unknown;
@@ -292,27 +298,18 @@ export class DeepSeekClient {
             const block = chunk.content_block;
             if (block.type !== "text" && block.type !== "thinking") throw new DeepSeekError("Unexpected DeepSeek account stream content.");
             accountBlocks.push({ ...block });
-            if (typeof block.text === "string" && block.text) {
-              content.push(block.text);
-              markDelivered();
-              onContent(block.text);
-            }
+            if (typeof block.text === "string") emit(block.text);
             if (typeof block.thinking === "string") reasoning.push(block.thinking);
           }
           if (chunk.type === "content_block_delta" && isRecord(chunk.delta)) {
             const block = accountBlocks[chunk.index as number];
             if (!block) throw new DeepSeekError("Invalid DeepSeek account stream block.");
-            if (typeof chunk.delta.text === "string" && chunk.delta.text) {
-              block.text = String(block.text ?? "") + chunk.delta.text;
-              content.push(chunk.delta.text);
-              markDelivered();
-              onContent(chunk.delta.text);
+            for (const key of ["text", "thinking", "signature"] as const) {
+              const delta = chunk.delta[key];
+              if (typeof delta === "string") block[key] = String(block[key] ?? "") + delta;
             }
-            if (typeof chunk.delta.thinking === "string") {
-              block.thinking = String(block.thinking ?? "") + chunk.delta.thinking;
-              reasoning.push(chunk.delta.thinking);
-            }
-            if (typeof chunk.delta.signature === "string") block.signature = String(block.signature ?? "") + chunk.delta.signature;
+            if (typeof chunk.delta.text === "string") emit(chunk.delta.text);
+            if (typeof chunk.delta.thinking === "string") reasoning.push(chunk.delta.thinking);
           }
           return chunk.type === "message_stop";
         }
@@ -321,11 +318,7 @@ export class DeepSeekClient {
         const first = isRecord(choices[0]) ? choices[0] : undefined;
         const delta = first && isRecord(first.delta) ? first.delta : undefined;
         if (delta && typeof delta.reasoning_content === "string") reasoning.push(delta.reasoning_content);
-        if (delta && typeof delta.content === "string" && delta.content) {
-          content.push(delta.content);
-          markDelivered();
-          onContent(delta.content);
-        }
+        if (delta && typeof delta.content === "string") emit(delta.content);
         const finishReason = typeof first?.finish_reason === "string" ? first.finish_reason.trim() : "";
         if (finishReason === "aborted" || finishReason === "insufficient_system_resource") {
           throw new DeepSeekError(`DeepSeek API stream interrupted: ${finishReason}.`);

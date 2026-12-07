@@ -1,7 +1,5 @@
 import type { OutputFormat } from "./types";
 
-export const ANSI_ESCAPE = /(?:\x1B[\]PX^_]|[\x90\x98\x9D-\x9F])[\s\S]*?(?:\x07|\x1B\\|\x9C|$)|(?:\x1B\[|\x9B)[0-?]*[ -/]*(?:[@-~]|$)|\x1B[ -/]*[0-~]/gu;
-export const CONTROL_CHARACTERS = /[\x00-\x08\x0B-\x1F\x7F-\x9F]/gu;
 export const HEADING = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/u;
 export const HORIZONTAL_RULE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/u;
 export const UNORDERED_LIST = /^(\s*)[-+*]\s+(.+)$/u;
@@ -87,16 +85,20 @@ export function isTableSeparator(line: string): boolean {
   return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/u.test(cell));
 }
 
+function formatTableRow(headers: string[], line: string, color: boolean): string {
+  const cells = tableCells(line);
+  const pairs = headers.slice(0, cells.length).map((header, index) =>
+    `${renderInline(header, color)}: ${renderInline(cells[index] ?? "", color)}`,
+  );
+  return `- ${pairs.join("; ")}`;
+}
+
 function renderTable(lines: string[], start: number, color: boolean): [string[], number] {
   const headers = tableCells(lines[start] ?? "");
   let index = start + 2;
   const rendered = [style(headers.map((header) => renderInline(header, color)).join(" | "), "1", color)];
   while (index < lines.length && (lines[index] ?? "").includes("|") && (lines[index] ?? "").trim()) {
-    const cells = tableCells(lines[index] ?? "");
-    const pairs = headers.slice(0, cells.length).map((header, cellIndex) =>
-      `${renderInline(header, color)}: ${renderInline(cells[cellIndex] ?? "", color)}`,
-    );
-    rendered.push(`- ${pairs.join("; ")}`);
+    rendered.push(formatTableRow(headers, lines[index] ?? "", color));
     index += 1;
   }
   return [rendered, index];
@@ -208,12 +210,7 @@ export class StreamingMarkdownRenderer {
     let previous: string[] = [];
     if (this.previous?.startsWith("\u0000TABLE:")) {
       if (line.includes("|") && line.trim()) {
-        const headers = this.previous.slice("\u0000TABLE:".length).split("\u001f");
-        const cells = tableCells(line);
-        const pairs = headers.slice(0, cells.length).map((header, index) =>
-          `${renderInline(header, this.color)}: ${renderInline(cells[index] ?? "", this.color)}`,
-        );
-        return [`- ${pairs.join("; ")}`];
+        return [formatTableRow(this.previous.slice("\u0000TABLE:".length).split("\u001f"), line, this.color)];
       }
     } else if (this.previous !== undefined) {
       previous = this.renderPlain(this.previous);

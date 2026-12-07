@@ -1,41 +1,28 @@
 import { existsSync, readFileSync } from "node:fs";
-import { FolderAccessChangedError, FolderGrants, type FolderGrant } from "./folder-grants";
-import { GrantedFolderIO } from "./folder-io";
 import { join } from "node:path";
 import { auditLogFiles, auditLogTotalBytes, clearAuditLogs } from "../audit-log";
+import type { CommandEvent } from "../commands";
 import { ModelConfig, dataHome, loadConfig, saveConfig } from "../config";
+import { loadAccountCredential, type DeepSeekCredential } from "../credentials";
+import type { FileChange } from "../file-diff";
 import { atomicWriteFileSync } from "../fs-utils";
 import { isRecord } from "../guards";
 import { loadApiKey, saveApiKey } from "../keychain";
 import { LocalWorkspace, type TaskWorkspace } from "../local";
-import type { ApprovalAction } from "./shared";
 import type { LocalActivity } from "../local-tools";
 import {
-  cardsToPrune,
-  createCandidate,
-  listCardsAsync,
-  pruneCards,
-  selectRelevantCardsAsync,
-  setStatus,
-  type MemoryCard,
-  type MemoryKind,
-  type MemoryMatch,
+  cardsToPrune, createCandidate, listCardsAsync, pruneCards,
+  selectRelevantCardsAsync, setStatus, type MemoryCard, type MemoryKind, type MemoryMatch,
 } from "../memory";
 import { shouldUseWeb, type RunResult } from "../orchestrator";
 import {
-  getTask,
-  listTasks,
-  reconcileInterruptedTasks,
-  runTask,
-  type ListTasksOptions,
-  type RunTaskOptions,
-  type TaskRecord,
+  getTask, listTasks, reconcileInterruptedTasks, runTask,
+  type ListTasksOptions, type RunTaskOptions, type TaskRecord,
 } from "../service";
 import type { BotProfile, ConversationMessage, ToaProgress, UserImageContentPart, WebMode } from "../types";
-import type { CommandEvent } from "../commands";
-import type { FileChange } from "../file-diff";
-import type { FolderAccess, WorkspaceListing, WorkspaceModelSelection } from "./shared";
-import { loadAccountCredential, type DeepSeekCredential } from "../credentials";
+import { FolderAccessChangedError, FolderGrants, type FolderGrant } from "./folder-grants";
+import { GrantedFolderIO } from "./folder-io";
+import type { ApprovalAction, FolderAccess, WorkspaceListing, WorkspaceModelSelection } from "./shared";
 
 export const LANGUAGES = ["en", "zh-CN"] as const;
 export type Language = (typeof LANGUAGES)[number];
@@ -86,16 +73,18 @@ export function preferencesPath(): string {
 }
 
 export function loadPreferences(): GuiPreferences {
+  const defaults: GuiPreferences = { language: "en", stream: true };
   const path = preferencesPath();
-  if (!existsSync(path)) return { language: "en", stream: true };
+  if (!existsSync(path)) return defaults;
   try {
     const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
-    if (!isRecord(value)) return { language: "en", stream: true };
-    const language = LANGUAGES.includes(value.language as Language) ? value.language as Language : "en";
-    const stream = typeof value.stream === "boolean" ? value.stream : true;
-    return { language, stream };
+    if (!isRecord(value)) return defaults;
+    return {
+      language: LANGUAGES.includes(value.language as Language) ? value.language as Language : "en",
+      stream: typeof value.stream === "boolean" ? value.stream : true,
+    };
   } catch {
-    return { language: "en", stream: true };
+    return defaults;
   }
 }
 

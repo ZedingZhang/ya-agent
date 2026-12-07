@@ -1,168 +1,51 @@
-import { element } from "./dom";
-import { interpolate, translate } from "./i18n";
+import { el, element } from "./dom";
+import { interpolate, translate, type TextKey } from "./i18n";
 import { clearSearchReveal, selectSettingsTab } from "./settings";
 import { t, type RendererStore } from "./state";
 import type { Language, SettingsSearchItem, SettingsTab } from "./types";
 
-/*
- * Settings search: the searchable catalog of settings pages and rows, the
- * ranking used for queries, and the results list under the search box.
- */
+const TAB_KEYS: Record<SettingsTab, TextKey> = {
+  general: "settingsTabGeneral",
+  providers: "settingsTabProviders",
+  storage: "settingsTabStorage",
+  shortcuts: "settingsTabShortcuts",
+  about: "settingsTabAbout",
+};
+
+const PAGE_KEYWORDS: Array<[SettingsTab, string]> = [
+  ["general", "general interface reasoning toa preferences 常规 界面 推理"],
+  ["providers", "account api key deepseek login auth credentials 账号 密钥 开放平台 登录"],
+  ["storage", "storage history cleanup delete conversations tasks audit 存储 管理 清理 历史"],
+  ["shortcuts", "shortcuts keybinds keyboard hotkeys 快捷键 键盘"],
+  ["about", "about version license electron platform github 关于 版本 协议"],
+];
+
+const SETTING_SPECS: Array<[id: string, tab: SettingsTab, target: string | undefined, title: TextKey, keywords: string, darwinOnly?: boolean]> = [
+  ["setting.language", "general", "language", "language", "language locale english chinese zh-cn menu 语言 英文 中文 菜单"],
+  ["setting.stream", "general", "stream", "stream", "stream streaming answers simple chat replies 流式 输出 简单回答"],
+  ["setting.thinking", "general", "thinking", "thinking", "thinking reasoning extended deepseek 思考 推理"],
+  ["setting.budget", "general", "budget", "budget", "toa token budget limit workers 预算 限制 工作"],
+  ["setting.timeout", "general", "timeout", "timeout", "toa timeout seconds duration abort 超时 秒"],
+  ["setting.account", "providers", "account", "deepseekAccount", "deepseek platform account oauth login sign in out 开放平台 账号 登录 退出"],
+  ["setting.api-key", "providers", "api-key", "apiKey", "api key secret token deepseek_api_key password 密钥"],
+  ["setting.keychain", "providers", "keychain", "keychain", "macos keychain key storage persist restart 钥匙串 保存", true],
+  ["setting.storage-kind", "storage", "storage-kind", "storageCategory", "storage category chats conversations tasks audit logs 记录 类型 对话 任务 审计"],
+  ["setting.storage-period", "storage", "storage-period", "dateRange", "date range 30 90 days custom undated all delete cleanup 日期 范围 自定义 删除 清理"],
+  ["setting.shortcuts", "shortcuts", "shortcut-open-settings", "shortcutOpenSettings", "shortcut open settings cmd ctrl comma 快捷键 打开 设置"],
+  ["setting.version", "about", undefined, "about", "version copy license github docs issues 版本 复制 开源协议 文档"],
+];
 
 export function settingsSearchCatalog(language: Language = "en", platform: string = "linux"): SettingsSearchItem[] {
-  const label = (key: Parameters<typeof translate>[1]) => translate(language, key);
-  const items: SettingsSearchItem[] = [
-    {
-      id: "page.general",
-      kind: "page",
-      tab: "general",
-      title: label("settingsTabGeneral"),
-      pageLabel: label("settingsTabGeneral"),
-      keywords: "general interface reasoning toa preferences 常规 界面 推理",
-    },
-    {
-      id: "page.providers",
-      kind: "page",
-      tab: "providers",
-      title: label("settingsTabProviders"),
-      pageLabel: label("settingsTabProviders"),
-      keywords: "account api key deepseek login auth credentials 账号 密钥 开放平台 登录",
-    },
-    {
-      id: "page.storage",
-      kind: "page",
-      tab: "storage",
-      title: label("settingsTabStorage"),
-      pageLabel: label("settingsTabStorage"),
-      keywords: "storage history cleanup delete conversations tasks audit 存储 管理 清理 历史",
-    },
-    {
-      id: "page.shortcuts",
-      kind: "page",
-      tab: "shortcuts",
-      title: label("settingsTabShortcuts"),
-      pageLabel: label("settingsTabShortcuts"),
-      keywords: "shortcuts keybinds keyboard hotkeys 快捷键 键盘",
-    },
-    {
-      id: "page.about",
-      kind: "page",
-      tab: "about",
-      title: label("settingsTabAbout"),
-      pageLabel: label("settingsTabAbout"),
-      keywords: "about version license electron platform github 关于 版本 协议",
-    },
-    {
-      id: "setting.language",
-      kind: "setting",
-      tab: "general",
-      target: "language",
-      title: label("language"),
-      pageLabel: label("settingsTabGeneral"),
-      keywords: "language locale english chinese zh-cn menu 语言 英文 中文 菜单",
-    },
-    {
-      id: "setting.stream",
-      kind: "setting",
-      tab: "general",
-      target: "stream",
-      title: label("stream"),
-      pageLabel: label("settingsTabGeneral"),
-      keywords: "stream streaming answers simple chat replies 流式 输出 简单回答",
-    },
-    {
-      id: "setting.thinking",
-      kind: "setting",
-      tab: "general",
-      target: "thinking",
-      title: label("thinking"),
-      pageLabel: label("settingsTabGeneral"),
-      keywords: "thinking reasoning extended deepseek 思考 推理",
-    },
-    {
-      id: "setting.budget",
-      kind: "setting",
-      tab: "general",
-      target: "budget",
-      title: label("budget"),
-      pageLabel: label("settingsTabGeneral"),
-      keywords: "toa token budget limit workers 预算 限制 工作",
-    },
-    {
-      id: "setting.timeout",
-      kind: "setting",
-      tab: "general",
-      target: "timeout",
-      title: label("timeout"),
-      pageLabel: label("settingsTabGeneral"),
-      keywords: "toa timeout seconds duration abort 超时 秒",
-    },
-    {
-      id: "setting.account",
-      kind: "setting",
-      tab: "providers",
-      target: "account",
-      title: label("deepseekAccount"),
-      pageLabel: label("settingsTabProviders"),
-      keywords: "deepseek platform account oauth login sign in out 开放平台 账号 登录 退出",
-    },
-    {
-      id: "setting.api-key",
-      kind: "setting",
-      tab: "providers",
-      target: "api-key",
-      title: label("apiKey"),
-      pageLabel: label("settingsTabProviders"),
-      keywords: "api key secret token deepseek_api_key password 密钥",
-    },
-    {
-      id: "setting.storage-kind",
-      kind: "setting",
-      tab: "storage",
-      target: "storage-kind",
-      title: label("storageCategory"),
-      pageLabel: label("settingsTabStorage"),
-      keywords: "storage category chats conversations tasks audit logs 记录 类型 对话 任务 审计",
-    },
-    {
-      id: "setting.storage-period",
-      kind: "setting",
-      tab: "storage",
-      target: "storage-period",
-      title: label("dateRange"),
-      pageLabel: label("settingsTabStorage"),
-      keywords: "date range 30 90 days custom undated all delete cleanup 日期 范围 自定义 删除 清理",
-    },
-    {
-      id: "setting.shortcuts",
-      kind: "setting",
-      tab: "shortcuts",
-      target: "shortcut-open-settings",
-      title: label("shortcutOpenSettings"),
-      pageLabel: label("settingsTabShortcuts"),
-      keywords: "shortcut open settings cmd ctrl comma 快捷键 打开 设置",
-    },
-    {
-      id: "setting.version",
-      kind: "setting",
-      tab: "about",
-      title: label("about"),
-      pageLabel: label("settingsTabAbout"),
-      keywords: "version copy license github docs issues 版本 复制 开源协议 文档",
-    },
-  ];
-  if (platform === "darwin") {
-    items.splice(12, 0, {
-      id: "setting.keychain",
-      kind: "setting",
-      tab: "providers",
-      target: "keychain",
-      title: label("keychain"),
-      pageLabel: label("settingsTabProviders"),
-      keywords: "macos keychain key storage persist restart 钥匙串 保存",
-    });
-  }
-  return items;
+  const label = (key: TextKey) => translate(language, key);
+  const pages: SettingsSearchItem[] = PAGE_KEYWORDS.map(([tab, keywords]) => ({
+    id: `page.${tab}`, kind: "page", tab, title: label(TAB_KEYS[tab]), pageLabel: label(TAB_KEYS[tab]), keywords,
+  }));
+  const settings: SettingsSearchItem[] = SETTING_SPECS
+    .filter(([, , , , , darwinOnly]) => !darwinOnly || platform === "darwin")
+    .map(([id, tab, target, title, keywords]) => ({
+      id, kind: "setting", tab, ...(target ? { target } : {}), title: label(title), pageLabel: label(TAB_KEYS[tab]), keywords,
+    }));
+  return [...pages, ...settings];
 }
 
 export function rankSettingsSearch(query: string, items: SettingsSearchItem[]): SettingsSearchItem[] {
@@ -274,10 +157,7 @@ export function renderSettingsSearch(store: RendererStore): void {
   resultsEl.hidden = false;
   const matches = rankSettingsSearch(rawQuery, settingsSearchCatalog(store.state?.language ?? "en", store.state?.platform));
   if (matches.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "settings-search-empty";
-    empty.textContent = interpolate(t(store, "searchEmpty"), { query: rawQuery.trim() });
-    resultsEl.append(empty);
+    resultsEl.append(el("div", "settings-search-empty", interpolate(t(store, "searchEmpty"), { query: rawQuery.trim() })));
     return;
   }
   const pages = matches.filter((item) => item.kind === "page");
@@ -286,37 +166,22 @@ export function renderSettingsSearch(store: RendererStore): void {
   if (pages.length > 0) groups.push({ label: t(store, "searchGroupPages"), items: pages });
   if (settings.length > 0) groups.push({ label: t(store, "searchGroupSettings"), items: settings });
   for (const group of groups) {
-    const heading = document.createElement("div");
-    heading.className = "settings-search-group-label";
-    heading.textContent = group.label;
-    resultsEl.append(heading);
+    resultsEl.append(el("div", "settings-search-group-label", group.label));
     for (const item of group.items) {
       const index = store.renderedSearchItems.length;
       store.renderedSearchItems.push({ tab: item.tab, target: item.target });
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "settings-search-result";
-      button.setAttribute("role", "option");
-      button.setAttribute("aria-selected", "false");
-      button.dataset.searchResultTab = item.tab;
-      if (item.target) button.dataset.searchResultTarget = item.target;
-      const icon = settingsIconClone(item.tab);
-      if (icon) button.append(icon);
-      const title = document.createElement("span");
-      title.className = "settings-search-result-title";
+      const title = el("span", "settings-search-result-title");
       appendHighlightedText(title, item.title, rawQuery);
-      button.append(title);
-      if (item.kind === "setting") {
-        const page = document.createElement("span");
-        page.className = "settings-search-result-page";
-        page.textContent = item.pageLabel;
-        button.append(page);
-      }
-      button.addEventListener("click", () => {
-        setHighlightedSearchResult(store, index);
-        revealSettingTarget(store, item.tab, item.target);
-      });
-      resultsEl.append(button);
+      resultsEl.append(el("button", {
+        type: "button",
+        className: "settings-search-result",
+        attrs: { role: "option", "aria-selected": "false" },
+        dataset: { searchResultTab: item.tab, searchResultTarget: item.target },
+        onClick: () => {
+          setHighlightedSearchResult(store, index);
+          revealSettingTarget(store, item.tab, item.target);
+        },
+      }, settingsIconClone(item.tab), title, item.kind === "setting" && el("span", "settings-search-result-page", item.pageLabel)));
     }
   }
   setHighlightedSearchResult(store, 0);

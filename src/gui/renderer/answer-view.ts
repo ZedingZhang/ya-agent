@@ -1,4 +1,4 @@
-import { getBridge } from "./dom";
+import { el, getBridge } from "./dom";
 
 export type InlineToken =
   | { kind: "text"; text: string }
@@ -145,88 +145,47 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
 }
 
 function appendInline(parent: HTMLElement, text: string): void {
+  const inlineTag = { code: "code", bold: "strong", italic: "em" } as const;
   for (const token of parseInlineTokens(text)) {
-    if (token.kind === "text") {
-      parent.append(document.createTextNode(token.text));
-    } else if (token.kind === "code") {
-      const code = document.createElement("code");
-      code.textContent = token.text;
-      parent.append(code);
-    } else if (token.kind === "bold") {
-      const strong = document.createElement("strong");
-      strong.textContent = token.text;
-      parent.append(strong);
-    } else if (token.kind === "italic") {
-      const emphasis = document.createElement("em");
-      emphasis.textContent = token.text;
-      parent.append(emphasis);
+    if (token.kind === "text") parent.append(document.createTextNode(token.text));
+    else if (token.kind === "link") {
+      parent.append(el("a", {
+        href: "#",
+        onClick: (event) => {
+          event.preventDefault();
+          if (token.url) void getBridge().openExternal(token.url);
+        },
+      }, token.text));
     } else {
-      const anchor = document.createElement("a");
-      anchor.href = "#";
-      anchor.textContent = token.text;
-      anchor.addEventListener("click", (event) => {
-        event.preventDefault();
-        if (token.url) void getBridge().openExternal(token.url);
-      });
-      parent.append(anchor);
+      parent.append(el(inlineTag[token.kind], undefined, token.text));
     }
   }
+}
+
+function inlineNode<K extends keyof HTMLElementTagNameMap>(tag: K, text: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  appendInline(node, text);
+  return node;
 }
 
 export function defaultRenderMarkdown(container: HTMLElement, markdown: string): void {
   container.replaceChildren();
   for (const block of parseMarkdownBlocks(markdown)) {
     if (block.kind === "code") {
-      const pre = document.createElement("pre");
-      const codeNode = document.createElement("code");
-      codeNode.textContent = block.lines.join("\n");
-      pre.append(codeNode);
-      container.append(pre);
+      container.append(el("pre", undefined, el("code", undefined, block.lines.join("\n"))));
     } else if (block.kind === "heading") {
-      const node = document.createElement(`h${block.level}`);
-      appendInline(node, block.text);
-      container.append(node);
+      container.append(inlineNode(`h${block.level}` as "h1", block.text));
     } else if (block.kind === "table") {
-      const table = document.createElement("table");
-      const head = document.createElement("thead");
-      const headerRow = document.createElement("tr");
-      block.headers.forEach((header) => {
-        const cell = document.createElement("th");
-        appendInline(cell, header);
-        headerRow.append(cell);
-      });
-      head.append(headerRow);
-      table.append(head);
-      const body = document.createElement("tbody");
-      block.rows.forEach((values) => {
-        const row = document.createElement("tr");
-        values.forEach((value) => {
-          const cell = document.createElement("td");
-          appendInline(cell, value);
-          row.append(cell);
-        });
-        body.append(row);
-      });
-      table.append(body);
-      container.append(table);
+      container.append(el("table", undefined,
+        el("thead", undefined, el("tr", undefined, ...block.headers.map((header) => inlineNode("th", header)))),
+        el("tbody", undefined, ...block.rows.map((values) => el("tr", undefined, ...values.map((value) => inlineNode("td", value))))),
+      ));
     } else if (block.kind === "hr") {
-      container.append(document.createElement("hr"));
+      container.append(el("hr"));
     } else if (block.kind === "list") {
-      const ul = document.createElement("ul");
-      block.items.forEach((item) => {
-        const li = document.createElement("li");
-        appendInline(li, item);
-        ul.append(li);
-      });
-      container.append(ul);
-    } else if (block.kind === "quote") {
-      const blockquote = document.createElement("blockquote");
-      appendInline(blockquote, block.text);
-      container.append(blockquote);
+      container.append(el("ul", undefined, ...block.items.map((item) => inlineNode("li", item))));
     } else {
-      const paragraph = document.createElement("p");
-      appendInline(paragraph, block.text);
-      container.append(paragraph);
+      container.append(inlineNode(block.kind === "quote" ? "blockquote" : "p", block.text));
     }
   }
 }

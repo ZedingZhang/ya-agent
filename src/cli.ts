@@ -163,11 +163,8 @@ export async function main(argv = process.argv.slice(2), context?: CliContext): 
     return 0;
   } catch (error) {
     if (error instanceof CommanderError) return error.exitCode;
-    if (error instanceof Error || error instanceof DeepSeekError) {
-      write(io.stderr, `Ya error: ${error.message}\n`);
-      return 2;
-    }
-    write(io.stderr, `Ya error: ${String(error)}\n`);
+    const message = error instanceof Error || error instanceof DeepSeekError ? error.message : String(error);
+    write(io.stderr, `Ya error: ${message}\n`);
     return 2;
   }
 }

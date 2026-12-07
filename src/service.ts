@@ -75,18 +75,13 @@ const defaultStores = new Map<string, TaskStore>();
 function defaultTaskStore(): TaskStore {
   const path = tasksPath();
   let store = defaultStores.get(path);
-  if (!store) {
-    store = new TaskStore({ path });
-    defaultStores.set(path, store);
-  }
+  if (!store) defaultStores.set(path, store = new TaskStore({ path }));
   return store;
 }
 
 export function openTaskStore(options: TaskStoreOptions = {}): TaskStore {
   const store = new TaskStore(options);
-  if (!options.path) {
-    defaultStores.set(store.path, store);
-  }
+  if (!options.path) defaultStores.set(store.path, store);
   return store;
 }
 
@@ -94,9 +89,7 @@ export function readTask(id: string, store: TaskStore = defaultTaskStore()): Tas
   return store.get(id);
 }
 
-export function getTask(id: string, store: TaskStore = defaultTaskStore()): TaskRecord | undefined {
-  return store.get(id);
-}
+export const getTask = readTask;
 
 export function listTasks(options: ListTasksOptions = {}, store: TaskStore = defaultTaskStore()): TaskRecord[] {
   return store.list(options);
