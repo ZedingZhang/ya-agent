@@ -105,6 +105,36 @@ describe("terminal Markdown rendering", () => {
     expect(rendered).not.toContain("##");
   });
 
+  it("keeps comments inside a closed fence as code in buffered and streaming output", () => {
+    const cases: [string, string][] = [
+      [
+        "```python\ntotal = 1\n# Add tax\ntotal += 2\n```\n**Result** is 3.",
+        "  total = 1\n  # Add tax\n  total += 2\nResult is 3.",
+      ],
+      [
+        "```python\n# Add tax\ntotal = 1\n```\nDone.",
+        "  # Add tax\n  total = 1\nDone.",
+      ],
+      [
+        "```bash\n#!/bin/bash\n# Run it\necho done\n```\nDone.",
+        "  #!/bin/bash\n  # Run it\n  echo done\nDone.",
+      ],
+      [
+        "```python\ntotal = 1\n# Add tax\ntotal += 2\n```\n## Result\n**Result** is 3.",
+        "  total = 1\n  # Add tax\n  total += 2\nResult\nResult is 3.",
+      ],
+    ];
+    for (const [text, expected] of cases) {
+      expect(renderMarkdown(text)).toBe(expected);
+      const single = new StreamingMarkdownRenderer();
+      expect(single.write(text) + single.finish()).toBe(expected);
+      for (let offset = 0; offset <= text.length; offset += 1) {
+        const stream = new StreamingMarkdownRenderer();
+        expect(stream.write(text.slice(0, offset)) + stream.write(text.slice(offset)) + stream.finish()).toBe(expected);
+      }
+    }
+  });
+
   it("recovers from an unclosed fence at a heading", () => {
     const text = `## Start
 \`\`\`sql
