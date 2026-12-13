@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, linkSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, linkSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createTwoFilesPatch } from "diff";
 import { appendAuditRecord } from "./audit-log";
@@ -366,13 +366,20 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       };
       let previous: string | undefined;
       let approved: boolean;
+      let cleanupWarning: string | undefined;
       if (this.options.scopedFolder) {
         ({ approved, previous } = await this.options.scopedFolder.write(this.scopedPath(path), content, confirm, this.options.signal));
       } else {
-        ({ approved, previous } = await this.writeUnscoped(path, arguments_.path, content, confirm));
+        ({ approved, previous, cleanupWarning } = await this.writeUnscoped(path, arguments_.path, content, confirm));
       }
       if (approved) this.fileChanged(path, previous, content, "write");
-      return this.finishMutation("write", [path], approved);
+      return this.finishMutation(
+        "write",
+        [path],
+        approved,
+        { path: this.relativePath(path), ...(cleanupWarning ? { cleanup_warning: cleanupWarning } : {}) },
+        cleanupWarning ? { cleanupWarning } : undefined,
+      );
     });
   }
 
@@ -381,7 +388,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     input: unknown,
     content: string,
     confirm: (previous?: string, resolved?: string) => Promise<boolean>,
-  ): Promise<{ approved: boolean; previous?: string }> {
+  ): Promise<{ approved: boolean; previous?: string; cleanupWarning?: string }> {
     if (existsSync(path) && statSync(path).isDirectory()) throw new Error(`Path is a directory: ${path}`);
     if (!existsSync(dirname(path)) || !statSync(dirname(path)).isDirectory()) {
       throw new Error("Parent directory does not exist; create it first.");
@@ -426,14 +433,10 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     checkUnchanged();
     const metadata = identity && { uid: Number(identity.uid), gid: Number(identity.gid), mode: Number(identity.mode) };
     // Preserve exclusive creation for new files so a concurrent writer is never overwritten.
-    const publish = identity
-      ? undefined
-      : (stage: string, destination: string): void => {
-          linkSync(stage, destination);
-          rmSync(stage, { force: true });
-        };
-    publishEdit(path, content, metadata, checkUnchanged, publish);
-    return { approved: true, previous };
+    const { cleanupWarning } = identity
+      ? publishEdit(path, content, metadata, checkUnchanged)
+      : publishEdit(path, content, metadata, checkUnchanged, linkSync, { cleanupStageAfterPublish: true });
+    return { approved: true, previous, cleanupWarning };
   }
 
   edit(arguments_: ToolArguments): Promise<string> {

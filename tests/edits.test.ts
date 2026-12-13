@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, fchownSync, fstatSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, fchownSync, fstatSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { writeSync } from "node:fs";
 import { writeInDirectory } from "../src/gui/folder-io";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { tempHome, type TempHome } from "./helpers";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, linkSync: vi.fn(actual.linkSync), writeFileSync: vi.fn(actual.writeFileSync), fchownSync: vi.fn(actual.fchownSync), fstatSync: vi.fn(actual.fstatSync), renameSync: vi.fn(actual.renameSync) };
+  return { ...actual, linkSync: vi.fn(actual.linkSync), rmSync: vi.fn(actual.rmSync), writeFileSync: vi.fn(actual.writeFileSync), fchownSync: vi.fn(actual.fchownSync), fstatSync: vi.fn(actual.fstatSync), renameSync: vi.fn(actual.renameSync) };
 });
 
 describe("reliable local edits", () => {
@@ -112,6 +112,89 @@ describe("reliable local edits", () => {
     await expect(workspace.write({ path: "primary.txt", content: "updated" })).rejects.toThrow(/hard-linked/u);
     expect(readFileSync(path, "utf8")).toBe("shared");
     expect(readFileSync(alias, "utf8")).toBe("shared");
+  });
+
+  it("treats a successful link as committed when the first post-link stage unlink fails transiently", async () => {
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const path = join(root, "created.txt");
+    const changes: unknown[] = [];
+    const activities: LocalActivity[] = [];
+    const tracked = new LocalWorkspace(
+      root,
+      () => true,
+      (activity) => activities.push(activity),
+      { onFileChange: (change) => changes.push(change) },
+    );
+    let injected = false;
+    vi.mocked(rmSync).mockImplementation((target, options) => {
+      if (!injected && String(target).includes(".ya-edit-")) {
+        injected = true;
+        throw Object.assign(new Error("transient I/O error"), { code: "EIO" });
+      }
+      return actual.rmSync(target, options);
+    });
+    try {
+      const result = JSON.parse(await tracked.write({ path: "created.txt", content: "committed text" }));
+      expect(injected).toBe(true);
+      expect(result).toEqual({ status: "ok", operation: "write", path: "created.txt" });
+      expect(readFileSync(path, "utf8")).toBe("committed text");
+      expect(readdirSync(root)).toEqual(["created.txt"]);
+      expect(changes).toHaveLength(1);
+      expect(activities).toEqual([{ operation: "write", paths: ["created.txt"], status: "success" }]);
+      const auditEntries = readFileSync(join(home.path, "actions.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(auditEntries).toHaveLength(1);
+      expect(auditEntries[0]).toMatchObject({ operation: "write", status: "success", paths: ["created.txt"] });
+      expect(auditEntries.some((entry) => entry.status === "error")).toBe(false);
+    } finally {
+      vi.mocked(rmSync).mockImplementation(actual.rmSync);
+    }
+  });
+
+  it("surfaces a separate cleanup warning when post-link stage removal fails persistently", async () => {
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const path = join(root, "persisted.txt");
+    const changes: unknown[] = [];
+    const activities: LocalActivity[] = [];
+    const tracked = new LocalWorkspace(
+      root,
+      () => true,
+      (activity) => activities.push(activity),
+      { onFileChange: (change) => changes.push(change) },
+    );
+    let stageAttempts = 0;
+    vi.mocked(rmSync).mockImplementation((target, options) => {
+      if (String(target).includes(".ya-edit-")) {
+        stageAttempts += 1;
+        throw Object.assign(new Error("persistent I/O error"), { code: "EIO" });
+      }
+      return actual.rmSync(target, options);
+    });
+    try {
+      const result = JSON.parse(await tracked.write({ path: "persisted.txt", content: "saved content" }));
+      expect(stageAttempts).toBe(2);
+      expect(result).toMatchObject({ status: "ok", operation: "write", path: "persisted.txt" });
+      expect(result.cleanup_warning).toMatch(/temporary staging file \.ya-edit-.*\.tmp could not be removed: persistent I\/O error/u);
+      expect(readFileSync(path, "utf8")).toBe("saved content");
+      expect(changes).toHaveLength(1);
+      expect(activities).toEqual([{ operation: "write", paths: ["persisted.txt"], status: "success" }]);
+      const auditEntries = readFileSync(join(home.path, "actions.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(auditEntries).toHaveLength(1);
+      expect(auditEntries[0]).toMatchObject({
+        operation: "write",
+        status: "success",
+        paths: ["persisted.txt"],
+        cleanupWarning: result.cleanup_warning,
+      });
+      expect(auditEntries.some((entry) => entry.status === "error")).toBe(false);
+    } finally {
+      vi.mocked(rmSync).mockImplementation(actual.rmSync);
+    }
   });
 
   it("applies a disjoint batch against the original bytes and returns a new revision", async () => {
