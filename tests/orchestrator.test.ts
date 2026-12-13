@@ -482,6 +482,28 @@ describe("agent orchestration", () => {
     }
   });
 
+  it("marks an interrupted JSON worker as failed and excludes its partial answer", async () => {
+    const fetcher = vi.fn<FetchLike>(async (_input, init) => {
+      const messages = JSON.parse(String(init?.body)).messages as ChatMessage[];
+      const system = String(messages[0]?.content);
+      if (system.includes("strongest available evidence")) {
+        return Response.json({ choices: [{ finish_reason: "aborted", message: { role: "assistant", content: "partial worker answer" } }] });
+      }
+      if (system.includes("skeptical reviewer")) {
+        return Response.json({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "risk packet" } }] });
+      }
+      expect(workerReports(messages)).toEqual(expect.arrayContaining([
+        { role: "evidence", status: "failed" }, { role: "risk", status: "completed", content: "risk packet" },
+      ]));
+      expect(JSON.stringify(messages)).not.toContain("partial worker answer");
+      return Response.json({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "partial synthesis" } }] });
+    });
+    const result = await toaAgent(new DeepSeekClient("test-key", fetcher), "Compare options", new ModelConfig(), 2);
+    expect(result.partial).toBe(true);
+    expect(result.workers).toContainEqual({ role: "evidence", status: "failed" });
+    expect(result.content).toBe("partial synthesis");
+  });
+
   it.each(["evidence", "risk"] as const)("identifies the failed %s worker without forwarding its error", async (failed) => {
     const client = new FakeClient();
     client.runWithTools = async (messages) => {

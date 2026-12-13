@@ -28,6 +28,25 @@ function payloadFrom(init?: RequestInit): Record<string, unknown> {
 }
 
 describe("DeepSeek client", () => {
+  it.each(["aborted", "insufficient_system_resource"])("does not dispatch tools from interrupted JSON response %s", async (reason) => {
+    const handler = vi.fn(() => "unexpected");
+    const fetcher = vi.fn<FetchLike>(async () => jsonResponse({ choices: [{
+      finish_reason: ` ${reason} `,
+      message: { role: "assistant", tool_calls: [{ id: "a", type: "function", function: { name: "check", arguments: "{}" } }] },
+    }] }));
+    await expect(new DeepSeekClient("key", fetcher).runWithTools([], new ModelConfig(), 100, [], { check: handler }))
+      .rejects.toThrow(reason);
+    expect(handler).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, null, "stop"])("accepts a JSON answer with finish reason %j", async (reason) => {
+    const fetcher = vi.fn<FetchLike>(async () => jsonResponse({ choices: [{
+      finish_reason: reason, message: { role: "assistant", content: "Complete answer" },
+    }] }));
+    await expect(new DeepSeekClient("key", fetcher).complete([], new ModelConfig(), 100))
+      .resolves.toMatchObject({ content: "Complete answer" });
+  });
   it("aborts an in-flight request without retrying", async () => {
     const controller = new AbortController();
     const fetcher = vi.fn<FetchLike>(() => new Promise(() => undefined));
