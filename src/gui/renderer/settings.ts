@@ -2,7 +2,7 @@ import type { SettingsUpdate } from "../shared";
 import { element, getBridge } from "./dom";
 import { clearImages, renderImages, renderWorkspaceLabel, visionEnabled } from "./files";
 import { renderMemory } from "./memory";
-import { t, type RendererStore, type SettingsField } from "./state";
+import { t, type NumericSettingsField, type RendererStore, type SettingsField } from "./state";
 import { reportTaskError, setStatus } from "./status";
 import { refreshStorage, renderStorage } from "./storage";
 import type { AppState, Language, SettingsTab, WorkspaceModelSelection } from "./types";
@@ -33,6 +33,31 @@ export function validateNumericField(store: RendererStore, field: "budget" | "ti
   const value = parseBoundedInteger(element<HTMLInputElement>(spec.inputId), spec.min, spec.max);
   setFieldError(spec.inputId, spec.errorId, value === undefined ? t(store, spec.errorKey) : undefined);
   return value;
+}
+
+export function bindNumericSettings(store: RendererStore, applyLanguage: () => void): void {
+  const bind = (name: keyof typeof NUMERIC_FIELDS, field: NumericSettingsField): void => {
+    const { inputId, errorId, min, max } = NUMERIC_FIELDS[name];
+    const input = element<HTMLInputElement>(inputId);
+    input.addEventListener("input", () => {
+      store.numericSettingsDrafts.add(field);
+      if (input.getAttribute("aria-invalid") === "true" && parseBoundedInteger(input, min, max) !== undefined) {
+        setFieldError(inputId, errorId);
+      }
+    });
+    input.addEventListener("change", () => {
+      store.numericSettingsDrafts.delete(field);
+      void saveSettings(store, applyLanguage, { field });
+    });
+    input.addEventListener("blur", () => {
+      // A reverted edit may blur without firing change.
+      if (!store.numericSettingsDrafts.delete(field)) return;
+      validateNumericField(store, name);
+      fillSettings(store);
+    });
+  };
+  bind("budget", "toaTokenBudget");
+  bind("timeout", "toaTimeout");
 }
 
 export function updateAboutVersionLabel(store: RendererStore, copied = false): void {
@@ -178,7 +203,7 @@ export function fillSettings(store: RendererStore): void {
     const input = element<HTMLInputElement>(inputId);
     if (input.getAttribute("aria-invalid") === "true") {
       setFieldError(inputId, errorId, t(store, errorKey));
-    } else if (!pending.has(field)) {
+    } else if (!pending.has(field) && !store.numericSettingsDrafts.has(field)) {
       input.value = String(store.state.config[field]);
       setFieldError(inputId, errorId);
     }
@@ -304,7 +329,7 @@ export async function saveSettings(
       if (!visionEnabled(store) && store.selectedImages.length > 0) await clearImages(store);
       applyLanguage();
       renderMemory(store);
-      if (revision === store.settingsSaveRevision) setStatus(store, t(store, "saved"));
+      if (revision === store.settingsSaveRevision) setStatus(store, t(store, store.numericSettingsDrafts.size ? "ready" : "saved"));
       else setStatus(store, t(store, "savingSettings"), "busy");
     } catch (error) {
       reportTaskError(store, error);

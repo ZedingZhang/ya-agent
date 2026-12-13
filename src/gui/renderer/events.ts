@@ -6,7 +6,7 @@ import { checkSelectedFolder, clearImages } from "./files";
 import { createMemory, pruneMemory, refreshMemory, renderMemory } from "./memory";
 import { createBot, loadBotPage, loadSessionHistory, persistSessions, scheduleSessionSave } from "./sessions";
 import {
-  fillSettings, parseBoundedInteger, saveSettings, setFieldError, signInDeepSeek,
+  bindNumericSettings, fillSettings, saveSettings, signInDeepSeek,
   signOutDeepSeek, updateAboutVersionLabel, updateApiKeyToggleLabel,
 } from "./settings";
 import { clearSettingsSearch, renderSettingsSearch, revealSettingTarget, setHighlightedSearchResult } from "./settings-search";
@@ -235,17 +235,7 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
   for (const [id, field] of settingsControls) {
     on(id, "change", () => void saveSettings(store, actions.applyLanguage, { field }));
   }
-  const bindNumeric = (inputId: string, errorId: string, min: number, max: number, field: "toaTokenBudget" | "toaTimeout"): void => {
-    const input = element<HTMLInputElement>(inputId);
-    input.addEventListener("input", () => {
-      if (input.getAttribute("aria-invalid") === "true" && parseBoundedInteger(input, min, max) !== undefined) {
-        setFieldError(inputId, errorId);
-      }
-    });
-    input.addEventListener("change", () => void saveSettings(store, actions.applyLanguage, { field }));
-  };
-  bindNumeric("setting-budget", "setting-budget-error", 1_000, 16_000, "toaTokenBudget");
-  bindNumeric("setting-timeout", "setting-timeout-error", 30, 180, "toaTimeout");
+  bindNumericSettings(store, actions.applyLanguage);
   const apiKeyInput = element<HTMLInputElement>("setting-api-key");
   apiKeyInput.addEventListener("input", () => {
     element<HTMLButtonElement>("settings-save").disabled = !apiKeyInput.value.trim();
