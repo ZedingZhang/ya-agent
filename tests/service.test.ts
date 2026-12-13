@@ -245,6 +245,18 @@ describe("durable task identity and lifecycle records", () => {
     expect(taskStore.list({ status: "completed" })).toEqual([]);
   });
 
+  it.each(["aborted", "insufficient_system_resource"])("records a failed task for interrupted JSON response %s", async (reason) => {
+    const fetcher = vi.fn<FetchLike>(async () => Response.json({ choices: [{
+      finish_reason: reason, message: { role: "assistant", content: "Partial answer" },
+    }] }));
+    const taskStore = new TaskStore();
+    await expect(runTask("test-key", "Answer", new ModelConfig(), {
+      taskStore, webMode: "off", clientFactory: (key) => new DeepSeekClient(key, fetcher),
+    })).rejects.toThrow(reason);
+    expect(taskStore.list()).toMatchObject([{ status: "failed", revision: 2 }]);
+    expect(taskStore.list({ status: "completed" })).toEqual([]);
+  });
+
   it("creates one stable task ID and readable record across running and terminal states", async () => {
     const workspaceDir = join(home.path, "workspace");
     mkdirSync(workspaceDir);

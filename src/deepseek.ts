@@ -89,8 +89,16 @@ function usageFromBody(body: unknown): TokenUsage {
   return isRecord(body) && isRecord(body.usage) ? body.usage : {};
 }
 
+function interruptedFinishReason(reason: unknown): string | undefined {
+  const value = typeof reason === "string" ? reason.trim() : "";
+  return value === "aborted" || value === "insufficient_system_resource" ? value : undefined;
+}
+
 function replyFromBody(body: unknown): ModelReply {
   const message = messageFromBody(body);
+  const choice = isRecord(body) && Array.isArray(body.choices) && isRecord(body.choices[0]) ? body.choices[0] : undefined;
+  const interrupted = interruptedFinishReason(choice?.finish_reason);
+  if (interrupted) throw new DeepSeekError(`DeepSeek API response interrupted: ${interrupted}.`);
   return {
     content: typeof message.content === "string" ? message.content : "",
     ...(typeof message.reasoning_content === "string" ? { reasoningContent: message.reasoning_content } : {}),
@@ -320,7 +328,7 @@ export class DeepSeekClient {
         if (delta && typeof delta.reasoning_content === "string") reasoning.push(delta.reasoning_content);
         if (delta && typeof delta.content === "string") emit(delta.content);
         const finishReason = typeof first?.finish_reason === "string" ? first.finish_reason.trim() : "";
-        if (finishReason === "aborted" || finishReason === "insufficient_system_resource") {
+        if (interruptedFinishReason(finishReason)) {
           throw new DeepSeekError(`DeepSeek API stream interrupted: ${finishReason}.`);
         }
         // The API can send usage in a separate chunk after the final choice.
