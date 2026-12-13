@@ -15,6 +15,7 @@ export interface LocalActivity {
   paths: string[];
   status: "success" | "denied" | "error" | "pending";
   auditWarning?: string;
+  auditError?: string;
 }
 
 export type LocalConfirmation = (action: LocalAction) => boolean | Promise<boolean>;

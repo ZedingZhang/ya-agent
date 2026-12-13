@@ -5,7 +5,7 @@ import { assertImageInputSupported, loadConfig, ModelConfig, modelId } from "../
 import { expandHome } from "../fs-utils";
 import { imageContentPartsFromSources } from "../images";
 import { LocalWorkspace } from "../local";
-import type { LocalAction } from "../local-tools";
+import type { LocalAction, LocalActivity } from "../local-tools";
 import {
   createCandidate,
   DuplicateMemoryError,
@@ -118,6 +118,12 @@ export async function localConfirm(action: LocalAction, approveNoninteractive: b
   return confirmYesNo(io, action.operation === "run" ? "Run this command? [y/N] " : "Apply this file change? [y/N] ", signal);
 }
 
+export function showLocalActivity(activity: LocalActivity, io: CliIo): void {
+  if (!activity.auditWarning) return;
+  const sanitized = escapeTerminalControls(activity.auditWarning).replace(/\n/gu, " ");
+  write(io.stderr, `[Ya warning] ${sanitized}\n`);
+}
+
 function showCommandEvent(event: CommandEvent, io: CliIo): void {
   if (event.type === "start") write(io.stderr, `\n[Ya command] ${escapeTerminalControls(event.command)}\n  cwd: ${escapeTerminalControls(event.cwd)}\n`);
   else if (event.type === "output") write(io.stderr, event.text);
@@ -156,7 +162,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       ? new LocalWorkspace(
         resolve(options.workspace ? expandHome(options.workspace) : process.cwd()),
         (action) => localConfirm(action, action.operation === "run" ? options.approveCommands : options.approve, io, cancellation.signal),
-        undefined,
+        (activity) => showLocalActivity(activity, io),
         { commandsEnabled: options.exec, signal: cancellation.signal, onCommandEvent: (event) => showCommandEvent(event, io) },
       )
       : undefined;

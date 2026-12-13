@@ -485,6 +485,7 @@ describe("local workspace", () => {
         paths: ["committed.txt"],
         status: "success",
         auditWarning: result.warning,
+        auditError: "audit disk full",
       },
     ]);
     // No contradictory failed-operation audit record is emitted after the write committed.
@@ -549,5 +550,96 @@ describe("local workspace", () => {
     expect(okRecords).toHaveLength(1);
     expect(okRecords[0]).toMatchObject({ operation: "write", status: "success" });
     expect(okActivities).toEqual([{ operation: "write", paths: ["normal.txt"], status: "success" }]);
+  });
+
+  it("keeps command execution status separate from audit failure on spawn error, non-zero exit, cancellation, timeout, and success", async () => {
+    const activities: LocalActivity[] = [];
+    const cwdDir = join(root, "vanishing");
+    mkdirSync(cwdDir);
+    let renameOnStart = true;
+
+    const runner = new LocalWorkspace(root, () => true, (item) => activities.push(item), {
+      commandsEnabled: true,
+      appendAudit: () => { throw new Error("audit disk full"); },
+      onCommandEvent: (event) => {
+        if (renameOnStart && event.type === "start") {
+          renameOnStart = false;
+          renameSync(cwdDir, join(root, "vanishing-moved"));
+        }
+      },
+    });
+
+    // 1. Spawn failure (shell never started) must never claim committed: true or "already ran".
+    const spawnResult = JSON.parse(await runner.run({ command: "echo hi", cwd: "vanishing" })) as Record<string, unknown>;
+    expect(spawnResult.status).toBe("error");
+    expect(String(spawnResult.error)).toMatch(/ENOENT/u);
+    expect(spawnResult.committed).toBeUndefined();
+    expect(spawnResult.audit_logged).toBe(false);
+    expect(spawnResult.audit_error).toBe("audit disk full");
+    expect(String(spawnResult.warning)).toContain("execution error");
+    expect(String(spawnResult.warning)).not.toMatch(/already ran|succeeded/iu);
+    expect(activities.at(-1)).toMatchObject({
+      operation: "run",
+      status: "error",
+      auditWarning: spawnResult.warning,
+      auditError: "audit disk full",
+    });
+
+    // 2. Non-zero exit ("failed") must not claim committed: true or assert side effects.
+    const failedResult = JSON.parse(await runner.run({ command: `"${process.execPath}" -e "process.exit(1)"` })) as Record<string, unknown>;
+    expect(failedResult.status).toBe("failed");
+    expect(failedResult.exitCode).toBe(1);
+    expect(failedResult.committed).toBeUndefined();
+    expect(failedResult.audit_logged).toBe(false);
+    expect(failedResult.audit_error).toBe("audit disk full");
+    expect(String(failedResult.warning)).toContain("exited with an error");
+    expect(String(failedResult.warning)).not.toMatch(/already ran|succeeded/iu);
+
+    // 3. Timed-out command must not claim committed: true or assert side effects.
+    const timedOutResult = JSON.parse(await runner.run({
+      command: `"${process.execPath}" -e "setTimeout(() => {}, 10000)"`,
+      timeout_seconds: 1,
+    })) as Record<string, unknown>;
+    expect(timedOutResult.status).toBe("timed_out");
+    expect(timedOutResult.committed).toBeUndefined();
+    expect(timedOutResult.audit_logged).toBe(false);
+    expect(timedOutResult.audit_error).toBe("audit disk full");
+    expect(String(timedOutResult.warning)).toContain("timed out");
+    expect(String(timedOutResult.warning)).not.toMatch(/already ran|succeeded/iu);
+
+    // 4. Cancelled command must not claim committed: true or assert side effects.
+    const controller = new AbortController();
+    const cancelRunner = new LocalWorkspace(root, () => true, (item) => activities.push(item), {
+      commandsEnabled: true,
+      signal: controller.signal,
+      appendAudit: () => { throw new Error("audit disk full"); },
+      onCommandEvent: (event) => {
+        if (event.type === "start") setTimeout(() => controller.abort(new Error("stop")), 50);
+      },
+    });
+    const cancelledResult = JSON.parse(await cancelRunner.run({
+      command: `"${process.execPath}" -e "setTimeout(() => {}, 10000)"`,
+    })) as Record<string, unknown>;
+    expect(cancelledResult.status).toBe("cancelled");
+    expect(cancelledResult.committed).toBeUndefined();
+    expect(cancelledResult.audit_logged).toBe(false);
+    expect(cancelledResult.audit_error).toBe("audit disk full");
+    expect(String(cancelledResult.warning)).toContain("was cancelled");
+    expect(String(cancelledResult.warning)).not.toMatch(/already ran|succeeded/iu);
+
+    // 5. Confirmed successful command (exitCode 0) marks committed: true with a separate audit warning.
+    const okResult = JSON.parse(await runner.run({ command: `"${process.execPath}" -e "console.log('ok')"` })) as Record<string, unknown>;
+    expect(okResult.status).toBe("success");
+    expect(okResult.exitCode).toBe(0);
+    expect(okResult.committed).toBe(true);
+    expect(okResult.audit_logged).toBe(false);
+    expect(okResult.audit_error).toBe("audit disk full");
+    expect(String(okResult.warning)).toContain("succeeded");
+    expect(activities.at(-1)).toMatchObject({
+      operation: "run",
+      status: "success",
+      auditWarning: okResult.warning,
+      auditError: "audit disk full",
+    });
   });
 });

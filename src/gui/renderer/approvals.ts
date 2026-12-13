@@ -1,8 +1,22 @@
+import { stripTerminalControls } from "../../terminal";
 import { el, element, getBridge } from "./dom";
+import { interpolate, translate } from "./i18n";
 import { persistSessions } from "./sessions";
 import { t, type RendererStore } from "./state";
 import { reportTaskError } from "./status";
-import type { ConversationTurn } from "./types";
+import type { ConversationTurn, Language, LocalActivity } from "./types";
+
+export function formatActivityAuditWarning(activity: LocalActivity, language?: Language): string | undefined {
+  const rawDetail = activity.auditError ?? activity.auditWarning;
+  if (!rawDetail) return undefined;
+  const detail = stripTerminalControls(rawDetail).replace(/\s+/gu, " ").trim() || rawDetail.trim();
+  const key = activity.status === "success"
+    ? "auditWarningSuccess"
+    : activity.status === "denied"
+      ? "auditWarningDenied"
+      : "auditWarningError";
+  return interpolate(translate(language, key), { detail });
+}
 
 export function renderActivities(store: RendererStore): void {
   const list = element<HTMLDivElement>("activity-list");
@@ -12,9 +26,11 @@ export function renderActivities(store: RendererStore): void {
     return;
   }
   for (const activity of store.activities) {
-    list.append(el("div", `activity-row ${activity.status}`,
+    const warning = formatActivityAuditWarning(activity, store.state?.language);
+    list.append(el("div", `activity-row ${activity.status}${warning ? " has-warning" : ""}`,
       el("strong", undefined, `${activity.operation} · ${activity.status}`),
       el("span", undefined, activity.paths.join(" → ")),
+      warning ? el("span", "activity-warning", warning) : undefined,
     ));
   }
 }

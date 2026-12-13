@@ -85,7 +85,13 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     };
   }
 
-  private activity(operation: LocalActivity["operation"], paths: string[], status: LocalActivity["status"], auditWarning?: string): void {
+  private activity(
+    operation: LocalActivity["operation"],
+    paths: string[],
+    status: LocalActivity["status"],
+    auditWarning?: string,
+    auditError?: string,
+  ): void {
     if (!this.onActivity) return;
     try {
       this.onActivity({
@@ -93,6 +99,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         paths: paths.map((path) => this.relativePath(path)),
         status,
         ...(auditWarning ? { auditWarning } : {}),
+        ...(auditError ? { auditError } : {}),
       });
     } catch {
       // Presentation observers cannot affect the agent operation.
@@ -180,7 +187,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     const auditWarning = auditError
       ? `Audit log write failed (${auditError}) while recording the declined ${action.operation} action.`
       : undefined;
-    this.activity(action.operation, action.paths, "denied", auditWarning);
+    this.activity(action.operation, action.paths, "denied", auditWarning, auditError);
     return false;
   }
 
@@ -198,7 +205,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       const auditWarning = auditError
         ? `Audit log write failed (${auditError}) while recording the ${operation} error.`
         : undefined;
-      this.activity(operation, current, "error", auditWarning);
+      this.activity(operation, current, "error", auditWarning, auditError);
       if (auditError) {
         throw new Error(`${primary} (Audit log write also failed: ${auditError})`, { cause: error });
       }
@@ -220,7 +227,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     const auditError = this.tryAudit(operation, paths, "success", undefined, metadata);
     if (auditError) {
       const auditWarning = `The ${operation} change was already applied on disk, but recording it to the audit log failed (${auditError}). Do not repeat this operation.`;
-      this.activity(operation, paths, "success", auditWarning);
+      this.activity(operation, paths, "success", auditWarning, auditError);
       return JSON.stringify({
         status: "ok",
         operation,
@@ -271,13 +278,17 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       return JSON.stringify({ status: "denied", command, cwd: this.relativePath(cwd), reason: "User declined this command. It was not executed." });
     }
     const { result } = outcome;
-    const auditError = this.tryAudit("run", [cwd], result.status, undefined, { exitCode: result.exitCode, durationMs: result.durationMs });
-    const auditWarning = auditError
-      ? `The command already ran, but recording it to the audit log failed (${auditError}). Do not repeat this command.`
-      : undefined;
-    this.activity("run", [cwd], result.status === "success" ? "success" : "error", auditWarning);
+    const auditError = this.tryAudit("run", [cwd], result.status, result.error, { exitCode: result.exitCode, durationMs: result.durationMs });
+    const auditWarning = auditError ? commandAuditWarning(result.status, auditError) : undefined;
+    this.activity("run", [cwd], result.status === "success" ? "success" : "error", auditWarning, auditError);
     return JSON.stringify(auditError
-      ? { ...result, committed: true, audit_logged: false, audit_error: auditError, warning: auditWarning }
+      ? {
+          ...result,
+          ...(result.status === "success" ? { committed: true } : {}),
+          audit_logged: false,
+          audit_error: auditError,
+          warning: auditWarning,
+        }
       : result);
   }
 
@@ -549,6 +560,21 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     }
     renameSync(source, destination);
     return true;
+  }
+}
+
+function commandAuditWarning(status: CommandResult["status"], auditError: string): string {
+  switch (status) {
+    case "success":
+      return `The command succeeded, but recording it to the audit log failed (${auditError}). Do not repeat this command solely because audit logging failed.`;
+    case "failed":
+      return `The command exited with an error, and recording the outcome to the audit log failed (${auditError}). Check the workspace before retrying.`;
+    case "timed_out":
+      return `The command timed out, and recording the outcome to the audit log failed (${auditError}). Check the workspace before retrying.`;
+    case "cancelled":
+      return `The command was cancelled, and recording the outcome to the audit log failed (${auditError}). Check the workspace before retrying.`;
+    case "error":
+      return `The command encountered an execution error, and recording the outcome to the audit log failed (${auditError}).`;
   }
 }
 
