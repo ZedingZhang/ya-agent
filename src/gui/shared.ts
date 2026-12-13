@@ -46,6 +46,7 @@ export interface FolderAccess {
 export interface WorkspaceListing {
   access: FolderAccess;
   entries: Array<{ path: string; type: string }>;
+  limited: boolean;
 }
 
 export type WorkspaceModelSelection =

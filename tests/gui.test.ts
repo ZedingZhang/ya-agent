@@ -15,6 +15,8 @@ import { FolderGrants, folderIdentityExecutable, nativeIdentity } from "../src/g
 import { GrantedFolderIO } from "../src/gui/folder-io";
 import { initialWindowGeometry } from "../src/gui/layout";
 import { answerDisplayText, parseInlineTokens, parseMarkdownBlocks } from "../src/gui/renderer/answer-view";
+import { renderFiles } from "../src/gui/renderer/files";
+import type { RendererStore } from "../src/gui/renderer/state";
 import { appendAuditRecord, LocalWorkspace } from "../src/local";
 import { DeepSeekClient } from "../src/deepseek";
 import { TaskStore, runTask } from "../src/service";
@@ -32,6 +34,61 @@ vi.mock("node:child_process", async (importOriginal) => {
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   return { ...fs, open: vi.fn(fs.open) };
+});
+
+describe("Files drawer listing notice", () => {
+  it.each([
+    { limited: false, language: "en", notice: undefined },
+    { limited: true, language: "en", notice: "Showing the first 200 entries. This folder contains more items." },
+    { limited: true, language: "zh-CN", notice: "仅显示前 200 项。此文件夹中还有其他项目。" },
+  ])("shows a localized notice only for a limited listing ($language, $limited)", async ({ limited, language, notice }) => {
+    function node(tag: string) {
+      const children: unknown[] = [];
+      return {
+        tag, children,
+        append: (...items: unknown[]) => { children.push(...items); },
+        replaceChildren: () => { children.length = 0; },
+        addEventListener: vi.fn(),
+      };
+    }
+    const list = node("div");
+    const location = node("div");
+    vi.stubGlobal("document", {
+      getElementById: (id: string) => id === "file-list" ? list : id === "file-location" ? location : null,
+      createElement: node,
+    });
+    const access = { validWorkspace: "/fixture", folderGrantVersion: "v1" };
+    const entries = Array.from({ length: 200 }, (_, i) => ({ path: `nested/note-${i}.txt`, type: "file" }));
+    const workspaceEntries = vi.fn(async () => ({ access, entries, limited }));
+    vi.stubGlobal("window", { ya: { workspaceEntries } });
+    try {
+      const store = {
+        currentBot: { id: "bot" },
+        currentDirectory: "nested",
+        directoryGrantVersion: "v1",
+        fileRequest: 0,
+        state: { validWorkspace: "/fixture", folderGrantVersion: "v1", language },
+      } as RendererStore;
+      await renderFiles(store, vi.fn());
+      const children = list.children as Array<ReturnType<typeof node>>;
+      expect(children.filter((child) => child.tag === "button")).toHaveLength(201);
+      const notices = children.filter((child) => child.tag === "p");
+      expect(notices.map((child) => child.children[0])).toEqual(notice ? [notice] : []);
+
+      let resolveLate!: (listing: { access: typeof access; entries: typeof entries; limited: boolean }) => void;
+      workspaceEntries.mockImplementationOnce(() => new Promise((resolve) => { resolveLate = resolve; }));
+      const late = renderFiles(store, vi.fn());
+      expect(list.children).toHaveLength(0);
+      store.currentDirectory = "other";
+      workspaceEntries.mockResolvedValueOnce({ access, entries: [], limited: false });
+      await renderFiles(store, vi.fn());
+      resolveLate({ access, entries, limited: true });
+      await late;
+      expect(children.map((child) => child.tag)).toEqual(["button"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("GUI controller", () => {
@@ -929,6 +986,25 @@ describe("GUI controller", () => {
     expect(access.validWorkspace).toBe(realpathSync(workspace));
     expect(entries).toEqual([{ path: "folder", type: "directory" }, { path: "notes.txt", type: "file" }]);
     expect(JSON.stringify(entries)).not.toContain("private note");
+  });
+
+  it.each([199, 200, 201])("reports whether the file listing is limited for %i entries", async (count) => {
+    const workspace = join(home.path, "workspace");
+    mkdirSync(workspace);
+    for (let i = 0; i < count; i += 1) {
+      const name = `file-${String(i).padStart(3, "0")}`;
+      if (i === count - 1) mkdirSync(join(workspace, name));
+      else writeFileSync(join(workspace, name), "");
+    }
+    const controller = new GuiController();
+    controller.activeBotId = "bot";
+    await controller.grantFolder("bot", workspace);
+    const listing = await controller.workspaceEntries("bot");
+    const shown = Math.min(count, 200);
+    expect(listing.entries).toHaveLength(shown);
+    expect(listing.entries.at(-1)?.path).toBe(`file-${String(shown - 1).padStart(3, "0")}`);
+    expect(listing.entries.at(-1)?.type).toBe(count > 200 ? "file" : "directory");
+    expect(listing.limited).toBe(count > 200);
   });
 
   it("manages memory and audit history", { timeout: 30_000 }, async () => {
