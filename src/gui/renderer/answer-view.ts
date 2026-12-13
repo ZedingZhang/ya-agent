@@ -89,9 +89,10 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     const line = lines[index] ?? "";
     if (line.trimStart().startsWith("```")) {
       const code: string[] = [];
+      const hasClosingFence = lines.slice(index + 1).some((candidate) => candidate.trimStart().startsWith("```"));
       index += 1;
       while (index < lines.length && !(lines[index] ?? "").trimStart().startsWith("```")) {
-        if (/^\s{0,3}#{1,6}\s+/u.test(lines[index] ?? "") && code.length > 0) break;
+        if (!hasClosingFence && /^\s{0,3}#{1,6}\s+/u.test(lines[index] ?? "") && code.length > 0) break;
         code.push(lines[index] ?? "");
         index += 1;
       }

@@ -627,9 +627,13 @@ export async function verifyBotIdRecovery(runtime: DesktopRuntime, window: Brows
     }
     if (!document.querySelector('#change-list').textContent.includes('archived.txt')) return false;
     setDrawer(undefined);
+    const local = document.querySelector('#local-enabled');
+    local.checked = false;
     document.querySelector('#older-turns').click();
     while (navigationPending) await new Promise((resolve) => setTimeout(resolve, 10));
     if (currentBot.turns.length !== 100 || currentBot.turns[0].task !== 'legacy 20' || currentBot.draft !== 'Saved draft') return false;
+    if (['#send-button', '#task-model', '#task-reasoning'].some((selector) => document.querySelector(selector).disabled)
+      || local.disabled !== !state.validWorkspace || local.checked) throw new Error('Loading older turns left workspace controls disabled.');
     if (bots.some((bot) => bot.title === 'Damaged owner')) return false;
     const survivor = bots.find((bot) => bot.title === 'Surviving bot');
     if (!survivor || survivor.id === 'duplicate') return false;
