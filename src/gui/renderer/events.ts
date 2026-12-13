@@ -6,7 +6,7 @@ import { checkSelectedFolder, clearImages } from "./files";
 import { createMemory, pruneMemory, refreshMemory, renderMemory } from "./memory";
 import { createBot, loadBotPage, loadSessionHistory, persistSessions, scheduleSessionSave } from "./sessions";
 import {
-  fillSettings, parseBoundedInteger, saveSettings, setFieldError, signInDeepSeek,
+  bindNumericSettings, fillSettings, saveSettings, signInDeepSeek,
   signOutDeepSeek, updateAboutVersionLabel, updateApiKeyToggleLabel,
 } from "./settings";
 import { clearSettingsSearch, renderSettingsSearch, revealSettingTarget, setHighlightedSearchResult } from "./settings-search";
@@ -225,20 +225,15 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     }
   });
   onClick("settings-search-clear", () => clearSettingsSearch(store, true));
-  for (const id of ["setting-language", "setting-stream", "setting-thinking"]) {
-    on(id, "change", () => void saveSettings(store, actions.applyLanguage));
+  const settingsControls = [
+    ["setting-language", "language"],
+    ["setting-stream", "stream"],
+    ["setting-thinking", "thinkingEnabled"],
+  ] as const;
+  for (const [id, field] of settingsControls) {
+    on(id, "change", () => void saveSettings(store, actions.applyLanguage, { field }));
   }
-  const bindNumeric = (inputId: string, errorId: string, min: number, max: number, validateField: "budget" | "timeout"): void => {
-    const input = element<HTMLInputElement>(inputId);
-    input.addEventListener("input", () => {
-      if (input.getAttribute("aria-invalid") === "true" && parseBoundedInteger(input, min, max) !== undefined) {
-        setFieldError(inputId, errorId);
-      }
-    });
-    input.addEventListener("change", () => void saveSettings(store, actions.applyLanguage, { validateField }));
-  };
-  bindNumeric("setting-budget", "setting-budget-error", 1_000, 16_000, "budget");
-  bindNumeric("setting-timeout", "setting-timeout-error", 30, 180, "timeout");
+  bindNumericSettings(store, actions.applyLanguage);
   const apiKeyInput = element<HTMLInputElement>("setting-api-key");
   apiKeyInput.addEventListener("input", () => {
     element<HTMLButtonElement>("settings-save").disabled = !apiKeyInput.value.trim();

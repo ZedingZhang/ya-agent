@@ -1,7 +1,8 @@
+import type { SettingsUpdate } from "../shared";
 import { element, getBridge } from "./dom";
 import { clearImages, renderImages, renderWorkspaceLabel, visionEnabled } from "./files";
 import { renderMemory } from "./memory";
-import { t, type RendererStore } from "./state";
+import { t, type NumericSettingsField, type RendererStore, type SettingsField } from "./state";
 import { reportTaskError, setStatus } from "./status";
 import { refreshStorage, renderStorage } from "./storage";
 import type { AppState, Language, SettingsTab, WorkspaceModelSelection } from "./types";
@@ -32,6 +33,31 @@ export function validateNumericField(store: RendererStore, field: "budget" | "ti
   const value = parseBoundedInteger(element<HTMLInputElement>(spec.inputId), spec.min, spec.max);
   setFieldError(spec.inputId, spec.errorId, value === undefined ? t(store, spec.errorKey) : undefined);
   return value;
+}
+
+export function bindNumericSettings(store: RendererStore, applyLanguage: () => void): void {
+  const bind = (name: keyof typeof NUMERIC_FIELDS, field: NumericSettingsField): void => {
+    const { inputId, errorId, min, max } = NUMERIC_FIELDS[name];
+    const input = element<HTMLInputElement>(inputId);
+    input.addEventListener("input", () => {
+      store.numericSettingsDrafts.add(field);
+      if (input.getAttribute("aria-invalid") === "true" && parseBoundedInteger(input, min, max) !== undefined) {
+        setFieldError(inputId, errorId);
+      }
+    });
+    input.addEventListener("change", () => {
+      store.numericSettingsDrafts.delete(field);
+      void saveSettings(store, applyLanguage, { field });
+    });
+    input.addEventListener("blur", () => {
+      // A reverted edit may blur without firing change.
+      if (!store.numericSettingsDrafts.delete(field)) return;
+      validateNumericField(store, name);
+      fillSettings(store);
+    });
+  };
+  bind("budget", "toaTokenBudget");
+  bind("timeout", "toaTimeout");
 }
 
 export function updateAboutVersionLabel(store: RendererStore, copied = false): void {
@@ -167,13 +193,21 @@ export function fillWorkspaceModelSelection(store: RendererStore): void {
 
 export function fillSettings(store: RendererStore): void {
   fillWorkspaceModelSelection(store);
-  element<HTMLSelectElement>("setting-language").value = store.state.language;
-  element<HTMLInputElement>("setting-thinking").checked = store.state.config.thinkingEnabled;
-  element<HTMLInputElement>("setting-budget").value = String(store.state.config.toaTokenBudget);
-  element<HTMLInputElement>("setting-timeout").value = String(store.state.config.toaTimeout);
-  setFieldError("setting-budget", "setting-budget-error");
-  setFieldError("setting-timeout", "setting-timeout-error");
-  element<HTMLInputElement>("setting-stream").checked = store.state.stream;
+  const pending = store.pendingSettingsEdits;
+  if (!pending.has("language")) element<HTMLSelectElement>("setting-language").value = store.state.language;
+  if (!pending.has("thinkingEnabled")) element<HTMLInputElement>("setting-thinking").checked = store.state.config.thinkingEnabled;
+  if (!pending.has("stream")) element<HTMLInputElement>("setting-stream").checked = store.state.stream;
+  const numericFields = [["budget", "toaTokenBudget"], ["timeout", "toaTimeout"]] as const;
+  for (const [name, field] of numericFields) {
+    const { inputId, errorId, errorKey } = NUMERIC_FIELDS[name];
+    const input = element<HTMLInputElement>(inputId);
+    if (input.getAttribute("aria-invalid") === "true") {
+      setFieldError(inputId, errorId, t(store, errorKey));
+    } else if (!pending.has(field) && !store.numericSettingsDrafts.has(field)) {
+      input.value = String(store.state.config[field]);
+      setFieldError(inputId, errorId);
+    }
+  }
   const hideKeychain = store.state.platform !== "darwin";
   for (const id of ["setting-keychain-row", "setting-keychain", "setting-keychain-label"]) element(id).hidden = hideKeychain;
   element<HTMLButtonElement>("settings-save").disabled = !element<HTMLInputElement>("setting-api-key").value.trim();
@@ -243,59 +277,65 @@ export async function saveWorkspaceModelSelection(store: RendererStore, field: W
   }
 }
 
+function captureSettingsEdit(store: RendererStore, field: SettingsField): Partial<SettingsUpdate> | undefined {
+  switch (field) {
+    case "language":
+      return { language: element<HTMLSelectElement>("setting-language").value as Language };
+    case "thinkingEnabled":
+      return { thinkingEnabled: element<HTMLInputElement>("setting-thinking").checked };
+    case "stream":
+      return { stream: element<HTMLInputElement>("setting-stream").checked };
+    case "toaTokenBudget":
+    case "toaTimeout": {
+      const value = validateNumericField(store, field === "toaTokenBudget" ? "budget" : "timeout");
+      return value === undefined ? undefined : { [field]: value };
+    }
+  }
+}
+
 export async function saveSettings(
   store: RendererStore,
   applyLanguage: () => void,
-  options: { includeApiKey?: boolean; validateField?: "budget" | "timeout" } = {},
+  options: { field: SettingsField } | { includeApiKey: true },
 ): Promise<void> {
-  if (options.validateField && validateNumericField(store, options.validateField) === undefined) return;
+  const field = "field" in options ? options.field : undefined;
+  const edit = field ? captureSettingsEdit(store, field) : {};
+  if (!edit) return;
+  const revision = ++store.settingsSaveRevision;
+  if (field) store.pendingSettingsEdits.set(field, revision);
+  const apiKeyInput = element<HTMLInputElement>("setting-api-key");
+  const apiKey = "includeApiKey" in options ? apiKeyInput.value : "";
+  const keyStorage = apiKey.trim() && store.state.platform === "darwin" && element<HTMLInputElement>("setting-keychain").checked
+    ? "keychain"
+    : "session";
+  setStatus(store, t(store, "savingSettings"), "busy");
+
   const run = store.settingsSaveQueue.then(async () => {
-    const budgetInput = element<HTMLInputElement>("setting-budget");
-    const timeoutInput = element<HTMLInputElement>("setting-timeout");
-    const validBudget = parseBoundedInteger(budgetInput, 1_000, 16_000);
-    const validTimeout = parseBoundedInteger(timeoutInput, 30, 180);
-    const preserveBudget = validBudget === undefined && budgetInput.getAttribute("aria-invalid") === "true";
-    const preserveTimeout = validTimeout === undefined && timeoutInput.getAttribute("aria-invalid") === "true";
-    const preserveBudgetValue = budgetInput.value;
-    const preserveTimeoutValue = timeoutInput.value;
-    const apiKeyInput = element<HTMLInputElement>("setting-api-key");
-    const apiKey = options.includeApiKey ? apiKeyInput.value : "";
     try {
+      // Compose the recorded edit with the latest acknowledged settings, not the form.
       store.state = await getBridge().saveSettings({
-        language: element<HTMLSelectElement>("setting-language").value as Language,
-        thinkingEnabled: element<HTMLInputElement>("setting-thinking").checked,
-        toaTokenBudget: validBudget ?? store.state.config.toaTokenBudget,
-        toaTimeout: validTimeout ?? store.state.config.toaTimeout,
-        stream: element<HTMLInputElement>("setting-stream").checked,
-        ...(apiKey.trim()
-          ? {
-              apiKey,
-              keyStorage: store.state.platform === "darwin" && element<HTMLInputElement>("setting-keychain").checked
-                ? "keychain"
-                : "session",
-            }
-          : {}),
+        language: store.state.language,
+        thinkingEnabled: store.state.config.thinkingEnabled,
+        toaTokenBudget: store.state.config.toaTokenBudget,
+        toaTimeout: store.state.config.toaTimeout,
+        stream: store.state.stream,
+        ...edit,
+        ...(apiKey.trim() ? { apiKey, keyStorage } : {}),
       });
-      if (options.includeApiKey && apiKey.trim()) {
+      if (apiKey.trim() && apiKeyInput.value === apiKey) {
         apiKeyInput.value = "";
         resetApiKeyVisibility(store);
       }
       if (!visionEnabled(store) && store.selectedImages.length > 0) await clearImages(store);
       applyLanguage();
-      fillSettings(store);
-      if (preserveBudget) {
-        budgetInput.value = preserveBudgetValue;
-        validateNumericField(store, "budget");
-      }
-      if (preserveTimeout) {
-        timeoutInput.value = preserveTimeoutValue;
-        validateNumericField(store, "timeout");
-      }
       renderMemory(store);
-      setStatus(store, t(store, "saved"));
+      if (revision === store.settingsSaveRevision) setStatus(store, t(store, store.numericSettingsDrafts.size ? "ready" : "saved"));
+      else setStatus(store, t(store, "savingSettings"), "busy");
     } catch (error) {
-      fillSettings(store);
       reportTaskError(store, error);
+    } finally {
+      if (field && store.pendingSettingsEdits.get(field) === revision) store.pendingSettingsEdits.delete(field);
+      fillSettings(store);
     }
   });
   store.settingsSaveQueue = run.catch(() => undefined);
