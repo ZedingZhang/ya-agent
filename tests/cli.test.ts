@@ -1,11 +1,13 @@
 import { PassThrough, Writable } from "node:stream";
 import { join, resolve } from "node:path";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main, localConfirm, type CliIo } from "../src/cli";
 import { configPath, loadConfig } from "../src/config";
 import { DeepSeekClient, type ModelReply } from "../src/deepseek";
-import { appendAuditRecord, auditHistoryEntries, auditLogFiles, LocalWorkspace, type LocalAction } from "../src/local";
+import {
+  appendAuditRecord, auditHistoryEntries, auditLogFiles, LocalWorkspace, setAuditLogMaxBytesForTesting, type LocalAction,
+} from "../src/local";
 import { createCandidate, listCards, setStatus } from "../src/memory";
 import { listTasks, TaskStore } from "../src/service";
 import type { ChatMessage, ToolDefinition, ToolHandler } from "../src/types";
@@ -626,6 +628,68 @@ describe("CLI", () => {
     expect(await main(["audit", "clear", "--yes"], { io: approved.io })).toBe(0);
     expect(approved.stdout.output).toContain("Deleted 2 audit log file(s)");
     expect(auditLogFiles()).toEqual([]);
+  });
+
+  it("does not clear audit logs that changed after the preview", async () => {
+    appendAuditRecord({ record: "previewed" });
+    const capture = fakeIo(true);
+    capture.io.prompt = async () => {
+      appendAuditRecord({ record: "arrived during confirmation" });
+      return "yes";
+    };
+    expect(await main(["audit", "clear"], { io: capture.io })).toBe(2);
+    expect(capture.stderr.output).toContain("changed after the preview");
+    expect(auditLogFiles()).toHaveLength(1);
+    expect(readFileSync(auditLogFiles()[0]!, "utf8")).toContain("arrived during confirmation");
+  });
+
+  it("does not clear audit logs when a confirmation-time append rotates them", async () => {
+    setAuditLogMaxBytesForTesting(120);
+    try {
+      appendAuditRecord({ record: "previewed", value: "x".repeat(20) });
+      const capture = fakeIo(true);
+      capture.io.prompt = async () => {
+        appendAuditRecord({ record: "rotated during confirmation", value: "y".repeat(20) });
+        return "yes";
+      };
+      expect(await main(["audit", "clear"], { io: capture.io })).toBe(2);
+      expect(capture.stderr.output).toContain("changed after the preview");
+      expect(auditLogFiles()).toHaveLength(2);
+      expect(readFileSync(join(home.path, "actions.1.jsonl"), "utf8")).toContain("previewed");
+      expect(readFileSync(join(home.path, "actions.jsonl"), "utf8")).toContain("rotated during confirmation");
+    } finally {
+      setAuditLogMaxBytesForTesting(1024 * 1024);
+    }
+  });
+
+  it("does not clear audit logs when an archive is replaced during confirmation", async () => {
+    appendAuditRecord({ record: "previewed" });
+    writeFileSync(join(home.path, "actions.1.jsonl"), '{"record":0}\n');
+    const capture = fakeIo(true);
+    capture.io.prompt = async () => {
+      const staged = join(home.path, "replacement.tmp");
+      writeFileSync(staged, '{"record":"replacement"}\n');
+      renameSync(staged, join(home.path, "actions.1.jsonl"));
+      return "yes";
+    };
+    expect(await main(["audit", "clear"], { io: capture.io })).toBe(2);
+    expect(capture.stderr.output).toContain("changed after the preview");
+    expect(auditLogFiles()).toHaveLength(2);
+    expect(readFileSync(join(home.path, "actions.1.jsonl"), "utf8")).toContain("replacement");
+  });
+
+  it("does not clear the remaining audit logs when an archive is removed during confirmation", async () => {
+    appendAuditRecord({ record: "previewed" });
+    writeFileSync(join(home.path, "actions.1.jsonl"), '{"record":0}\n');
+    const capture = fakeIo(true);
+    capture.io.prompt = async () => {
+      unlinkSync(join(home.path, "actions.1.jsonl"));
+      return "yes";
+    };
+    expect(await main(["audit", "clear"], { io: capture.io })).toBe(2);
+    expect(capture.stderr.output).toContain("changed after the preview");
+    expect(auditLogFiles()).toHaveLength(1);
+    expect(readFileSync(join(home.path, "actions.jsonl"), "utf8")).toContain("previewed");
   });
 
   it("reports an empty audit history", async () => {

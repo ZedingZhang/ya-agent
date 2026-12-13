@@ -1,4 +1,4 @@
-import { auditLogFiles, auditLogTotalBytes, clearAuditLogs } from "../audit-log";
+import { auditLogSnapshot, clearAuditLogs } from "../audit-log";
 import { isReasoningEffort, loadConfig, modelId, saveConfig } from "../config";
 import { deleteStoredHistory, listStoredHistory, type StoredHistoryKind } from "../history";
 import { cardsToPrune, listCards, pruneCards, setStatus, type MemoryStatus } from "../memory";
@@ -161,14 +161,15 @@ export async function clearHistory(kind: StoredHistoryKind, options: HistoryClea
 }
 
 export async function auditClear(yes: boolean, io: CliIo): Promise<void> {
-  const logs = auditLogFiles();
+  const logs = auditLogSnapshot();
   if (logs.length === 0) {
     write(io.stdout, "No audit logs to delete.\n");
     return;
   }
-  write(io.stdout, `Audit log files to delete (${logs.length}, ${auditLogTotalBytes()} bytes):\n`);
-  for (const path of logs) write(io.stdout, `  ${path}\n`);
+  const bytes = logs.reduce((total, file) => total + file.bytes, 0);
+  write(io.stdout, `Audit log files to delete (${logs.length}, ${bytes} bytes):\n`);
+  for (const { path } of logs) write(io.stdout, `  ${path}\n`);
   if (!await confirmPrompt(yes, io, "ya audit clear requires --yes in a non-interactive shell.",
     "Permanently delete these audit logs? [y/N] ", "No audit logs deleted.\n")) return;
-  write(io.stdout, `Deleted ${clearAuditLogs().length} audit log file(s).\n`);
+  write(io.stdout, `Deleted ${clearAuditLogs(logs).length} audit log file(s).\n`);
 }
