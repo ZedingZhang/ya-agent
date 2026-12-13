@@ -85,23 +85,31 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     };
   }
 
-  private activity(operation: LocalActivity["operation"], paths: string[], status: LocalActivity["status"]): void {
+  private activity(operation: LocalActivity["operation"], paths: string[], status: LocalActivity["status"], auditWarning?: string): void {
     if (!this.onActivity) return;
     try {
-      this.onActivity({ operation, paths: paths.map((path) => this.relativePath(path)), status });
+      this.onActivity({
+        operation,
+        paths: paths.map((path) => this.relativePath(path)),
+        status,
+        ...(auditWarning ? { auditWarning } : {}),
+      });
     } catch {
       // Presentation observers cannot affect the agent operation.
     }
   }
 
-  private fileChanged(path: string, before: string | undefined, after: string, operation: "write" | "edit"): void {
+  private fileChanged(path: string, before: string | undefined, after: string, operation: "write" | "edit"): string | undefined {
     if (!this.options.onFileChange || isSensitive(path) || after.includes("\0")
-      || Buffer.from(after, "utf8").toString("utf8") !== after) return;
+      || Buffer.from(after, "utf8").toString("utf8") !== after) return undefined;
     try {
       (this.options.assertPreviewAccess ?? this.options.assertAccess)?.();
-      this.options.onFileChange(createFileChange(this.relativePath(path), before, after, operation));
+      const change = createFileChange(this.relativePath(path), before, after, operation);
+      this.options.onFileChange(change);
+      return change.id;
     } catch {
       // A failed preview or presentation observer must not turn a committed write into an error.
+      return undefined;
     }
   }
 
@@ -137,7 +145,13 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     return this.resolveInput(resolve(this.root, resolved));
   }
 
-  private audit(operation: string, paths: string[], status: string, error?: string, metadata: Record<string, unknown> = {}): void {
+  private tryAudit(
+    operation: string,
+    paths: string[],
+    status: string,
+    error?: string,
+    metadata: Record<string, unknown> = {},
+  ): string | undefined {
     const record: Record<string, unknown> = {
       timestamp: new Date().toISOString(),
       workspace: this.root,
@@ -147,7 +161,12 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       ...metadata,
     };
     if (error) record.error = error;
-    appendAuditRecord(record);
+    try {
+      (this.options.appendAudit ?? appendAuditRecord)(record);
+      return undefined;
+    } catch (auditError) {
+      return errorMessage(auditError);
+    }
   }
 
   private async confirmed(action: LocalAction): Promise<boolean> {
@@ -157,22 +176,32 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     this.options.signal?.throwIfAborted();
     this.options.assertAccess?.();
     if (approved) return true;
-    this.audit(action.operation, action.paths, "denied");
-    this.activity(action.operation, action.paths, "denied");
+    const auditError = this.tryAudit(action.operation, action.paths, "denied");
+    const auditWarning = auditError
+      ? `Audit log write failed (${auditError}) while recording the declined ${action.operation} action.`
+      : undefined;
+    this.activity(action.operation, action.paths, "denied", auditWarning);
     return false;
   }
 
-  private async runAudited(
+  private async runAudited<T>(
     operation: "mkdir" | "write" | "edit" | "move" | "run",
     paths: () => string[],
-    work: () => Promise<string>,
-  ): Promise<string> {
+    work: () => Promise<T>,
+  ): Promise<T> {
     try {
       return await work();
     } catch (error) {
       const current = paths();
-      this.audit(operation, current, "error", errorMessage(error));
-      this.activity(operation, current, "error");
+      const primary = errorMessage(error);
+      const auditError = this.tryAudit(operation, current, "error", primary);
+      const auditWarning = auditError
+        ? `Audit log write failed (${auditError}) while recording the ${operation} error.`
+        : undefined;
+      this.activity(operation, current, "error", auditWarning);
+      if (auditError) {
+        throw new Error(`${primary} (Audit log write also failed: ${auditError})`, { cause: error });
+      }
       throw error;
     }
   }
@@ -183,11 +212,26 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     approved: boolean,
     payload: Record<string, unknown> = { path: this.relativePath(paths[0]!) },
     metadata?: Record<string, unknown>,
+    changeId?: string,
   ): string {
     if (!approved) {
       return JSON.stringify({ status: "denied", operation, path: this.relativePath(paths[0]!), reason: "User declined this action." });
     }
-    this.audit(operation, paths, "success", undefined, metadata);
+    const auditError = this.tryAudit(operation, paths, "success", undefined, metadata);
+    if (auditError) {
+      const auditWarning = `The ${operation} change was already applied on disk, but recording it to the audit log failed (${auditError}). Do not repeat this operation.`;
+      this.activity(operation, paths, "success", auditWarning);
+      return JSON.stringify({
+        status: "ok",
+        operation,
+        committed: true,
+        audit_logged: false,
+        audit_error: auditError,
+        warning: auditWarning,
+        ...(changeId ? { change_id: changeId } : {}),
+        ...payload,
+      });
+    }
     this.activity(operation, paths, "success");
     return JSON.stringify({ status: "ok", operation, ...payload });
   }
@@ -202,7 +246,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     }
     const cwdInput = arguments_.cwd ?? ".";
     const cwd = this.resolveInput(cwdInput);
-    return this.runAudited("run", () => [cwd], async () => {
+    const outcome = await this.runAudited("run", () => [cwd], async () => {
       if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`Not a directory: ${cwd}`);
       const lineCount = command.split("\n").length;
       const action: LocalAction = {
@@ -210,7 +254,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         summary: `Run command (${lineCount} ${lineCount === 1 ? "line" : "lines"}):\n${command}\nDirectory: ${cwd}\nTimeout: ${timeout}s\nRuns with your account permissions and can modify files or access the network.`,
       };
       if (!(await this.confirmed(action))) {
-        return JSON.stringify({ status: "denied", command, cwd: this.relativePath(cwd), reason: "User declined this command. It was not executed." });
+        return { approved: false as const };
       }
       // Approval may take minutes; resolve the original path again before spawning.
       if (this.resolveInput(cwdInput) !== cwd || this.resolveInput(cwd) !== cwd || !statSync(cwd).isDirectory()) {
@@ -221,10 +265,20 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         signal: this.options.signal, onEvent: this.options.onCommandEvent,
       });
       this.commandResults.push(result);
-      this.audit("run", [cwd], result.status, undefined, { exitCode: result.exitCode, durationMs: result.durationMs });
-      this.activity("run", [cwd], result.status === "success" ? "success" : "error");
-      return JSON.stringify(result);
+      return { approved: true as const, result };
     });
+    if (!outcome.approved) {
+      return JSON.stringify({ status: "denied", command, cwd: this.relativePath(cwd), reason: "User declined this command. It was not executed." });
+    }
+    const { result } = outcome;
+    const auditError = this.tryAudit("run", [cwd], result.status, undefined, { exitCode: result.exitCode, durationMs: result.durationMs });
+    const auditWarning = auditError
+      ? `The command already ran, but recording it to the audit log failed (${auditError}). Do not repeat this command.`
+      : undefined;
+    this.activity("run", [cwd], result.status === "success" ? "success" : "error", auditWarning);
+    return JSON.stringify(auditError
+      ? { ...result, committed: true, audit_logged: false, audit_error: auditError, warning: auditWarning }
+      : result);
   }
 
   private operationSignal(signal?: AbortSignal): AbortSignal | undefined {
@@ -320,17 +374,17 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
 
   private async applyMkdir(arguments_: ToolArguments): Promise<string> {
     let path = this.resolveInput(arguments_.path);
-    return this.runAudited("mkdir", () => [path], async () => {
+    const approved = await this.runAudited("mkdir", () => [path], async () => {
       if (isSensitive(path)) throw new Error("Creating sensitive directories is blocked in local mode.");
       const confirm = (resolved?: string): Promise<boolean> => {
         if (resolved !== undefined) path = this.approvalPath(resolved);
         return this.confirmed({ operation: "mkdir", paths: [path], summary: `Create directory: ${path}` });
       };
-      const approved = this.options.scopedFolder
+      return this.options.scopedFolder
         ? await this.options.scopedFolder.mkdir(this.scopedPath(path), confirm, this.options.signal)
         : await this.mkdirUnscoped(path, confirm);
-      return this.finishMutation("mkdir", [path], approved);
     });
+    return this.finishMutation("mkdir", [path], approved);
   }
 
   private async mkdirUnscoped(path: string, confirm: () => Promise<boolean>): Promise<boolean> {
@@ -350,40 +404,38 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     let path = this.resolveInput(arguments_.path);
     const content = arguments_.content;
     if (typeof content !== "string") throw new Error("Text content is required.");
-    return this.runAudited("write", () => [path], async () => {
+    const { approved, previous } = await this.runAudited("write", () => [path], async () => {
       if (isSensitive(path)) throw new Error("Writing sensitive files is blocked in local mode.");
       if (Buffer.byteLength(content, "utf8") > MAX_TEXT_BYTES) throw new Error("Text content larger than 1 MiB cannot be written.");
-      const confirm = async (previous?: string, resolved?: string): Promise<boolean> => {
+      const confirm = async (prior?: string, resolved?: string): Promise<boolean> => {
         if (resolved !== undefined) path = this.approvalPath(resolved);
-        const action: LocalAction = previous === undefined
+        const action: LocalAction = prior === undefined
           ? { operation: "write", paths: [path], summary: `Create text file: ${path}` }
-          : { operation: "write", paths: [path], summary: `Replace text file: ${path}`, diff: limitedDiff(path, previous, content) };
-        const approved = await this.confirmed(action);
-        if (approved && !this.options.scopedFolder && (this.resolveInput(arguments_.path) !== path || this.resolveInput(path) !== path)) {
+          : { operation: "write", paths: [path], summary: `Replace text file: ${path}`, diff: limitedDiff(path, prior, content) };
+        const ok = await this.confirmed(action);
+        if (ok && !this.options.scopedFolder && (this.resolveInput(arguments_.path) !== path || this.resolveInput(path) !== path)) {
           throw new Error("File changed during approval. Read again before writing.");
         }
-        return approved;
+        return ok;
       };
-      let previous: string | undefined;
-      let approved: boolean;
       if (this.options.scopedFolder) {
-        ({ approved, previous } = await this.options.scopedFolder.write(this.scopedPath(path), content, confirm, this.options.signal));
-      } else {
-        if (existsSync(path) && statSync(path).isDirectory()) throw new Error(`Path is a directory: ${path}`);
-        if (!existsSync(dirname(path)) || !statSync(dirname(path)).isDirectory()) throw new Error("Parent directory does not exist; create it first.");
-        previous = existsSync(path) ? readText(path) : undefined;
-        approved = await confirm(previous);
-        if (approved) {
-          if ((existsSync(path) ? readText(path) : undefined) !== previous) throw new Error("File changed during approval. Read again before writing.");
-          if (previous !== undefined && this.options.assertAccess && statSync(path).nlink > 1) {
-            throw new Error("Use local_edit to replace a hard-linked file without altering its other links.");
-          }
-          writeFileSync(path, content, { encoding: "utf8", flag: previous === undefined ? "wx" : "w" });
-        }
+        return await this.options.scopedFolder.write(this.scopedPath(path), content, confirm, this.options.signal);
       }
-      if (approved) this.fileChanged(path, previous, content, "write");
-      return this.finishMutation("write", [path], approved);
+      if (existsSync(path) && statSync(path).isDirectory()) throw new Error(`Path is a directory: ${path}`);
+      if (!existsSync(dirname(path)) || !statSync(dirname(path)).isDirectory()) throw new Error("Parent directory does not exist; create it first.");
+      const prior = existsSync(path) ? readText(path) : undefined;
+      const ok = await confirm(prior);
+      if (ok) {
+        if ((existsSync(path) ? readText(path) : undefined) !== prior) throw new Error("File changed during approval. Read again before writing.");
+        if (prior !== undefined && this.options.assertAccess && statSync(path).nlink > 1) {
+          throw new Error("Use local_edit to replace a hard-linked file without altering its other links.");
+        }
+        writeFileSync(path, content, { encoding: "utf8", flag: prior === undefined ? "wx" : "w" });
+      }
+      return { approved: ok, previous: prior };
     });
+    const changeId = approved ? this.fileChanged(path, previous, content, "write") : undefined;
+    return this.finishMutation("write", [path], approved, { path: this.relativePath(path) }, undefined, changeId);
   }
 
   edit(arguments_: ToolArguments): Promise<string> {
@@ -392,25 +444,25 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
 
   private async applyEdit(arguments_: ToolArguments): Promise<string> {
     let path = this.resolveInput(arguments_.path);
-    return this.runAudited("edit", () => [path], async () => {
+    const { approved, previous, content, count } = await this.runAudited("edit", () => [path], async () => {
       const revision = arguments_.expected_revision;
       if (typeof revision !== "string" || !/^[a-f0-9]{64}$/u.test(revision)) {
         throw new Error("expected_revision must be the revision returned by local_read.");
       }
-      const confirm: ConfirmEdit = (previous, content, count, resolved) => {
+      const confirm: ConfirmEdit = (prior, next, replacements, resolved) => {
         path = this.approvalPath(resolved);
         return this.confirmed({
-          operation: "edit", paths: [path], summary: `Edit text file: ${path} (${count} replacements)`,
-          diff: limitedDiff(path, previous, content),
+          operation: "edit", paths: [path], summary: `Edit text file: ${path} (${replacements} replacements)`,
+          diff: limitedDiff(path, prior, next),
         });
       };
-      const { approved, previous, content, count } = this.options.scopedFolder
+      return this.options.scopedFolder
         ? await this.options.scopedFolder.edit(this.scopedPath(path), revision, arguments_.edits, confirm, this.options.signal)
         : await this.editUnscoped(path, arguments_.path, revision, arguments_.edits, confirm);
-      if (approved) this.fileChanged(path, previous, content, "edit");
-      return this.finishMutation("edit", [path], approved,
-        { path: this.relativePath(path), applied_edits: count, revision: textRevision(content) }, { replacements: count });
     });
+    const changeId = approved ? this.fileChanged(path, previous, content, "edit") : undefined;
+    return this.finishMutation("edit", [path], approved,
+      { path: this.relativePath(path), applied_edits: count, revision: textRevision(content) }, { replacements: count }, changeId);
   }
 
   private async editUnscoped(path: string, input: unknown, revision: string, edits: unknown, confirm: ConfirmEdit): Promise<EditResult> {
@@ -451,7 +503,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   private async applyMove(arguments_: ToolArguments): Promise<string> {
     let source = this.resolveInput(arguments_.source);
     let destination = this.resolveInput(arguments_.destination);
-    return this.runAudited("move", () => [source, destination], async () => {
+    const approved = await this.runAudited("move", () => [source, destination], async () => {
       if (isSensitive(source) || isSensitive(destination)) {
         throw new Error("Moving sensitive files or directories is blocked in local mode.");
       }
@@ -462,12 +514,12 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         }
         return this.confirmed({ operation: "move", paths: [source, destination], summary: `Move: ${source} -> ${destination}` });
       };
-      const approved = this.options.scopedFolder
+      return this.options.scopedFolder
         ? await this.options.scopedFolder.move(this.scopedPath(source), this.scopedPath(destination), confirm, this.options.signal)
         : await this.moveUnscoped(arguments_, source, destination, confirm);
-      return this.finishMutation("move", [source, destination], approved,
-        { source: this.relativePath(source), destination: this.relativePath(destination) });
     });
+    return this.finishMutation("move", [source, destination], approved,
+      { source: this.relativePath(source), destination: this.relativePath(destination) });
   }
 
   private async moveUnscoped(arguments_: ToolArguments, source: string, destination: string, confirm: () => Promise<boolean>): Promise<boolean> {

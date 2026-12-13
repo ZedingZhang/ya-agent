@@ -452,4 +452,102 @@ describe("local workspace", () => {
     expect(auditHistoryEntries().map((item) => item.timestamp)).toEqual([Date.parse(first.timestamp), Date.parse(next.timestamp), null]);
     expect(readFileSync(join(home.path, "actions.2.jsonl"))).toEqual(damaged);
   });
+
+  it("reports a committed write accurately when the success audit append throws", async () => {
+    const activities: LocalActivity[] = [];
+    const changes: Array<{ id: string; path: string }> = [];
+    const recorded: Array<Record<string, unknown>> = [];
+    const gated = new LocalWorkspace(root, () => true, (item) => activities.push(item), {
+      onFileChange: (change) => changes.push({ id: change.id, path: change.path }),
+      appendAudit: (record) => {
+        if (record.status === "success") throw new Error("audit disk full");
+        recorded.push(record);
+      },
+    });
+
+    const result = JSON.parse(await gated.write({ path: "committed.txt", content: "saved bytes\n" })) as Record<string, unknown>;
+    expect(readFileSync(join(root, "committed.txt"), "utf8")).toBe("saved bytes\n");
+    expect(changes).toHaveLength(1);
+    expect(result).toMatchObject({
+      status: "ok",
+      operation: "write",
+      path: "committed.txt",
+      committed: true,
+      audit_logged: false,
+      audit_error: "audit disk full",
+      change_id: changes[0]!.id,
+    });
+    expect(String(result.warning)).toContain("already applied");
+    expect(String(result.warning)).toContain("Do not repeat");
+    expect(activities).toEqual([
+      {
+        operation: "write",
+        paths: ["committed.txt"],
+        status: "success",
+        auditWarning: result.warning,
+      },
+    ]);
+    // No contradictory failed-operation audit record is emitted after the write committed.
+    expect(recorded).toEqual([]);
+  });
+
+  it("handles total audit sink failures across write, mkdir, declined actions, and filesystem errors", async () => {
+    const activities: LocalActivity[] = [];
+    const changes: Array<{ id: string }> = [];
+    const auditAttempts: string[] = [];
+    let allow = true;
+    const failingAudit = new LocalWorkspace(root, () => allow, (item) => activities.push(item), {
+      onFileChange: (change) => changes.push({ id: change.id }),
+      appendAudit: (record) => {
+        auditAttempts.push(`${String(record.operation)}:${String(record.status)}`);
+        throw new Error("audit lock timeout");
+      },
+    });
+
+    // 1. Committed mkdir with failing audit sink.
+    const mkdirResult = JSON.parse(await failingAudit.mkdir({ path: "created-dir" })) as Record<string, unknown>;
+    expect(existsSync(join(root, "created-dir"))).toBe(true);
+    expect(mkdirResult).toMatchObject({
+      status: "ok",
+      operation: "mkdir",
+      path: "created-dir",
+      committed: true,
+      audit_logged: false,
+      audit_error: "audit lock timeout",
+    });
+    expect(activities.at(-1)).toMatchObject({ operation: "mkdir", status: "success" });
+    expect(activities.at(-1)?.auditWarning).toContain("audit lock timeout");
+
+    // 2. Declined write preserves denied outcome and emits no file change.
+    allow = false;
+    const deniedResult = JSON.parse(await failingAudit.write({ path: "declined.txt", content: "nope" })) as Record<string, unknown>;
+    expect(existsSync(join(root, "declined.txt"))).toBe(false);
+    expect(deniedResult).toEqual({
+      status: "denied",
+      operation: "write",
+      path: "declined.txt",
+      reason: "User declined this action.",
+    });
+    expect(changes).toHaveLength(0);
+    expect(activities.at(-1)).toMatchObject({ operation: "write", status: "denied" });
+
+    // 3. Actual filesystem failure preserves primary cause and reports audit failure separately without recursion.
+    allow = true;
+    await expect(failingAudit.mkdir({ path: "created-dir" })).rejects.toThrow(/Path already exists.*Audit log write also failed: audit lock timeout/);
+    expect(activities.at(-1)).toMatchObject({ operation: "mkdir", status: "error" });
+    expect(activities.at(-1)?.auditWarning).toContain("audit lock timeout");
+    expect(auditAttempts).toEqual(["mkdir:success", "write:denied", "mkdir:error"]);
+
+    // 4. Ordinary successful operation with a healthy audit sink keeps standard payload.
+    const okActivities: LocalActivity[] = [];
+    const okRecords: Array<Record<string, unknown>> = [];
+    const healthy = new LocalWorkspace(root, () => true, (item) => okActivities.push(item), {
+      appendAudit: (record) => okRecords.push(record),
+    });
+    const okResult = JSON.parse(await healthy.write({ path: "normal.txt", content: "ok" })) as Record<string, unknown>;
+    expect(okResult).toEqual({ status: "ok", operation: "write", path: "normal.txt" });
+    expect(okRecords).toHaveLength(1);
+    expect(okRecords[0]).toMatchObject({ operation: "write", status: "success" });
+    expect(okActivities).toEqual([{ operation: "write", paths: ["normal.txt"], status: "success" }]);
+  });
 });
