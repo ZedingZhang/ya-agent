@@ -14,6 +14,8 @@ export interface LocalActivity {
   operation: "list" | "read" | "search" | "mkdir" | "write" | "edit" | "move" | "run";
   paths: string[];
   status: "success" | "denied" | "error" | "pending";
+  auditWarning?: string;
+  auditError?: string;
 }
 
 export type LocalConfirmation = (action: LocalAction) => boolean | Promise<boolean>;
@@ -47,6 +49,7 @@ export interface LocalWorkspaceOptions<Scope extends ScopedFolderIO | undefined 
   signal?: AbortSignal;
   onCommandEvent?: (event: CommandEvent) => void;
   onFileChange?: (change: FileChange) => void;
+  appendAudit?: (record: Record<string, unknown>) => void;
 }
 
 function tool(

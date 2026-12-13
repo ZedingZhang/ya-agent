@@ -1,8 +1,9 @@
 import { PassThrough, Writable } from "node:stream";
 import { join, resolve } from "node:path";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main, localConfirm, type CliIo } from "../src/cli";
+import { showLocalActivity } from "../src/cli/ask";
 import { configPath, loadConfig } from "../src/config";
 import { DeepSeekClient, type ModelReply } from "../src/deepseek";
 import {
@@ -774,5 +775,59 @@ describe("CLI", () => {
       },
     });
     expect(JSON.stringify(records)).not.toContain("key");
+  });
+
+  it("writes a sanitized audit failure warning to CLI stderr exactly once even when the model omits it", async () => {
+    const workspaceDir = join(home.path, "ws");
+    mkdirSync(workspaceDir);
+    // Replace the audit log path with a directory so real audit appends fail across platforms.
+    mkdirSync(join(home.path, "actions.jsonl"));
+
+    // 1. Committed write where the model omits the audit failure from its final reply.
+    const approvedCapture = fakeIo();
+    const approveClient = {
+      runWithTools: async (_messages: ChatMessage[], _config: unknown, _tokens: number, _tools: ToolDefinition[], handlers: Record<string, ToolHandler>) => {
+        const toolResult = JSON.parse(await handlers.local_write!({ path: "saved.txt", content: "hello\n" })) as Record<string, unknown>;
+        expect(toolResult).toMatchObject({ status: "ok", committed: true, audit_logged: false });
+        return modelReply("Saved saved.txt.");
+      },
+    } as unknown as DeepSeekClient;
+    expect(await main(
+      ["ask", "Save file", "--local", "--workspace", workspaceDir, "--approve", "--web", "off", "--no-feedback"],
+      context(approvedCapture.io, approveClient),
+    )).toBe(0);
+    expect(readFileSync(join(workspaceDir, "saved.txt"), "utf8")).toBe("hello\n");
+    expect(approvedCapture.stdout.output).toContain("Saved saved.txt.");
+    expect(approvedCapture.stdout.output).not.toContain("audit log");
+    const approvedWarnings = approvedCapture.stderr.output.match(/\[Ya warning\].*audit log failed/gu) ?? [];
+    expect(approvedWarnings).toHaveLength(1);
+
+    // 2. Declined write still surfaces the audit failure warning to stderr exactly once.
+    const deniedCapture = fakeIo();
+    const denyClient = {
+      runWithTools: async (_messages: ChatMessage[], _config: unknown, _tokens: number, _tools: ToolDefinition[], handlers: Record<string, ToolHandler>) => {
+        const toolResult = JSON.parse(await handlers.local_write!({ path: "skipped.txt", content: "no\n" })) as Record<string, unknown>;
+        expect(toolResult).toMatchObject({ status: "denied" });
+        return modelReply("Skipped writing skipped.txt.");
+      },
+    } as unknown as DeepSeekClient;
+    expect(await main(
+      ["ask", "Skip file", "--local", "--workspace", workspaceDir, "--web", "off", "--no-feedback"],
+      context(deniedCapture.io, denyClient),
+    )).toBe(0);
+    expect(existsSync(join(workspaceDir, "skipped.txt"))).toBe(false);
+    const deniedWarnings = deniedCapture.stderr.output.match(/\[Ya warning\].*Audit log write failed/gu) ?? [];
+    expect(deniedWarnings).toHaveLength(1);
+
+    // 3. Control sequences and embedded newlines in audit warnings are sanitized on stderr.
+    const sanitizedCapture = fakeIo();
+    showLocalActivity({
+      operation: "write",
+      paths: ["saved.txt"],
+      status: "success",
+      auditWarning: "audit failed\x1b[2K\rline1\nforged\x9b2K",
+    }, sanitizedCapture.io);
+    expect(sanitizedCapture.stderr.output).toBe("[Ya warning] audit failed\\u001b[2K\\u000dline1 forged\\u009b2K\n");
+    expect(sanitizedCapture.stderr.output).not.toMatch(/[\x1b\r\b\x9b]/u);
   });
 });

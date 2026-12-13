@@ -263,6 +263,7 @@ button.send-button { display: grid; width: 30px; min-height: 30px; flex: 0 0 aut
 .activity-row { display: grid; gap: 2px; padding: 9px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .activity-row strong { color: var(--text); font-size: 12px; font-weight: 500; }
 .activity-row.denied strong, .activity-row.error strong { color: var(--danger); }
+.activity-warning { margin-top: 2px; padding: 4px 7px; color: var(--danger); background: var(--danger-soft); border-radius: 5px; font-size: 11px; line-height: 1.45; }
 .action-summary { margin-bottom: 6px; font-weight: 500; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .action-paths { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .action-diff { max-height: 230px; padding: 8px; overflow: auto; font-size: 11px; background: var(--surface-muted); border: 1px solid var(--border); border-radius: 7px; white-space: pre; }
