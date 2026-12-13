@@ -1,6 +1,6 @@
 import { element, errorText, formatBytes, getBridge } from "./dom";
 import { interpolate } from "./i18n";
-import { loadBotPage, persistSessions } from "./sessions";
+import { clearBotPage, loadBotPage, persistSessions } from "./sessions";
 import { t, type RendererStore } from "./state";
 import { setStatus } from "./status";
 import type { StorageItem, StoredHistoryKind } from "./types";
@@ -84,9 +84,7 @@ async function reloadChatHistory(store: RendererStore, callbacks: StorageCallbac
     if (!bot || bot.turnCount === info.turnCount) continue;
     bot.turnCount = info.turnCount;
     bot.activities = info.activities;
-    bot.turns = [];
-    bot.before = undefined;
-    bot.olderChanges = undefined;
+    clearBotPage(bot);
     if (bot === store.currentBot) {
       await loadBotPage(bot);
       const local = element<HTMLInputElement>("local-enabled").checked;

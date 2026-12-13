@@ -34,7 +34,7 @@ export function createDesktopController(fetcher: FetchLike = createElectronFetch
     // configuration while the CLI continues to use Node's native fetch.
     mcp: options.mcp ? { ...options.mcp, fetch: fetcher } : undefined,
     clientFactory: (key, signal) => new DeepSeekClient(key, fetcher, undefined, signal),
-    webSearch: (arguments_) => search(arguments_, fetcher, undefined, options.signal),
+    webSearch: (arguments_, signal) => search(arguments_, fetcher, undefined, signal ?? options.signal),
   }));
 }
 

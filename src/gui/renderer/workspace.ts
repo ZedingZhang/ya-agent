@@ -593,6 +593,7 @@ export function createWorkspaceActions(store: RendererStore) {
     selectBot,
     selectSettingsTab: (tab: SettingsTab, options?: { preserveSearch?: boolean; focusTab?: boolean }) => selectSettingsTab(store, tab, options),
     setDrawer,
+    setNavigationPending,
     setRunning,
     setStatus: (text: string, tone?: "normal" | "busy" | "error") => setStatus(store, text, tone),
     showBotEditor,

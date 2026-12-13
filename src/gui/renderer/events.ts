@@ -63,8 +63,7 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
   onClick("older-turns", async () => {
     const bot = store.currentBot;
     if (bot.before === undefined || store.navigationPending || store.deletingHistory || document.body.classList.contains("task-running")) return;
-    store.navigationPending = true;
-    actions.renderNavigation();
+    actions.setNavigationPending(true);
     const timeline = element("timeline");
     const fromBottom = timeline.scrollHeight - timeline.scrollTop;
     const local = element<HTMLInputElement>("local-enabled");
@@ -77,8 +76,7 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     } catch (error) {
       setStatus(store, errorText(error), "error");
     } finally {
-      store.navigationPending = false;
-      actions.renderNavigation();
+      actions.setNavigationPending(false);
     }
   });
   registerHomeSprout();

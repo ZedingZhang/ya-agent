@@ -15,6 +15,7 @@ export async function verifyStorageManagement(window: BrowserWindow): Promise<vo
   const store = new TaskStore({ now: () => day, reconcileOnStartup: false });
   const legacyTask = store.create({ objective: "Cleanup fixture" });
   store.transition(legacyTask.id, "completed");
+  const archivedChange = createFileChange("cleanup-archived.txt", "before", "after", "edit");
   appendAuditRecord({ timestamp: day.toISOString(), operation: "read" });
   await window.webContents.executeJavaScript(`(async () => {
     const original = currentBot;
@@ -64,6 +65,43 @@ export async function verifyStorageManagement(window: BrowserWindow): Promise<vo
       element('storage-kind').value = 'chats';
       element('storage-period').value = '30';
       bots = bots.filter((bot) => bot !== fixture);
+      await selectBot(original);
+    }
+
+    const inactive = createBot({ title: 'Inactive cleanup fixture', instructions: 'Keep this profile' });
+    inactive.draft = 'Keep the inactive draft';
+    const archiveDay = new Date(2004, 3, 5).getTime();
+    for (let i = 0; i < 51; i++) {
+      persistSessions(inactive, { ...turn('archived ' + i, archiveDay + i), changes: i === 0 ? [${JSON.stringify(archivedChange)}] : [] });
+    }
+    inactive.turnCount = 51;
+    const originalTurnCount = original.turnCount;
+    try {
+      await selectBot(inactive);
+      if (inactive.turns.length !== 50 || !inactive.hasEarlierAnswer || inactive.olderChangePaths[0] !== 'cleanup-archived.txt') {
+        throw new Error('Inactive cleanup fixture did not load archived metadata.');
+      }
+      await selectBot(original);
+      element('settings-tab').click();
+      document.querySelector('[data-settings-tab="storage"]').click();
+      element('storage-period').value = 'custom';
+      element('storage-from').value = '2004-04-05';
+      element('storage-to').value = '2004-04-05';
+      await refreshStorage();
+      if (storageSelection().length !== 51) throw new Error('Inactive cleanup selected the wrong turns.');
+      window.confirm = () => true;
+      await deleteSelectedHistory();
+      await selectBot(inactive);
+      if (inactive.turnCount || document.querySelectorAll('#timeline .turn').length || !element('changes-count').hidden
+        || !element('learn-button').disabled || element('task-input').value !== 'Keep the inactive draft'
+        || inactive.title !== 'Inactive cleanup fixture' || inactive.instructions !== 'Keep this profile'
+        || original.turnCount !== originalTurnCount) throw new Error('Inactive chat cleanup left stale controls or lost the bot profile.');
+      setDrawer('changes');
+      if (document.querySelector('#change-list .file-change')) throw new Error('Inactive chat cleanup left archived changes.');
+    } finally {
+      window.confirm = confirm;
+      element('storage-period').value = '30';
+      bots = bots.filter((bot) => bot !== inactive);
       await selectBot(original);
     }
   })()`);
