@@ -843,31 +843,117 @@ describe("durable task identity and lifecycle records", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  it("does not downgrade a completed execution to failed if persisting completion fails", async () => {
+  it.each(["completed", "failed", "cancelled"] as const)(
+    "recovers a %s terminal outcome before the next task without rerunning it",
+    async (status) => {
+      let failNextWrite = false;
+      let writesUntilFailure: number | undefined;
+      const diskError = new Error("Disk full on terminal write");
+      const store = new TaskStore({
+        writeFile: (temporaryPath, content) => {
+          if (failNextWrite || writesUntilFailure === 0) throw diskError;
+          if (writesUntilFailure !== undefined) writesUntilFailure--;
+          writeFileSync(temporaryPath, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
+        },
+      });
+      const cancelled = new AbortController();
+      const apiKey = "test-key-not-for-storage";
+      const client = vi.fn(async () => {
+        failNextWrite = true;
+        if (status === "failed") throw new Error(`Provider failed using ${apiKey}`);
+        if (status === "cancelled") cancelled.abort(new Error("Stopped by caller"));
+        return { content: "Model succeeded", toolCalls: [], usage: {}, assistantMessage: { role: "assistant", content: "Model succeeded" } };
+      });
+      const nextClient = vi.fn(async () =>
+        Response.json({ choices: [{ message: { role: "assistant", content: "Second task succeeded" } }] }));
+      const config = new ModelConfig();
+      const next = {
+        taskStore: store,
+        webMode: "off" as const,
+        clientFactory: (key: Parameters<typeof runTask>[0]) => new DeepSeekClient(key, nextClient),
+      };
+
+      let createdId = "";
+      await expect(runTask(apiKey, "Task with completion write fault", config, {
+        taskStore: store,
+        webMode: "off",
+        signal: cancelled.signal,
+        onTaskCreated: (record) => { createdId = record.id; },
+        clientFactory: () => ({ runWithTools: client, completeStream: client }) as unknown as DeepSeekClient,
+      })).rejects.toBe(diskError);
+      expect(store.get(createdId)).toMatchObject({ id: createdId, status: "running", revision: 1 });
+
+      await expect(runTask(apiKey, "Second task still cannot write", config, next)).rejects.toBe(diskError);
+      expect(nextClient).not.toHaveBeenCalled();
+      expect(store.list()).toHaveLength(1);
+
+      failNextWrite = false;
+      if (status === "completed") {
+        writesUntilFailure = 1;
+        await expect(runTask(apiKey, "Retry saves prior status but not the new task", config, next)).rejects.toBe(diskError);
+        expect(store.get(createdId)).toMatchObject({ status: "completed", revision: 2 });
+        expect(store.list()).toHaveLength(1);
+        expect(nextClient).not.toHaveBeenCalled();
+        writesUntilFailure = undefined;
+      }
+      const secondResult = await runTask(apiKey, "Second task after disk recovery", config, next);
+      expect(store.get(secondResult.taskId!)).toMatchObject({ status: "completed", revision: 2 });
+      const settled = store.get(createdId);
+      expect(settled).toMatchObject({ status, revision: 2 });
+      if (status === "completed") expect(settled).toMatchObject({ mode: "single", partial: false });
+      if (status === "failed") {
+        expect(settled?.error).toBe("Provider failed using [redacted]");
+        expect(readFileSync(store.path, "utf8")).not.toContain(apiKey);
+      }
+      if (status === "cancelled") expect(settled?.error).toContain("Stopped by caller");
+      expect(client).toHaveBeenCalledTimes(1);
+      expect(nextClient).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["manual", "peer process"] as const)("respects a %s terminal update instead of replaying a stale pending outcome", async (writer) => {
     let failNextWrite = false;
     const store = new TaskStore({
       writeFile: (temporaryPath, content) => {
-        if (failNextWrite) throw new Error("Disk full on completion write");
+        if (failNextWrite) throw new Error("Disk temporarily unavailable");
         writeFileSync(temporaryPath, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
       },
     });
-    let createdId = "";
-
-    await expect(runTask("test-key", "Task with completion write fault", new ModelConfig(), {
+    const config = new ModelConfig();
+    let id = "";
+    await expect(runTask("test-key", "Will be settled elsewhere", config, {
       taskStore: store,
       webMode: "off",
-      onTaskCreated: (record) => { createdId = record.id; },
+      onTaskCreated: (record) => { id = record.id; },
       clientFactory: (key) => new DeepSeekClient(key, async () => {
         failNextWrite = true;
-        return Response.json({ choices: [{ message: { role: "assistant", content: "Model succeeded" } }] });
+        return Response.json({ choices: [{ message: { role: "assistant", content: "Done" } }] });
       }),
-    })).rejects.toThrow("Disk full on completion write");
+    })).rejects.toThrow("Disk temporarily unavailable");
+    failNextWrite = false;
+    let newer: TaskRecord | undefined;
+    if (writer === "manual") {
+      newer = store.transition(id, "interrupted", { expectedRevision: 1, error: "Settled manually" });
+    } else {
+      const peer = taskWorker(compiled, home.path);
+      try {
+        const reply = await peer.send({ action: "transition", id, status: "interrupted", revision: 1 });
+        expect(reply.error).toBeUndefined();
+        newer = reply.task;
+      } finally {
+        await peer.stop();
+      }
+    }
+    expect(newer).toMatchObject({ status: "interrupted", revision: 2 });
 
-    expect(store.get(createdId)).toMatchObject({
-      id: createdId,
-      status: "running",
-      revision: 1,
+    const next = await runTask("test-key", "New work", config, {
+      taskStore: store,
+      webMode: "off",
+      clientFactory: (key) => new DeepSeekClient(key, async () =>
+        Response.json({ choices: [{ message: { role: "assistant", content: "Done" } }] })),
     });
+    expect(store.get(id)).toEqual(newer);
+    expect(store.get(next.taskId!)).toMatchObject({ status: "completed" });
   });
 
   it("performs no execution or disk writes on read/list and excludes API keys and account credentials", async () => {
