@@ -111,6 +111,10 @@ function splitLines(text: string): string[] {
   return lines;
 }
 
+function hasClosingFence(lines: string[], from: number): boolean {
+  return lines.slice(from).some((candidate) => candidate.trimStart().startsWith("```"));
+}
+
 export function renderMarkdown(text: string, color = false): string {
   const lines = splitLines(stripTerminalControls(text));
   const rendered: string[] = [];
@@ -123,7 +127,7 @@ export function renderMarkdown(text: string, color = false): string {
       index += 1;
       continue;
     }
-    if (inCodeBlock && HEADING.test(line)) inCodeBlock = false;
+    if (inCodeBlock && HEADING.test(line) && !hasClosingFence(lines, index + 1)) inCodeBlock = false;
     if (inCodeBlock) {
       rendered.push(`  ${line}`);
       index += 1;
@@ -163,6 +167,7 @@ export class StreamingMarkdownRenderer {
   private pending = "";
   private previous?: string;
   private code = false;
+  private codeHoldback?: string[];
   readonly color: boolean;
 
   constructor(color = false) {
@@ -187,6 +192,12 @@ export class StreamingMarkdownRenderer {
       output.push(...this.line(this.pending));
       this.pending = "";
     }
+    if (this.codeHoldback !== undefined) {
+      const held = this.codeHoldback;
+      this.codeHoldback = undefined;
+      this.code = false;
+      for (const heldLine of held) output.push(...this.line(heldLine));
+    }
     if (this.previous !== undefined) {
       output.push(...this.renderPlain(this.previous));
       this.previous = undefined;
@@ -198,10 +209,19 @@ export class StreamingMarkdownRenderer {
     if (line.trimStart().startsWith("```")) {
       const previous = this.previous === undefined ? [] : this.renderPlain(this.previous);
       this.previous = undefined;
+      const held = this.codeHoldback?.map((heldLine) => `  ${heldLine}`) ?? [];
+      this.codeHoldback = undefined;
       this.code = !this.code;
-      return previous;
+      return [...previous, ...held];
     }
-    if (this.code && HEADING.test(line)) this.code = false;
+    if (this.codeHoldback !== undefined) {
+      this.codeHoldback.push(line);
+      return [];
+    }
+    if (this.code && HEADING.test(line)) {
+      this.codeHoldback = [line];
+      return [];
+    }
     if (this.code) return [`  ${line}`];
     if (this.previous !== undefined && isTableSeparator(line) && this.previous.includes("|")) {
       this.previous = `\u0000TABLE:${tableCells(this.previous).join("\u001f")}`;

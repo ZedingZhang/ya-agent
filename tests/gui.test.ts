@@ -1118,6 +1118,31 @@ const x = 1;
     expect(blocks[5]).toEqual({ kind: "table", headers: ["Name", "Value"], rows: [["Ya", "Agent"]] });
   });
 
+  it("keeps comments inside a closed code fence as code", () => {
+    expect(parseMarkdownBlocks("```python\ntotal = 1\n# Add tax\ntotal += 2\n```\n**Result** is 3.")).toEqual([
+      { kind: "code", lines: ["total = 1", "# Add tax", "total += 2"] },
+      { kind: "paragraph", text: "**Result** is 3." },
+    ]);
+    expect(parseMarkdownBlocks("```python\n# Add tax\ntotal = 1\n```\nDone.")).toEqual([
+      { kind: "code", lines: ["# Add tax", "total = 1"] },
+      { kind: "paragraph", text: "Done." },
+    ]);
+    expect(parseMarkdownBlocks("```bash\n#!/bin/bash\n# Run it\necho done\n```\nDone.")).toEqual([
+      { kind: "code", lines: ["#!/bin/bash", "# Run it", "echo done"] },
+      { kind: "paragraph", text: "Done." },
+    ]);
+    expect(parseMarkdownBlocks("```python\ntotal = 1\n# Add tax\ntotal += 2\n```\n## Result\n**Result** is 3.")).toEqual([
+      { kind: "code", lines: ["total = 1", "# Add tax", "total += 2"] },
+      { kind: "heading", level: 2, text: "Result" },
+      { kind: "paragraph", text: "**Result** is 3." },
+    ]);
+    expect(parseMarkdownBlocks("```sql\nSELECT 1;\n   ## Recovered heading\n- **bold item**")).toEqual([
+      { kind: "code", lines: ["SELECT 1;"] },
+      { kind: "heading", level: 2, text: "Recovered heading" },
+      { kind: "list", items: ["**bold item**"] },
+    ]);
+  });
+
   it("removes control characters before GUI rendering", () => {
     expect(answerDisplayText("safe\u001b[31m text\u0007\nnext")).toBe("safe[31m text\nnext");
   });

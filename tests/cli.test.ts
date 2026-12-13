@@ -1,11 +1,14 @@
 import { PassThrough, Writable } from "node:stream";
 import { join, resolve } from "node:path";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main, localConfirm, type CliIo } from "../src/cli";
+import { showLocalActivity } from "../src/cli/ask";
 import { configPath, loadConfig } from "../src/config";
 import { DeepSeekClient, type ModelReply } from "../src/deepseek";
-import { appendAuditRecord, auditHistoryEntries, auditLogFiles, LocalWorkspace, type LocalAction } from "../src/local";
+import {
+  appendAuditRecord, auditHistoryEntries, auditLogFiles, LocalWorkspace, setAuditLogMaxBytesForTesting, type LocalAction,
+} from "../src/local";
 import { createCandidate, listCards, setStatus } from "../src/memory";
 import { listTasks, TaskStore } from "../src/service";
 import type { ChatMessage, ToolDefinition, ToolHandler } from "../src/types";
@@ -628,6 +631,68 @@ describe("CLI", () => {
     expect(auditLogFiles()).toEqual([]);
   });
 
+  it("does not clear audit logs that changed after the preview", async () => {
+    appendAuditRecord({ record: "previewed" });
+    const capture = fakeIo(true);
+    capture.io.prompt = async () => {
+      appendAuditRecord({ record: "arrived during confirmation" });
+      return "yes";
+    };
+    expect(await main(["audit", "clear"], { io: capture.io })).toBe(2);
+    expect(capture.stderr.output).toContain("changed after the preview");
+    expect(auditLogFiles()).toHaveLength(1);
+    expect(readFileSync(auditLogFiles()[0]!, "utf8")).toContain("arrived during confirmation");
+  });
+
+  it("does not clear audit logs when a confirmation-time append rotates them", async () => {
+    setAuditLogMaxBytesForTesting(120);
+    try {
+      appendAuditRecord({ record: "previewed", value: "x".repeat(20) });
+      const capture = fakeIo(true);
+      capture.io.prompt = async () => {
+        appendAuditRecord({ record: "rotated during confirmation", value: "y".repeat(20) });
+        return "yes";
+      };
+      expect(await main(["audit", "clear"], { io: capture.io })).toBe(2);
+      expect(capture.stderr.output).toContain("changed after the preview");
+      expect(auditLogFiles()).toHaveLength(2);
+      expect(readFileSync(join(home.path, "actions.1.jsonl"), "utf8")).toContain("previewed");
+      expect(readFileSync(join(home.path, "actions.jsonl"), "utf8")).toContain("rotated during confirmation");
+    } finally {
+      setAuditLogMaxBytesForTesting(1024 * 1024);
+    }
+  });
+
+  it("does not clear audit logs when an archive is replaced during confirmation", async () => {
+    appendAuditRecord({ record: "previewed" });
+    writeFileSync(join(home.path, "actions.1.jsonl"), '{"record":0}\n');
+    const capture = fakeIo(true);
+    capture.io.prompt = async () => {
+      const staged = join(home.path, "replacement.tmp");
+      writeFileSync(staged, '{"record":"replacement"}\n');
+      renameSync(staged, join(home.path, "actions.1.jsonl"));
+      return "yes";
+    };
+    expect(await main(["audit", "clear"], { io: capture.io })).toBe(2);
+    expect(capture.stderr.output).toContain("changed after the preview");
+    expect(auditLogFiles()).toHaveLength(2);
+    expect(readFileSync(join(home.path, "actions.1.jsonl"), "utf8")).toContain("replacement");
+  });
+
+  it("does not clear the remaining audit logs when an archive is removed during confirmation", async () => {
+    appendAuditRecord({ record: "previewed" });
+    writeFileSync(join(home.path, "actions.1.jsonl"), '{"record":0}\n');
+    const capture = fakeIo(true);
+    capture.io.prompt = async () => {
+      unlinkSync(join(home.path, "actions.1.jsonl"));
+      return "yes";
+    };
+    expect(await main(["audit", "clear"], { io: capture.io })).toBe(2);
+    expect(capture.stderr.output).toContain("changed after the preview");
+    expect(auditLogFiles()).toHaveLength(1);
+    expect(readFileSync(join(home.path, "actions.jsonl"), "utf8")).toContain("previewed");
+  });
+
   it("reports an empty audit history", async () => {
     const capture = fakeIo();
     expect(await main(["audit", "clear", "--yes"], { io: capture.io })).toBe(0);
@@ -710,5 +775,59 @@ describe("CLI", () => {
       },
     });
     expect(JSON.stringify(records)).not.toContain("key");
+  });
+
+  it("writes a sanitized audit failure warning to CLI stderr exactly once even when the model omits it", async () => {
+    const workspaceDir = join(home.path, "ws");
+    mkdirSync(workspaceDir);
+    // Replace the audit log path with a directory so real audit appends fail across platforms.
+    mkdirSync(join(home.path, "actions.jsonl"));
+
+    // 1. Committed write where the model omits the audit failure from its final reply.
+    const approvedCapture = fakeIo();
+    const approveClient = {
+      runWithTools: async (_messages: ChatMessage[], _config: unknown, _tokens: number, _tools: ToolDefinition[], handlers: Record<string, ToolHandler>) => {
+        const toolResult = JSON.parse(await handlers.local_write!({ path: "saved.txt", content: "hello\n" })) as Record<string, unknown>;
+        expect(toolResult).toMatchObject({ status: "ok", committed: true, audit_logged: false });
+        return modelReply("Saved saved.txt.");
+      },
+    } as unknown as DeepSeekClient;
+    expect(await main(
+      ["ask", "Save file", "--local", "--workspace", workspaceDir, "--approve", "--web", "off", "--no-feedback"],
+      context(approvedCapture.io, approveClient),
+    )).toBe(0);
+    expect(readFileSync(join(workspaceDir, "saved.txt"), "utf8")).toBe("hello\n");
+    expect(approvedCapture.stdout.output).toContain("Saved saved.txt.");
+    expect(approvedCapture.stdout.output).not.toContain("audit log");
+    const approvedWarnings = approvedCapture.stderr.output.match(/\[Ya warning\].*audit log failed/gu) ?? [];
+    expect(approvedWarnings).toHaveLength(1);
+
+    // 2. Declined write still surfaces the audit failure warning to stderr exactly once.
+    const deniedCapture = fakeIo();
+    const denyClient = {
+      runWithTools: async (_messages: ChatMessage[], _config: unknown, _tokens: number, _tools: ToolDefinition[], handlers: Record<string, ToolHandler>) => {
+        const toolResult = JSON.parse(await handlers.local_write!({ path: "skipped.txt", content: "no\n" })) as Record<string, unknown>;
+        expect(toolResult).toMatchObject({ status: "denied" });
+        return modelReply("Skipped writing skipped.txt.");
+      },
+    } as unknown as DeepSeekClient;
+    expect(await main(
+      ["ask", "Skip file", "--local", "--workspace", workspaceDir, "--web", "off", "--no-feedback"],
+      context(deniedCapture.io, denyClient),
+    )).toBe(0);
+    expect(existsSync(join(workspaceDir, "skipped.txt"))).toBe(false);
+    const deniedWarnings = deniedCapture.stderr.output.match(/\[Ya warning\].*Audit log write failed/gu) ?? [];
+    expect(deniedWarnings).toHaveLength(1);
+
+    // 3. Control sequences and embedded newlines in audit warnings are sanitized on stderr.
+    const sanitizedCapture = fakeIo();
+    showLocalActivity({
+      operation: "write",
+      paths: ["saved.txt"],
+      status: "success",
+      auditWarning: "audit failed\x1b[2K\rline1\nforged\x9b2K",
+    }, sanitizedCapture.io);
+    expect(sanitizedCapture.stderr.output).toBe("[Ya warning] audit failed\\u001b[2K\\u000dline1 forged\\u009b2K\n");
+    expect(sanitizedCapture.stderr.output).not.toMatch(/[\x1b\r\b\x9b]/u);
   });
 });

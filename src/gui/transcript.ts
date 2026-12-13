@@ -99,7 +99,9 @@ export function validSavedFileChange(value: unknown): value is FileChange {
 export function savedActivities(value: unknown): CommittedActivity[] {
   return Array.isArray(value) ? value.filter((activity): activity is CommittedActivity =>
     isRecord(activity) && typeof activity.operation === "string" && typeof activity.status === "string"
-    && Array.isArray(activity.paths) && activity.paths.every((path) => typeof path === "string")) : [];
+    && Array.isArray(activity.paths) && activity.paths.every((path) => typeof path === "string")
+    && (activity.auditWarning === undefined || typeof activity.auditWarning === "string")
+    && (activity.auditError === undefined || typeof activity.auditError === "string")) : [];
 }
 
 export function readSavedTurn(turn: unknown): ConversationTurn | undefined {

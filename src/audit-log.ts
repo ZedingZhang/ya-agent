@@ -38,11 +38,51 @@ export function auditLogTotalBytes(): number {
   return auditLogFiles().reduce((total, path) => total + (lstatSync(path, { throwIfNoEntry: false })?.size ?? 0), 0);
 }
 
-export function clearAuditLogs(): string[] {
+export interface AuditLogFile {
+  path: string;
+  bytes: number;
+  // Identity plus size and change times, so appends and replacements both alter the fingerprint.
+  fingerprint: string;
+}
+
+export class AuditLogChangedError extends Error {
+  constructor() {
+    super("Audit logs changed after the preview; no audit logs were deleted. Run the command again to review the current files.");
+    this.name = "AuditLogChangedError";
+  }
+}
+
+function currentAuditLogFiles(): AuditLogFile[] {
+  const files: AuditLogFile[] = [];
+  for (let index = 0; index <= MAX_AUDIT_ARCHIVES; index += 1) {
+    const path = auditLogPath(index);
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (!stat?.isFile()) continue;
+    files.push({
+      path,
+      bytes: Number(stat.size),
+      fingerprint: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+    });
+  }
+  return files;
+}
+
+// One locked snapshot, so the paths and byte total shown to the user describe the same files.
+export function auditLogSnapshot(): AuditLogFile[] {
+  return withTaskStoreLock(auditLogPath(), currentAuditLogFiles);
+}
+
+// With a previewed snapshot, nothing is deleted unless the current files still match it exactly.
+export function clearAuditLogs(previewed?: readonly AuditLogFile[]): string[] {
   return withTaskStoreLock(auditLogPath(), () => {
-    const removed = auditLogFiles();
-    for (const path of removed) unlinkSync(path);
-    return removed;
+    const current = currentAuditLogFiles();
+    if (previewed) {
+      const matches = current.length === previewed.length
+        && current.every((file, index) => file.path === previewed[index]!.path && file.fingerprint === previewed[index]!.fingerprint);
+      if (!matches) throw new AuditLogChangedError();
+    }
+    for (const { path } of current) unlinkSync(path);
+    return current.map(({ path }) => path);
   });
 }
 

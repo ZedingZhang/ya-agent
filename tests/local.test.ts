@@ -5,6 +5,7 @@ import {
 } from "node:path";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -34,7 +35,7 @@ import { tempHome, type TempHome } from "./helpers";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, readdirSync: vi.fn(actual.readdirSync), readFileSync: vi.fn(actual.readFileSync), writeFileSync: vi.fn(actual.writeFileSync) };
+  return { ...actual, linkSync: vi.fn(actual.linkSync), readdirSync: vi.fn(actual.readdirSync), readFileSync: vi.fn(actual.readFileSync), writeFileSync: vi.fn(actual.writeFileSync) };
 });
 
 describe("local workspace", () => {
@@ -264,12 +265,13 @@ describe("local workspace", () => {
   it.skipIf(process.platform === "win32")("refuses a symlink planted immediately before new-file creation", async () => {
     const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
     const target = join(home.path, "outside.txt");
-    vi.mocked(writeFileSync).mockImplementationOnce((path, content, options) => {
-      symlinkSync(target, String(path));
-      actual.writeFileSync(path, content, options);
+    vi.mocked(linkSync).mockImplementationOnce((stage, destination) => {
+      symlinkSync(target, String(destination));
+      actual.linkSync(stage, destination);
     });
     await expect(workspace.write({ path: "notes.txt", content: "unapproved" })).rejects.toThrow(/EEXIST/u);
     expect(existsSync(target)).toBe(false);
+    expect(readdirSync(root)).toEqual(["notes.txt"]);
   });
 
   it.each([".env", ".env.local", "credentials.json", "mcp.json", "id_rsa", "client.key", ".git/config", ".git-credentials", ".NETRC", ".NpmRc"])(
@@ -451,5 +453,195 @@ describe("local workspace", () => {
     expect(readFileSync(join(home.path, "actions.jsonl"), "utf8")).toBe(JSON.stringify(first) + "\n");
     expect(auditHistoryEntries().map((item) => item.timestamp)).toEqual([Date.parse(first.timestamp), Date.parse(next.timestamp), null]);
     expect(readFileSync(join(home.path, "actions.2.jsonl"))).toEqual(damaged);
+  });
+
+  it("reports a committed write accurately when the success audit append throws", async () => {
+    const activities: LocalActivity[] = [];
+    const changes: Array<{ id: string; path: string }> = [];
+    const recorded: Array<Record<string, unknown>> = [];
+    const gated = new LocalWorkspace(root, () => true, (item) => activities.push(item), {
+      onFileChange: (change) => changes.push({ id: change.id, path: change.path }),
+      appendAudit: (record) => {
+        if (record.status === "success") throw new Error("audit disk full");
+        recorded.push(record);
+      },
+    });
+
+    const result = JSON.parse(await gated.write({ path: "committed.txt", content: "saved bytes\n" })) as Record<string, unknown>;
+    expect(readFileSync(join(root, "committed.txt"), "utf8")).toBe("saved bytes\n");
+    expect(changes).toHaveLength(1);
+    expect(result).toMatchObject({
+      status: "ok",
+      operation: "write",
+      path: "committed.txt",
+      committed: true,
+      audit_logged: false,
+      audit_error: "audit disk full",
+      change_id: changes[0]!.id,
+    });
+    expect(String(result.warning)).toContain("already applied");
+    expect(String(result.warning)).toContain("Do not repeat");
+    expect(activities).toEqual([
+      {
+        operation: "write",
+        paths: ["committed.txt"],
+        status: "success",
+        auditWarning: result.warning,
+        auditError: "audit disk full",
+      },
+    ]);
+    // No contradictory failed-operation audit record is emitted after the write committed.
+    expect(recorded).toEqual([]);
+  });
+
+  it("handles total audit sink failures across write, mkdir, declined actions, and filesystem errors", async () => {
+    const activities: LocalActivity[] = [];
+    const changes: Array<{ id: string }> = [];
+    const auditAttempts: string[] = [];
+    let allow = true;
+    const failingAudit = new LocalWorkspace(root, () => allow, (item) => activities.push(item), {
+      onFileChange: (change) => changes.push({ id: change.id }),
+      appendAudit: (record) => {
+        auditAttempts.push(`${String(record.operation)}:${String(record.status)}`);
+        throw new Error("audit lock timeout");
+      },
+    });
+
+    // 1. Committed mkdir with failing audit sink.
+    const mkdirResult = JSON.parse(await failingAudit.mkdir({ path: "created-dir" })) as Record<string, unknown>;
+    expect(existsSync(join(root, "created-dir"))).toBe(true);
+    expect(mkdirResult).toMatchObject({
+      status: "ok",
+      operation: "mkdir",
+      path: "created-dir",
+      committed: true,
+      audit_logged: false,
+      audit_error: "audit lock timeout",
+    });
+    expect(activities.at(-1)).toMatchObject({ operation: "mkdir", status: "success" });
+    expect(activities.at(-1)?.auditWarning).toContain("audit lock timeout");
+
+    // 2. Declined write preserves denied outcome and emits no file change.
+    allow = false;
+    const deniedResult = JSON.parse(await failingAudit.write({ path: "declined.txt", content: "nope" })) as Record<string, unknown>;
+    expect(existsSync(join(root, "declined.txt"))).toBe(false);
+    expect(deniedResult).toEqual({
+      status: "denied",
+      operation: "write",
+      path: "declined.txt",
+      reason: "User declined this action.",
+    });
+    expect(changes).toHaveLength(0);
+    expect(activities.at(-1)).toMatchObject({ operation: "write", status: "denied" });
+
+    // 3. Actual filesystem failure preserves primary cause and reports audit failure separately without recursion.
+    allow = true;
+    await expect(failingAudit.mkdir({ path: "created-dir" })).rejects.toThrow(/Path already exists.*Audit log write also failed: audit lock timeout/);
+    expect(activities.at(-1)).toMatchObject({ operation: "mkdir", status: "error" });
+    expect(activities.at(-1)?.auditWarning).toContain("audit lock timeout");
+    expect(auditAttempts).toEqual(["mkdir:success", "write:denied", "mkdir:error"]);
+
+    // 4. Ordinary successful operation with a healthy audit sink keeps standard payload.
+    const okActivities: LocalActivity[] = [];
+    const okRecords: Array<Record<string, unknown>> = [];
+    const healthy = new LocalWorkspace(root, () => true, (item) => okActivities.push(item), {
+      appendAudit: (record) => okRecords.push(record),
+    });
+    const okResult = JSON.parse(await healthy.write({ path: "normal.txt", content: "ok" })) as Record<string, unknown>;
+    expect(okResult).toEqual({ status: "ok", operation: "write", path: "normal.txt" });
+    expect(okRecords).toHaveLength(1);
+    expect(okRecords[0]).toMatchObject({ operation: "write", status: "success" });
+    expect(okActivities).toEqual([{ operation: "write", paths: ["normal.txt"], status: "success" }]);
+  });
+
+  it("keeps command execution status separate from audit failure on spawn error, non-zero exit, cancellation, timeout, and success", async () => {
+    const activities: LocalActivity[] = [];
+    const cwdDir = join(root, "vanishing");
+    mkdirSync(cwdDir);
+    let renameOnStart = true;
+
+    const runner = new LocalWorkspace(root, () => true, (item) => activities.push(item), {
+      commandsEnabled: true,
+      appendAudit: () => { throw new Error("audit disk full"); },
+      onCommandEvent: (event) => {
+        if (renameOnStart && event.type === "start") {
+          renameOnStart = false;
+          renameSync(cwdDir, join(root, "vanishing-moved"));
+        }
+      },
+    });
+
+    // 1. Spawn failure (shell never started) must never claim committed: true or "already ran".
+    const spawnResult = JSON.parse(await runner.run({ command: "echo hi", cwd: "vanishing" })) as Record<string, unknown>;
+    expect(spawnResult.status).toBe("error");
+    expect(String(spawnResult.error)).toMatch(/ENOENT/u);
+    expect(spawnResult.committed).toBeUndefined();
+    expect(spawnResult.audit_logged).toBe(false);
+    expect(spawnResult.audit_error).toBe("audit disk full");
+    expect(String(spawnResult.warning)).toContain("execution error");
+    expect(String(spawnResult.warning)).not.toMatch(/already ran|succeeded/iu);
+    expect(activities.at(-1)).toMatchObject({
+      operation: "run",
+      status: "error",
+      auditWarning: spawnResult.warning,
+      auditError: "audit disk full",
+    });
+
+    // 2. Non-zero exit ("failed") must not claim committed: true or assert side effects.
+    const failedResult = JSON.parse(await runner.run({ command: `"${process.execPath}" -e "process.exit(1)"` })) as Record<string, unknown>;
+    expect(failedResult.status).toBe("failed");
+    expect(failedResult.exitCode).toBe(1);
+    expect(failedResult.committed).toBeUndefined();
+    expect(failedResult.audit_logged).toBe(false);
+    expect(failedResult.audit_error).toBe("audit disk full");
+    expect(String(failedResult.warning)).toContain("exited with an error");
+    expect(String(failedResult.warning)).not.toMatch(/already ran|succeeded/iu);
+
+    // 3. Timed-out command must not claim committed: true or assert side effects.
+    const timedOutResult = JSON.parse(await runner.run({
+      command: `"${process.execPath}" -e "setTimeout(() => {}, 10000)"`,
+      timeout_seconds: 1,
+    })) as Record<string, unknown>;
+    expect(timedOutResult.status).toBe("timed_out");
+    expect(timedOutResult.committed).toBeUndefined();
+    expect(timedOutResult.audit_logged).toBe(false);
+    expect(timedOutResult.audit_error).toBe("audit disk full");
+    expect(String(timedOutResult.warning)).toContain("timed out");
+    expect(String(timedOutResult.warning)).not.toMatch(/already ran|succeeded/iu);
+
+    // 4. Cancelled command must not claim committed: true or assert side effects.
+    const controller = new AbortController();
+    const cancelRunner = new LocalWorkspace(root, () => true, (item) => activities.push(item), {
+      commandsEnabled: true,
+      signal: controller.signal,
+      appendAudit: () => { throw new Error("audit disk full"); },
+      onCommandEvent: (event) => {
+        if (event.type === "start") setTimeout(() => controller.abort(new Error("stop")), 50);
+      },
+    });
+    const cancelledResult = JSON.parse(await cancelRunner.run({
+      command: `"${process.execPath}" -e "setTimeout(() => {}, 10000)"`,
+    })) as Record<string, unknown>;
+    expect(cancelledResult.status).toBe("cancelled");
+    expect(cancelledResult.committed).toBeUndefined();
+    expect(cancelledResult.audit_logged).toBe(false);
+    expect(cancelledResult.audit_error).toBe("audit disk full");
+    expect(String(cancelledResult.warning)).toContain("was cancelled");
+    expect(String(cancelledResult.warning)).not.toMatch(/already ran|succeeded/iu);
+
+    // 5. Confirmed successful command (exitCode 0) marks committed: true with a separate audit warning.
+    const okResult = JSON.parse(await runner.run({ command: `"${process.execPath}" -e "console.log('ok')"` })) as Record<string, unknown>;
+    expect(okResult.status).toBe("success");
+    expect(okResult.exitCode).toBe(0);
+    expect(okResult.committed).toBe(true);
+    expect(okResult.audit_logged).toBe(false);
+    expect(okResult.audit_error).toBe("audit disk full");
+    expect(String(okResult.warning)).toContain("succeeded");
+    expect(activities.at(-1)).toMatchObject({
+      operation: "run",
+      status: "success",
+      auditWarning: okResult.warning,
+      auditError: "audit disk full",
+    });
   });
 });
