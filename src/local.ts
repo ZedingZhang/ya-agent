@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, linkSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createTwoFilesPatch } from "diff";
 import { appendAuditRecord } from "./audit-log";
@@ -369,21 +369,71 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       if (this.options.scopedFolder) {
         ({ approved, previous } = await this.options.scopedFolder.write(this.scopedPath(path), content, confirm, this.options.signal));
       } else {
-        if (existsSync(path) && statSync(path).isDirectory()) throw new Error(`Path is a directory: ${path}`);
-        if (!existsSync(dirname(path)) || !statSync(dirname(path)).isDirectory()) throw new Error("Parent directory does not exist; create it first.");
-        previous = existsSync(path) ? readText(path) : undefined;
-        approved = await confirm(previous);
-        if (approved) {
-          if ((existsSync(path) ? readText(path) : undefined) !== previous) throw new Error("File changed during approval. Read again before writing.");
-          if (previous !== undefined && this.options.assertAccess && statSync(path).nlink > 1) {
-            throw new Error("Use local_edit to replace a hard-linked file without altering its other links.");
-          }
-          writeFileSync(path, content, { encoding: "utf8", flag: previous === undefined ? "wx" : "w" });
-        }
+        ({ approved, previous } = await this.writeUnscoped(path, arguments_.path, content, confirm));
       }
       if (approved) this.fileChanged(path, previous, content, "write");
       return this.finishMutation("write", [path], approved);
     });
+  }
+
+  private async writeUnscoped(
+    path: string,
+    input: unknown,
+    content: string,
+    confirm: (previous?: string, resolved?: string) => Promise<boolean>,
+  ): Promise<{ approved: boolean; previous?: string }> {
+    if (existsSync(path) && statSync(path).isDirectory()) throw new Error(`Path is a directory: ${path}`);
+    if (!existsSync(dirname(path)) || !statSync(dirname(path)).isDirectory()) {
+      throw new Error("Parent directory does not exist; create it first.");
+    }
+    const existing = lstatSync(path, { throwIfNoEntry: false });
+    const identity = existing ? statSync(path, { bigint: true }) : undefined;
+    if (identity) {
+      if (identity.ino === 0n) throw new Error(`Cannot verify file identity before writing: ${path}`);
+      // Publishing replaces the file, and a rename needs only directory write permission, so verify
+      // write access on the target without truncating it.
+      try {
+        accessSync(path, constants.W_OK);
+      } catch {
+        throw new Error(`Read-only files cannot be written: ${path}. Ask the user to change its permissions.`);
+      }
+      if (identity.nlink > 1n) {
+        throw new Error("Use local_edit to replace a hard-linked file without altering its other links.");
+      }
+    }
+    const previous = identity ? readText(path) : undefined;
+    const approved = await confirm(previous);
+    if (!approved) return { approved: false, previous };
+    const checkUnchanged = (): void => {
+      if (this.resolveInput(input) !== path || this.resolveInput(path) !== path) {
+        throw new Error("File changed during approval. Read again before writing.");
+      }
+      const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (!identity) {
+        if (entry) throw new Error("File changed during approval. Read again before writing.");
+        return;
+      }
+      const current = statSync(path, { bigint: true, throwIfNoEntry: false });
+      if (!current?.isFile()) throw new Error("File changed during approval. Read again before writing.");
+      if (current.nlink > 1n) {
+        throw new Error("Use local_edit to replace a hard-linked file without altering its other links.");
+      }
+      if (current.dev !== identity.dev || current.ino !== identity.ino || current.mode !== identity.mode
+          || current.uid !== identity.uid || current.gid !== identity.gid || readText(path) !== previous) {
+        throw new Error("File changed during approval. Read again before writing.");
+      }
+    };
+    checkUnchanged();
+    const metadata = identity && { uid: Number(identity.uid), gid: Number(identity.gid), mode: Number(identity.mode) };
+    // Preserve exclusive creation for new files so a concurrent writer is never overwritten.
+    const publish = identity
+      ? undefined
+      : (stage: string, destination: string): void => {
+          linkSync(stage, destination);
+          rmSync(stage, { force: true });
+        };
+    publishEdit(path, content, metadata, checkUnchanged, publish);
+    return { approved: true, previous };
   }
 
   edit(arguments_: ToolArguments): Promise<string> {

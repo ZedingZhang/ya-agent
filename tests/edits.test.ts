@@ -8,7 +8,7 @@ import { tempHome, type TempHome } from "./helpers";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, writeFileSync: vi.fn(actual.writeFileSync), fchownSync: vi.fn(actual.fchownSync), fstatSync: vi.fn(actual.fstatSync), renameSync: vi.fn(actual.renameSync) };
+  return { ...actual, linkSync: vi.fn(actual.linkSync), writeFileSync: vi.fn(actual.writeFileSync), fchownSync: vi.fn(actual.fchownSync), fstatSync: vi.fn(actual.fstatSync), renameSync: vi.fn(actual.renameSync) };
 });
 
 describe("reliable local edits", () => {
@@ -39,6 +39,79 @@ describe("reliable local edits", () => {
     await expect(writeInDirectory(path, "UPDATED!", "", () => {}, async () => true)).rejects.toThrow("disk full");
     expect(readdirSync(root)).toEqual(existing ? ["note.txt"] : []);
     if (existing) expect(readFileSync(path, "utf8")).toBe("original");
+  });
+
+  it.each([false, true])("keeps the destination intact when staging an unscoped CLI local_write runs out of space (existing: %s)", async (existing) => {
+    const path = join(root, "note.txt");
+    if (existing) writeFileSync(path, "original");
+    const changes: unknown[] = [];
+    const tracked = new LocalWorkspace(root, (action) => { actions.push(action); return true; }, undefined, { onFileChange: (change) => changes.push(change) });
+    vi.mocked(writeFileSync).mockImplementationOnce((fd) => {
+      if (typeof fd !== "number") throw new Error("Expected an open stage");
+      writeSync(fd, "UP");
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    });
+    await expect(tracked.write({ path: "note.txt", content: "UPDATED!" })).rejects.toThrow("disk full");
+    expect(readdirSync(root)).toEqual(existing ? ["note.txt"] : []);
+    if (existing) expect(readFileSync(path, "utf8")).toBe("original");
+    expect(changes).toEqual([]);
+  });
+
+  it("never overwrites a file created concurrently during unscoped CLI local_write staging", async () => {
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const path = join(root, "race.txt");
+    const changes: unknown[] = [];
+    const tracked = new LocalWorkspace(root, () => true, undefined, { onFileChange: (change) => changes.push(change) });
+    vi.mocked(linkSync).mockImplementationOnce((stage, destination) => {
+      actual.writeFileSync(String(destination), "created-by-other-writer", "utf8");
+      actual.linkSync(stage, destination);
+    });
+    await expect(tracked.write({ path: "race.txt", content: "staged-content" })).rejects.toThrow(/EEXIST/u);
+    expect(readFileSync(path, "utf8")).toBe("created-by-other-writer");
+    expect(readdirSync(root)).toEqual(["race.txt"]);
+    expect(changes).toEqual([]);
+  });
+
+  it("preserves permissions and emits one change notification on successful unscoped CLI local_write", async () => {
+    const path = join(root, "script.sh");
+    writeFileSync(path, "#!/bin/sh\necho old\n");
+    if (process.platform !== "win32") chmodSync(path, 0o750);
+    const changes: unknown[] = [];
+    const tracked = new LocalWorkspace(root, () => true, undefined, { onFileChange: (change) => changes.push(change) });
+    const result = JSON.parse(await tracked.write({ path: "script.sh", content: "#!/bin/sh\necho new\n" }));
+    expect(result).toMatchObject({ status: "ok", operation: "write" });
+    expect(readFileSync(path, "utf8")).toBe("#!/bin/sh\necho new\n");
+    if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o750);
+    expect(readdirSync(root)).toEqual(["script.sh"]);
+    expect(changes).toHaveLength(1);
+  });
+
+  it("leaves the directory untouched on declined approval or concurrent modification during approval", async () => {
+    const path = join(root, "guarded.txt");
+    writeFileSync(path, "before");
+    const declined = new LocalWorkspace(root, () => false);
+    const declinedResult = JSON.parse(await declined.write({ path: "guarded.txt", content: "after" }));
+    expect(declinedResult).toMatchObject({ status: "denied" });
+    expect(readFileSync(path, "utf8")).toBe("before");
+    expect(readdirSync(root)).toEqual(["guarded.txt"]);
+
+    const raced = new LocalWorkspace(root, () => {
+      writeFileSync(path, "external-edit");
+      return true;
+    });
+    await expect(raced.write({ path: "guarded.txt", content: "after" })).rejects.toThrow(/changed during approval/u);
+    expect(readFileSync(path, "utf8")).toBe("external-edit");
+    expect(readdirSync(root)).toEqual(["guarded.txt"]);
+  });
+
+  it("rejects replacing a hard-linked file via unscoped CLI local_write", async () => {
+    const path = join(root, "primary.txt");
+    const alias = join(root, "alias.txt");
+    writeFileSync(path, "shared");
+    linkSync(path, alias);
+    await expect(workspace.write({ path: "primary.txt", content: "updated" })).rejects.toThrow(/hard-linked/u);
+    expect(readFileSync(path, "utf8")).toBe("shared");
+    expect(readFileSync(alias, "utf8")).toBe("shared");
   });
 
   it("applies a disjoint batch against the original bytes and returns a new revision", async () => {

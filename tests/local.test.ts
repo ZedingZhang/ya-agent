@@ -5,6 +5,7 @@ import {
 } from "node:path";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -34,7 +35,7 @@ import { tempHome, type TempHome } from "./helpers";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, readdirSync: vi.fn(actual.readdirSync), readFileSync: vi.fn(actual.readFileSync), writeFileSync: vi.fn(actual.writeFileSync) };
+  return { ...actual, linkSync: vi.fn(actual.linkSync), readdirSync: vi.fn(actual.readdirSync), readFileSync: vi.fn(actual.readFileSync), writeFileSync: vi.fn(actual.writeFileSync) };
 });
 
 describe("local workspace", () => {
@@ -264,12 +265,13 @@ describe("local workspace", () => {
   it.skipIf(process.platform === "win32")("refuses a symlink planted immediately before new-file creation", async () => {
     const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
     const target = join(home.path, "outside.txt");
-    vi.mocked(writeFileSync).mockImplementationOnce((path, content, options) => {
-      symlinkSync(target, String(path));
-      actual.writeFileSync(path, content, options);
+    vi.mocked(linkSync).mockImplementationOnce((stage, destination) => {
+      symlinkSync(target, String(destination));
+      actual.linkSync(stage, destination);
     });
     await expect(workspace.write({ path: "notes.txt", content: "unapproved" })).rejects.toThrow(/EEXIST/u);
     expect(existsSync(target)).toBe(false);
+    expect(readdirSync(root)).toEqual(["notes.txt"]);
   });
 
   it.each([".env", ".env.local", "credentials.json", "mcp.json", "id_rsa", "client.key", ".git/config", ".git-credentials", ".NETRC", ".NpmRc"])(
