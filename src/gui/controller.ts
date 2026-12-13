@@ -307,16 +307,16 @@ export class GuiController {
   async workspaceEntries(botId: string, path = ".", folderGrantVersion?: string, signal?: AbortSignal): Promise<WorkspaceListing> {
     this.assertActiveBot(botId);
     const grant = this.grants.read(botId);
-    if (!grant || (path !== "." && grant.version !== folderGrantVersion)) return { access: await this.folderAccess(signal), entries: [] };
+    if (!grant || (path !== "." && grant.version !== folderGrantVersion)) return { access: await this.folderAccess(signal), entries: [], limited: false };
     try {
       const workspace = this.workspaceForBot(botId, grant, { signal });
-      const payload = JSON.parse(await workspace.list({ path })) as { entries: Array<{ path: string; type: string }> };
+      const payload = JSON.parse(await workspace.list({ path })) as { entries: Array<{ path: string; type: string }>; limited?: boolean };
       this.verifiedGrants.set(botId, grant.version);
-      return { access: describeFolderAccess(grant, grant.path), entries: payload.entries };
+      return { access: describeFolderAccess(grant, grant.path), entries: payload.entries, limited: payload.limited === true };
     } catch (error) {
       signal?.throwIfAborted();
       const access = await this.folderAccess(signal);
-      if (!access.validWorkspace || access.folderGrantVersion !== grant.version) return { access, entries: [] };
+      if (!access.validWorkspace || access.folderGrantVersion !== grant.version) return { access, entries: [], limited: false };
       throw error;
     }
   }

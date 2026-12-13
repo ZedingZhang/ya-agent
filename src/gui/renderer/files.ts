@@ -1,4 +1,5 @@
 import { el, element, errorText, formatBytes, getBridge } from "./dom";
+import { interpolate } from "./i18n";
 import { t, type RendererStore } from "./state";
 import { reportTaskError, setStatus } from "./status";
 import type { FolderAccess } from "./types";
@@ -109,7 +110,7 @@ export async function renderFiles(store: RendererStore, onSyncControls: () => vo
   element<HTMLDivElement>("file-location").textContent = directory;
   list.replaceChildren();
   try {
-    const { access, entries } = await getBridge().workspaceEntries(botId, directory, expectedVersion);
+    const { access, entries, limited } = await getBridge().workspaceEntries(botId, directory, expectedVersion);
     if (request !== store.fileRequest || botId !== store.currentBot.id || directory !== store.currentDirectory) return;
     applyFolderAvailability(store, access, onSyncControls);
     if (!access.validWorkspace) return;
@@ -127,6 +128,7 @@ export async function renderFiles(store: RendererStore, onSyncControls: () => vo
         void renderFiles(store, onSyncControls);
       }));
     }
+    if (limited) list.append(el("p", "muted", interpolate(t(store, "filesLimited"), { count: entries.length })));
     for (const entry of entries) {
       list.append(fileRow(entry.path.split(/[\\/]/u).at(-1) ?? entry.path, entry.type, entry.type === "directory" ? () => {
         store.currentDirectory = entry.path;
