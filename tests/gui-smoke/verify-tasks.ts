@@ -113,7 +113,7 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
   const markdown = ["A streamed reply.", "- one", "- two", "```ts", "const n = 1;", "```"].join("\n");
   runtime.controller = new GuiController(async (_apiKey, task, _config, options = {}) => {
     if (task === "smoke-mcp") {
-      if (options.mcp?.server !== "notes") throw new Error("Missing MCP selection.");
+      if (!options.mcp || options.mcp.servers.join(",") !== "notes") throw new Error("Missing MCP selection.");
       const approved = await options.mcp.confirm("notes", "lookup", { topic: "release" });
       return { content: approved ? "Approved" : "Declined", mode: "single", usage: {} };
     }
