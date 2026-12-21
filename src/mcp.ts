@@ -4,6 +4,7 @@ import { abortable } from "./cancellation";
 import type { FetchLike } from "./deepseek";
 import { dataHome } from "./config";
 import { loadMcpServers, mcpConfigPath, type McpServer } from "./mcp-config";
+import type { ApprovalDecision } from "./local-tools";
 import type { ToolArguments, ToolDefinition, ToolHandler } from "./types";
 import { VERSION } from "./version";
 
@@ -11,7 +12,8 @@ export interface McpToolSet {
   tools: ToolDefinition[];
   handlers: Record<string, ToolHandler>;
 }
-export type ConfirmMcpCall = (server: string, tool: string, args: ToolArguments) => boolean | Promise<boolean>;
+/** "task" also approves later calls of the same tool in this task. */
+export type ConfirmMcpCall = (server: string, tool: string, args: ToolArguments) => ApprovalDecision | Promise<ApprovalDecision>;
 
 class CatalogError extends Error {}
 
@@ -79,6 +81,7 @@ export async function connectMcp(
   let phase = "initialize";
   const tools: ToolDefinition[] = [];
   const handlers: Record<string, ToolHandler> = Object.create(null);
+  const allowedForTask = new Set<string>();
   try {
     await abortable(client.connect(transport, { signal: startup }), startup);
     phase = "list tools";
@@ -97,8 +100,9 @@ export async function connectMcp(
         handlers[alias] = async (args, callSignal) => {
           const active = signal && callSignal ? AbortSignal.any([signal, callSignal]) : callSignal ?? signal;
           active?.throwIfAborted();
-          const approved = await abortable(Promise.resolve(confirm(name, tool.name, args)), active);
+          const approved = allowedForTask.has(tool.name) || await abortable(Promise.resolve(confirm(name, tool.name, args)), active);
           active?.throwIfAborted();
+          if (approved === "task") allowedForTask.add(tool.name);
           if (!approved) return JSON.stringify({ isError: true, content: ["MCP call denied by user."] });
           const result = await client.request({ method: "tools/call", params: { name: tool.name, arguments: args } },
             CallToolResultSchema, { signal: active, timeout: 60_000 });

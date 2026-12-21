@@ -246,13 +246,21 @@ describe("agent orchestration", () => {
     )).rejects.toThrow(/deepseek-flash/u);
   });
 
-  it("buffers local mode and combines local and web tools", async () => {
+  it("streams local mode through the tool loop and combines local and web tools", async () => {
     const root = join(home.path, "workspace");
     mkdirSync(root);
     const workspace = new LocalWorkspace(root, () => false);
     const client = new FakeClient();
-    const result = await singleAgent(client, "latest weather in notes", new ModelConfig(), "on", () => undefined, workspace);
+    const output: string[] = [];
+    client.runWithTools = async (messages, _config, _maxTokens, tools, handlers, _rounds, _signal, _budget, onContent) => {
+      client.calls.push({ messages, tools, handlers });
+      onContent?.("Reading notes.", 0);
+      onContent?.("answer", 1);
+      return reply("answer");
+    };
+    const result = await singleAgent(client, "latest weather in notes", new ModelConfig(), "on", (text) => output.push(text), workspace);
     expect(result.content).toBe("answer");
+    expect(output.join("")).toBe("Reading notes.\n\nanswer");
     expect(client.streamed).toBe(false);
     const names = new Set(client.calls[0]!.tools?.map((tool) => tool.function.name));
     expect(names).toContain("web_search");

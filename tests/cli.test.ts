@@ -542,8 +542,17 @@ describe("CLI", () => {
     const capture = fakeIo(true, ["n"]);
     const action: LocalAction = { operation: "run", paths: [home.path], summary: "Run command: npm test" };
     expect(await localConfirm(action, true, capture.io)).toBe(false);
-    expect(capture.prompts).toEqual(["Run this command? [y/N] "]);
+    expect(capture.prompts).toEqual(["Run this command? [y/N/a = this command again in this task] "]);
     expect(capture.stdout.output).toContain("npm test");
+  });
+
+  it("answers a to approve an action for the rest of the task", async () => {
+    const capture = fakeIo(true, ["a", "y", "no"]);
+    const action: LocalAction = { operation: "write", paths: [home.path], summary: "Create text file: notes.txt" };
+    expect(await localConfirm(action, false, capture.io)).toBe("task");
+    expect(await localConfirm(action, false, capture.io)).toBe(true);
+    expect(await localConfirm(action, false, capture.io)).toBe(false);
+    expect(capture.prompts[0]).toBe("Apply this file change? [y/N/a = all file changes in this task] ");
   });
 
   it.skipIf(process.platform === "win32")("shows the full bounded command and line count next to CLI approval", async () => {
@@ -552,7 +561,7 @@ describe("CLI", () => {
     const command = "echo first\n\n\techo last";
     await workspace.run({ command });
     expect(capture.stdout.output).toContain(`Run command (3 lines):\n${command}`);
-    expect(capture.prompts).toEqual(["Run this command? [y/N] "]);
+    expect(capture.prompts).toEqual(["Run this command? [y/N/a = this command again in this task] "]);
     const output = capture.stdout.output;
     await expect(workspace.run({ command: `echo hidden;${"\n".repeat(8_000)}npm test` })).rejects.toThrow(/lines/u);
     expect(capture.stdout.output).toBe(output);

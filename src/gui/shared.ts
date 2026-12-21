@@ -2,7 +2,7 @@ import type { ModelId, ReasoningEffort } from "../config";
 import type { CommandEvent } from "../commands";
 import type { FileChange } from "../file-diff";
 import type { HistoryEntry, StoredHistoryKind } from "../history";
-import type { LocalAction, LocalActivity } from "../local-tools";
+import type { ApprovalDecision, LocalAction, LocalActivity } from "../local-tools";
 import type { MemoryCard, MemoryKind, MemoryMatch, MemoryStatus } from "../memory";
 import type { RunResult } from "../orchestrator";
 import type { TodoItem } from "../todos";
@@ -149,7 +149,7 @@ export interface YaBridge {
   clearAudit(): Promise<number>;
   historyEntries(kind: StoredHistoryKind | "chats"): Promise<HistoryEntry[]>;
   deleteHistory(kind: StoredHistoryKind | "chats", ids: string[]): Promise<number>;
-  respondLocalAction(id: string, approved: boolean): void;
+  respondLocalAction(id: string, approved: ApprovalDecision): void;
   openExternal(url: string): Promise<void>;
   onTaskEvent(listener: (event: TaskEvent) => void): () => void;
 }

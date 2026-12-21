@@ -20,7 +20,9 @@ export interface LocalActivity {
   auditError?: string;
 }
 
-export type LocalConfirmation = (action: LocalAction) => boolean | Promise<boolean>;
+/** "task" approves this action and every later one like it in the same task: any file change, or the same command in the same directory. */
+export type ApprovalDecision = boolean | "task";
+export type LocalConfirmation = (action: LocalAction) => ApprovalDecision | Promise<ApprovalDecision>;
 export type LocalActivityObserver = (activity: LocalActivity) => void;
 
 export interface EditResult {
@@ -54,6 +56,8 @@ export interface LocalWorkspaceOptions<Scope extends ScopedFolderIO | undefined 
   /** Shows the model's todo_write plan; the tool is offered with every workspace. */
   onTodos?: (todos: TodoItem[]) => void;
   appendAudit?: (record: Record<string, unknown>) => void;
+  /** Approvals the user extended to the rest of the task; shared by copies made with withSignal. */
+  taskApprovals?: Set<string>;
 }
 
 function tool(
@@ -123,7 +127,7 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "local_edit",
-    "Edit an existing non-sensitive writable UTF-8 file using the revision from local_read and exact old_text/new_text replacements. Each old_text must occur exactly once in the original file, with enough context to disambiguate; ranges cannot overlap. No fuzzy matching or newline normalization. A batch is approved and applied as a whole; stale and read-only files are rejected. On conflict, read again and rebuild the edits.",
+    "Edit an existing non-sensitive writable UTF-8 file using the latest revision from local_read, local_write or local_edit and exact old_text/new_text replacements. Each old_text must occur exactly once in the original file, with enough context to disambiguate; ranges cannot overlap. No fuzzy matching or newline normalization. A batch is approved and applied as a whole; stale and read-only files are rejected. On conflict, read again and rebuild the edits.",
     {
       ...pathProperty,
       expected_revision: { type: "string", pattern: "^[a-f0-9]{64}$" },

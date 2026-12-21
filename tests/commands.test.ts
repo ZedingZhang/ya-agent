@@ -249,6 +249,22 @@ describe("command execution and verification", () => {
     expect(finish.mock.calls.at(-1)?.[0]).toMatchObject({ type: "finish", result });
   });
 
+  it("reruns only the same command in the same directory after the user allows it for the task", async () => {
+    writeFileSync(join(root, "ok.cjs"), 'console.log("ok");');
+    mkdirSync(join(root, "sub"));
+    const asked: LocalAction[] = [];
+    const workspace = new LocalWorkspace(root, (action) => { asked.push(action); return asked.length === 1 ? "task" : false; },
+      undefined, { commandsEnabled: true });
+    const command = nodeCommand("ok.cjs");
+    expect(JSON.parse(await workspace.run({ command }))).toMatchObject({ status: "success" });
+    expect(JSON.parse(await workspace.run({ command }))).toMatchObject({ status: "success" });
+    expect(asked).toHaveLength(1);
+    expect(JSON.parse(await workspace.run({ command: `${command} && echo more` }))).toMatchObject({ status: "denied" });
+    expect(JSON.parse(await workspace.run({ command: nodeCommand("../ok.cjs"), cwd: "sub" }))).toMatchObject({ status: "denied" });
+    expect(JSON.parse(await workspace.write({ path: "notes.txt", content: "x" }))).toMatchObject({ status: "denied" });
+    expect(asked).toHaveLength(4);
+  });
+
   it("requires opt-in and approval before executing a command", async () => {
     const disabled = new LocalWorkspace(root, () => true);
     expect(disabled.tools.map((tool) => tool.function.name)).not.toContain("local_run");

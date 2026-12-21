@@ -127,7 +127,7 @@ describe("GUI controller", () => {
     const onLocalAction = vi.fn(() => false);
     await controller.run({ task: "Check notes", mcpServers: ["notes", "issues"] }, { onLocalAction, onContent: vi.fn() });
     const options = runner.mock.calls[0]![3]!;
-    expect(options.onContent).toBeUndefined();
+    expect(options.onContent).toBeDefined();
     expect(options.mcp!.servers).toEqual(["notes", "issues"]);
     expect(await options.mcp!.confirm("notes", "lookup", { topic: "release" })).toBe(false);
     expect(onLocalAction).toHaveBeenCalledWith(expect.objectContaining({ operation: "mcp", summary: "MCP · notes / lookup", diff: expect.stringContaining("release") }));
@@ -811,12 +811,14 @@ describe("GUI controller", () => {
     expect(loadConfig()).toEqual(saved);
   });
 
-  it("streams only simple, non-local, non-ToA tasks", () => {
+  it("streams every task except ToA, including local and MCP tool loops", () => {
     const controller = new GuiController();
     expect(controller.canStream({ task: "Explain recursion" })).toBe(true);
     expect(controller.canStream({ task: "latest news", webMode: "on" })).toBe(true);
     expect(controller.canStream({ task: "Explain recursion", toa: true })).toBe(false);
-    expect(controller.canStream({ task: "Explain recursion", local: true })).toBe(false);
+    expect(controller.canStream({ task: "Explain recursion", local: true })).toBe(true);
+    expect(controller.canStream({ task: "Explain recursion", mcpServers: ["notes"] })).toBe(true);
+    expect(controller.canStream({ task: "Explain recursion", stream: false })).toBe(false);
   });
 
   it("passes callbacks and a confined workspace to the shared task service", async () => {

@@ -11,6 +11,7 @@ import { runTask } from "../../service";
 import { search } from "../../web";
 import { VERSION } from "../../version";
 import { GuiController } from "../controller";
+import type { ApprovalDecision } from "../../local-tools";
 import type { AppState, CommittedOutcome, TaskEvent } from "../shared";
 import { BotHistoryStore } from "./bot-history";
 import { assertTrustedSender, isTrustedRendererUrl } from "./validators";
@@ -18,7 +19,7 @@ import { assertTrustedSender, isTrustedRendererUrl } from "./validators";
 export const LOCAL_ACTION_TIMEOUT_MS = 120_000;
 
 export interface PendingActionEntry {
-  resolve: (approved: boolean) => void;
+  resolve: (approved: ApprovalDecision) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }

@@ -255,34 +255,32 @@ export async function singleAgent(
   const skilled = await withSkills(await withProjectInstructions(context, localWorkspace, signal), localWorkspace, signal);
   // The ToA budget splits work between agents; one agent's turn is limited only by this output cap.
   const maxTokens = SINGLE_AGENT_MAX_TOKENS;
-  if (onContent && !skilled.loadSkill && !mcp && !localWorkspace) {
-    let round = 0;
-    let shown = "";
-    let streamed = false;
-    const stream = (chunk: string, chunkRound = 0): void => {
-      if (!chunk) return;
-      if (chunkRound !== round) {
-        // Text written before a tool call stays visible; the answer starts a new paragraph.
-        round = chunkRound;
-        shown = "";
-        if (streamed) onContent("\n\n");
-      }
-      streamed = true;
-      shown += chunk;
-      onContent(chunk);
-    };
-    const reply = webMode === "off"
-      ? await client.completeStream(skilled.messages, config, maxTokens, stream)
-      : await runAgent(client, skilled, config, maxTokens, { signal, onContent: stream });
+  let round = 0;
+  let shown = "";
+  let streamed = false;
+  const stream = onContent && ((chunk: string, chunkRound = 0): void => {
+    if (!chunk) return;
+    if (chunkRound !== round) {
+      // Text written before a tool call stays visible; the answer starts a new paragraph.
+      round = chunkRound;
+      shown = "";
+      if (streamed) onContent("\n\n");
+    }
+    streamed = true;
+    shown += chunk;
+    onContent(chunk);
+  });
+  const toolless = webMode === "off" && !skilled.loadSkill && !mcp && !localWorkspace;
+  const reply = stream && toolless
+    ? await client.completeStream(skilled.messages, config, maxTokens, stream)
+    : await runAgent(client, skilled, config, maxTokens, { localWorkspace, signal, mcp, onContent: stream });
+  if (onContent) {
     // Show what streaming did not deliver, such as a truncation notice or an unstreamed answer.
     const rest = reply.content.startsWith(shown) ? reply.content.slice(shown.length) : `${streamed ? "\n\n" : ""}${reply.content}`;
     if (rest) onContent(rest);
-    return { content: reply.content, mode: "single", usage: reply.usage };
   }
-  const reply = await runAgent(client, skilled, config, maxTokens, { localWorkspace, signal, mcp });
   const result: RunResult = { content: reply.content, mode: "single", usage: reply.usage };
   if (localWorkspace?.commandsEnabled) result.commands = [...localWorkspace.commandResults];
-  if (skilled.loadSkill) onContent?.(result.content);
   return result;
 }
 
