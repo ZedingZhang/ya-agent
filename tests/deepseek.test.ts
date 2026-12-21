@@ -3,10 +3,14 @@ import { ModelConfig } from "../src/config";
 import {
   DeepSeekClient,
   DeepSeekError,
+  MAX_CODING_TOOL_CALL_ROUNDS,
   MAX_TOOL_CALL_ROUNDS,
+  MAX_TOOL_ROUNDS_LIMIT,
+  TRUNCATED_ANSWER_NOTICE,
+  elideOldToolResults,
   type FetchLike,
 } from "../src/deepseek";
-import type { ToolCall } from "../src/types";
+import type { ChatMessage, ToolCall } from "../src/types";
 import { CompletionBudget } from "../src/tokens";
 
 function jsonResponse(value: unknown, status = 200): Response {
@@ -539,5 +543,92 @@ describe("DeepSeek client", () => {
   it("rejects malformed response bodies with a useful error", async () => {
     const fetcher: FetchLike = async () => jsonResponse({ unexpected: true });
     await expect(new DeepSeekClient("key", fetcher).complete([], new ModelConfig(), 100)).rejects.toThrow(/Unexpected DeepSeek response/u);
+  });
+});
+
+describe("DeepSeek streamed tool loop", () => {
+  const sse = (...events: unknown[]): Response => streamResponse([...events.map((event) => `data: ${JSON.stringify(event)}\n\n`), "data: [DONE]\n\n"]);
+  const toolDelta = (fields: Record<string, unknown>, finish_reason: string | null = null) =>
+    ({ choices: [{ delta: { tool_calls: [{ index: 0, ...fields }] }, finish_reason }] });
+
+  it("assembles streamed tool-call deltas and replays reasoning with the tool turn", async () => {
+    const payloads: Record<string, unknown>[] = [];
+    const fetcher = vi.fn<FetchLike>(async (_input, init) => {
+      payloads.push(payloadFrom(init));
+      return payloads.length === 1
+        ? sse(
+          { choices: [{ delta: { reasoning_content: "Need the file." } }] },
+          toolDelta({ id: "call-1", type: "function", function: { name: "check", arguments: '{"pa' } }),
+          toolDelta({ function: { arguments: 'th":"a.ts"}' } }, "tool_calls"),
+        )
+        : sse({ choices: [{ delta: { content: "Checked" }, finish_reason: "stop" }] });
+    });
+    const handler = vi.fn(() => "ok");
+    const reply = await new DeepSeekClient("key", fetcher).runWithTools([], new ModelConfig({ thinkingEnabled: true }), 100, [], { check: handler });
+    expect(reply.content).toBe("Checked");
+    expect(handler).toHaveBeenCalledWith({ path: "a.ts" });
+    expect(payloads[0]).toMatchObject({ stream: true, stream_options: { include_usage: true } });
+    expect((payloads[1]!.messages as unknown[]).slice(-2)).toEqual([
+      { role: "assistant", content: "", reasoning_content: "Need the file.",
+        tool_calls: [{ id: "call-1", type: "function", function: { name: "check", arguments: '{"path":"a.ts"}' } }] },
+      { role: "tool", tool_call_id: "call-1", content: "ok" },
+    ]);
+  });
+
+  it("never runs a tool call cut off at max_tokens and asks for a smaller step", async () => {
+    const payloads: Record<string, unknown>[] = [];
+    const fetcher = vi.fn<FetchLike>(async (_input, init) => {
+      payloads.push(payloadFrom(init));
+      return payloads.length === 1
+        ? sse(toolDelta({ id: "call-1", type: "function", function: { name: "check", arguments: '{"content":"par' } }, "length"))
+        : sse({ choices: [{ delta: { content: "Done in smaller steps" }, finish_reason: "stop" }] });
+    });
+    const handler = vi.fn(() => "unexpected");
+    const reply = await new DeepSeekClient("key", fetcher).runWithTools([], new ModelConfig(), 100, [], { check: handler });
+    expect(handler).not.toHaveBeenCalled();
+    expect(reply.content).toBe("Done in smaller steps");
+    expect((payloads[1]!.messages as ChatMessage[]).at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("output token limit") });
+  });
+
+  it.each([
+    ["streamed", () => sse({ choices: [{ delta: { content: "Half an answ" }, finish_reason: "length" }] })],
+    ["JSON", () => jsonResponse({ choices: [{ finish_reason: "length", message: { role: "assistant", content: "Half an answ" } }] })],
+  ])("marks a %s answer cut off at max_tokens as incomplete", async (_name, response) => {
+    const reply = await new DeepSeekClient("key", vi.fn<FetchLike>(async () => response())).runWithTools([], new ModelConfig(), 100);
+    expect(reply.truncated).toBe(true);
+    expect(reply.content).toBe(`Half an answ${TRUNCATED_ANSWER_NOTICE}`);
+  });
+
+  it("marks a truncated streamed answer for the streaming caller", async () => {
+    const chunks: string[] = [];
+    const reply = await new DeepSeekClient("key", vi.fn<FetchLike>(async () =>
+      sse({ choices: [{ delta: { content: "Half" }, finish_reason: "length" }] }))).completeStream([], new ModelConfig(), 100, (chunk) => chunks.push(chunk));
+    expect(chunks).toEqual(["Half"]);
+    expect(reply.content).toBe(`Half${TRUNCATED_ANSWER_NOTICE}`);
+  });
+
+  it("allows up to the coding round limit", async () => {
+    await expect(new DeepSeekClient("key", vi.fn<FetchLike>()).runWithTools([], new ModelConfig(), 100, [], {}, MAX_TOOL_ROUNDS_LIMIT + 1))
+      .rejects.toThrow(`from 1 to ${MAX_TOOL_ROUNDS_LIMIT}`);
+    expect(MAX_CODING_TOOL_CALL_ROUNDS).toBeLessThanOrEqual(MAX_TOOL_ROUNDS_LIMIT);
+  });
+});
+
+describe("tool result eliding", () => {
+  it("replaces the oldest tool results once their total exceeds the limit", () => {
+    const messages: ChatMessage[] = [
+      { role: "user", content: "x".repeat(500) },
+      { role: "tool", tool_call_id: "1", content: "a".repeat(400) },
+      { role: "tool", tool_call_id: "2", content: "b".repeat(400) },
+      { role: "tool", tool_call_id: "3", content: "c".repeat(400) },
+    ];
+    elideOldToolResults(messages, 1_000);
+    expect(messages[0]!.content).toBe("x".repeat(500));
+    expect(JSON.parse(String(messages[1]!.content))).toMatchObject({ elided: true });
+    expect(messages[2]!.content).toBe("b".repeat(400));
+    expect(messages[3]!.content).toBe("c".repeat(400));
+    const once = structuredClone(messages);
+    elideOldToolResults(messages, 1_000);
+    expect(messages).toEqual(once);
   });
 });

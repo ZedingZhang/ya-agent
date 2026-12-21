@@ -130,7 +130,7 @@ describe("conversation context in model requests", () => {
     const fetcher: FetchLike = async (_input, init) => {
       requests.push(JSON.parse(String(init?.body)).messages);
       const content = requests.length === 1 ? "Draft [ICM_GAP]" : "Evidence supplement";
-      return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content } }] }));
+      return Response.json({ choices: [{ message: { role: "assistant", content } }] });
     };
     await runTask("test-key", "继续", new ModelConfig(), {
       history, webMode: "auto", clientFactory: (key) => new DeepSeekClient(key, fetcher),
@@ -145,7 +145,7 @@ describe("conversation context in model requests", () => {
     const fetcher: FetchLike = async (_input, init) => {
       requests.push(JSON.parse(String(init?.body)).messages);
       const content = requests.length === 3 ? "Draft [ICM_GAP]" : "Evidence";
-      return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content } }] }));
+      return Response.json({ choices: [{ message: { role: "assistant", content } }] });
     };
     const botProfile = { name: "Reviewer", instructions: "Quote the original wording." };
     const images = [{ type: "file", file_id: "current-chart" }] as const;
@@ -170,7 +170,7 @@ describe("conversation context in model requests", () => {
     const requests: ChatMessage[][] = [];
     const clientFactory = (key: string) => new DeepSeekClient(key, async (_input, init) => {
       requests.push(JSON.parse(String(init?.body)).messages);
-      return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content: "answer" } }] }));
+      return Response.json({ choices: [{ message: { role: "assistant", content: "answer" } }] });
     });
     await runTask("test-key", "继续", new ModelConfig(), { history, webMode: "off", clientFactory });
     await runTask("test-key", "Another conversation", new ModelConfig(), { webMode: "off", clientFactory });

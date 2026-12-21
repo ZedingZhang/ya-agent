@@ -9,7 +9,9 @@ import { applyTextEdits, textRevision } from "./edits";
 import { createFileChange } from "./file-diff";
 import { expandHome } from "./fs-utils";
 import { errorMessage } from "./guards";
-import { MAX_TEXT_BYTES, isSensitive, listDirectory, outsideWorkspace, physicalWorkspacePath, readText, searchFiles } from "./local-files";
+import {
+  MAX_TEXT_BYTES, isSensitive, listDirectory, outsideWorkspace, physicalWorkspacePath, readText, readWindow, readWindowOptions, searchFiles,
+} from "./local-files";
 import {
   LOCAL_RUN_TOOL, LOCAL_TOOLS,
   type ConfirmEdit, type EditResult, type LocalAction, type LocalActivity,
@@ -321,10 +323,12 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   read(arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string> {
     let path = this.resolveInput(arguments_.path);
     if (isSensitive(path)) throw new Error("Reading sensitive files is blocked in local mode.");
+    const range = readWindowOptions(arguments_.offset, arguments_.limit);
     const finish = (content: string): string => {
       this.activity("read", [path], "success");
       this.options.assertAccess?.();
-      return JSON.stringify({ path: this.relativePath(path), content, revision: textRevision(content) });
+      // The revision always covers the whole file, so local_edit works after a partial read.
+      return JSON.stringify({ path: this.relativePath(path), ...readWindow(content, range), revision: textRevision(content) });
     };
     return this.options.scopedFolder
       ? this.options.scopedFolder.read(this.scopedPath(path), this.operationSignal(signal),

@@ -1,5 +1,6 @@
 import { MAX_COMMAND_LINES, MAX_COMMAND_TIMEOUT_SECONDS, type CommandEvent } from "./commands";
 import { MAX_EDITS } from "./edits";
+import { MAX_READ_LINES } from "./local-files";
 import type { FileChange } from "./file-diff";
 import type { ToolDefinition } from "./types";
 
@@ -90,7 +91,16 @@ const pathProperty = { path: { type: "string" } };
 
 export const LOCAL_TOOLS: ToolDefinition[] = [
   tool("local_list", "List up to 200 entries in a directory inside the authorized workspace.", pathProperty),
-  tool("local_read", "Read a UTF-8 text file up to 1 MiB inside the authorized workspace. Returns exact content and its revision for local_edit. Sensitive files are blocked.", pathProperty, ["path"]),
+  tool(
+    "local_read",
+    `Read a UTF-8 text file up to 1 MiB inside the authorized workspace. Returns exact content and the whole file's revision for local_edit. At most ${MAX_READ_LINES} lines or 256 KiB are returned per call; a partial result adds startLine, endLine, totalLines and truncated, so read the rest with offset. Sensitive files are blocked.`,
+    {
+      ...pathProperty,
+      offset: { type: "integer", minimum: 1, description: "First line to return, counted from 1 (default: 1)." },
+      limit: { type: "integer", minimum: 1, maximum: MAX_READ_LINES, description: `Most lines to return (default and max: ${MAX_READ_LINES}).` },
+    },
+    ["path"],
+  ),
   tool(
     "local_search",
     "Search file names and non-sensitive UTF-8 text files inside the authorized workspace, skipping node_modules, dist, and .next directories unless selected as the search root.",

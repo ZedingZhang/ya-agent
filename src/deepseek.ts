@@ -16,8 +16,14 @@ import { CompletionBudget, sumUsage } from "./tokens";
 
 export const API_URL = "https://api.deepseek.com/chat/completions";
 export const MAX_TOOL_CALL_ROUNDS = 6;
-export const MAX_CODING_TOOL_CALL_ROUNDS = 20;
+export const MAX_CODING_TOOL_CALL_ROUNDS = 60;
+export const MAX_TOOL_ROUNDS_LIMIT = 100;
 export const MAX_REQUEST_ATTEMPTS = 3;
+/** Tool results kept verbatim in one tool loop before the oldest are elided. */
+export const MAX_TOOL_RESULT_CHARS = 400_000;
+export const TRUNCATED_ANSWER_NOTICE = "\n\n[Ya: this answer reached the output token limit and may be incomplete.]";
+const TRUNCATED_TOOL_CALL_MESSAGE = "Your previous reply reached the output token limit before its tool calls were complete, so it was discarded and no tool ran. Continue with smaller steps, for example several small local_edit replacements instead of one large write.";
+const ELIDED_TOOL_RESULT = JSON.stringify({ elided: true, note: "This earlier tool result was removed to keep the context small. Run the tool again if you still need it." });
 
 const REQUEST_TIMEOUT_MS = 90_000;
 const STREAM_IDLE_TIMEOUT_MS = 90_000;
@@ -65,6 +71,8 @@ export interface ModelReply {
   toolCalls: ToolCall[];
   usage: TokenUsage;
   assistantMessage: ChatMessage;
+  /** The provider stopped at max_tokens, so content and tool arguments can be incomplete. */
+  truncated?: boolean;
 }
 
 export interface DeepSeekPayload {
@@ -105,7 +113,24 @@ function replyFromBody(body: unknown): ModelReply {
     toolCalls: Array.isArray(message.tool_calls) ? message.tool_calls : [],
     usage: usageFromBody(body),
     assistantMessage: message,
+    ...(choice?.finish_reason === "length" ? { truncated: true } : {}),
   };
+}
+
+/** Keep the newest tool results and replace the oldest once their total size exceeds the limit. */
+export function elideOldToolResults(messages: ChatMessage[], limit = MAX_TOOL_RESULT_CHARS): void {
+  const size = (message: ChatMessage): number => typeof message.content === "string" ? message.content.length : 0;
+  let total = messages.reduce((sum, message) => sum + (message.role === "tool" ? size(message) : 0), 0);
+  for (let index = 0; index < messages.length && total > limit; index += 1) {
+    const message = messages[index]!;
+    if (message.role !== "tool" || message.content === ELIDED_TOOL_RESULT) continue;
+    total -= size(message) - ELIDED_TOOL_RESULT.length;
+    messages[index] = { ...message, content: ELIDED_TOOL_RESULT };
+  }
+}
+
+function withTruncationNotice(reply: ModelReply): ModelReply {
+  return reply.truncated ? { ...reply, content: `${reply.content}${TRUNCATED_ANSWER_NOTICE}` } : reply;
 }
 
 function validateImageMessages(messages: ChatMessage[]): number {
@@ -268,19 +293,51 @@ export class DeepSeekClient {
     maxTokens: number,
     onContent: (content: string) => void,
   ): Promise<ModelReply> {
+    return withTruncationNotice(await this.streamTurn(messages, config, maxTokens, undefined, onContent));
+  }
+
+  /** One streamed model turn. Streaming keeps long generations under the idle timeout instead of a total one. */
+  async streamTurn(
+    messages: ChatMessage[],
+    config: ModelConfig,
+    maxTokens: number,
+    tools?: ToolDefinition[],
+    onContent?: (content: string) => void,
+  ): Promise<ModelReply> {
     config.validate();
-    const payload = this.payload(messages, config, maxTokens, undefined, true);
+    const payload = this.payload(messages, config, maxTokens, tools, true);
+    const account = typeof this.apiKey !== "string";
     return this.withRetry((markDelivered) => this.request(payload, async (response, signal, onActivity) => {
+      const emit = (text: string): void => {
+        if (!text || !onContent) return;
+        markDelivered();
+        onContent(text);
+      };
+      // Some proxies ignore stream: true; accept their complete JSON body.
+      if (/\bjson\b/iu.test(response.headers.get("Content-Type") ?? "")) {
+        const text = await readNetwork(() => abortable(response.text(), signal));
+        let body: unknown;
+        try {
+          body = JSON.parse(text) as unknown;
+        } catch (error) {
+          throw new NetworkError("DeepSeek API returned invalid JSON.", undefined, undefined, { cause: error });
+        }
+        const reply = account ? messagesReply(body) : replyFromBody(body);
+        emit(reply.content);
+        return reply;
+      }
       const content: string[] = [];
       const reasoning: string[] = [];
       const usage: TokenUsage = {};
       const accountBlocks: Record<string, unknown>[] = [];
+      const accountInputs = new Map<number, string>();
+      const calls: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }> = [];
       let receivedFinishReason = false;
-      const emit = (text: string): void => {
-        if (!text) return;
-        content.push(text);
-        markDelivered();
-        onContent(text);
+      let truncated = false;
+      const text = (value: string): void => {
+        if (!value) return;
+        content.push(value);
+        emit(value);
       };
       const done = await readServerSentEvents(response, (data) => {
         if (data === "[DONE]") return true;
@@ -292,7 +349,7 @@ export class DeepSeekClient {
             undefined, undefined, { cause: error });
         }
         if (!isRecord(chunk)) return false;
-        if (typeof this.apiKey !== "string") {
+        if (account) {
           if (chunk.type === "error") {
             const type = isRecord(chunk.error) ? chunk.error.type : undefined;
             const status = type === "rate_limit_error" ? 429 : type === "overloaded_error" ? 529 : type === "api_error" ? 500 : undefined;
@@ -301,22 +358,30 @@ export class DeepSeekClient {
           }
           if (chunk.type === "message_start" && isRecord(chunk.message) && isRecord(chunk.message.usage)) Object.assign(usage, chunk.message.usage);
           if (isRecord(chunk.usage)) Object.assign(usage, chunk.usage);
+          if (chunk.type === "message_delta" && isRecord(chunk.delta) && chunk.delta.stop_reason === "max_tokens") truncated = true;
           if (chunk.type === "content_block_start") {
             if (chunk.index !== accountBlocks.length || !isRecord(chunk.content_block)) throw new DeepSeekError("Invalid DeepSeek account stream block.");
             const block = chunk.content_block;
-            if (block.type !== "text" && block.type !== "thinking") throw new DeepSeekError("Unexpected DeepSeek account stream content.");
+            if (block.type !== "text" && block.type !== "thinking" && block.type !== "tool_use") {
+              throw new DeepSeekError("Unexpected DeepSeek account stream content.");
+            }
+            if (block.type === "tool_use" && (typeof block.id !== "string" || typeof block.name !== "string")) {
+              throw new DeepSeekError("Invalid DeepSeek account tool call.");
+            }
             accountBlocks.push({ ...block });
-            if (typeof block.text === "string") emit(block.text);
+            if (typeof block.text === "string") text(block.text);
             if (typeof block.thinking === "string") reasoning.push(block.thinking);
           }
           if (chunk.type === "content_block_delta" && isRecord(chunk.delta)) {
-            const block = accountBlocks[chunk.index as number];
+            const index = chunk.index as number;
+            const block = accountBlocks[index];
             if (!block) throw new DeepSeekError("Invalid DeepSeek account stream block.");
             for (const key of ["text", "thinking", "signature"] as const) {
               const delta = chunk.delta[key];
               if (typeof delta === "string") block[key] = String(block[key] ?? "") + delta;
             }
-            if (typeof chunk.delta.text === "string") emit(chunk.delta.text);
+            if (typeof chunk.delta.partial_json === "string") accountInputs.set(index, (accountInputs.get(index) ?? "") + chunk.delta.partial_json);
+            if (typeof chunk.delta.text === "string") text(chunk.delta.text);
             if (typeof chunk.delta.thinking === "string") reasoning.push(chunk.delta.thinking);
           }
           return chunk.type === "message_stop";
@@ -326,28 +391,62 @@ export class DeepSeekClient {
         const first = isRecord(choices[0]) ? choices[0] : undefined;
         const delta = first && isRecord(first.delta) ? first.delta : undefined;
         if (delta && typeof delta.reasoning_content === "string") reasoning.push(delta.reasoning_content);
-        if (delta && typeof delta.content === "string") emit(delta.content);
+        if (delta && typeof delta.content === "string") text(delta.content);
+        for (const part of delta && Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
+          if (!isRecord(part)) continue;
+          const index = typeof part.index === "number" ? part.index : calls.length;
+          const call = calls[index] ??= { id: "", type: "function", function: { name: "", arguments: "" } };
+          if (typeof part.id === "string") call.id += part.id;
+          const fn: Record<string, unknown> = isRecord(part.function) ? part.function : {};
+          if (typeof fn.name === "string") call.function.name += fn.name;
+          if (typeof fn.arguments === "string") call.function.arguments += fn.arguments;
+        }
         const finishReason = typeof first?.finish_reason === "string" ? first.finish_reason.trim() : "";
         if (interruptedFinishReason(finishReason)) {
           throw new DeepSeekError(`DeepSeek API stream interrupted: ${finishReason}.`);
         }
+        if (finishReason === "length") truncated = true;
         // The API can send usage in a separate chunk after the final choice.
         if (finishReason) receivedFinishReason = true;
         return false;
       }, signal, onActivity);
       if (!done && !receivedFinishReason) {
-        const source = typeof this.apiKey === "string" ? "API" : "account";
-        throw new NetworkError(`DeepSeek ${source} stream ended before completion.`);
+        throw new NetworkError(`DeepSeek ${account ? "account" : "API"} stream ended before completion.`);
       }
       const joinedContent = content.join("");
       const joinedReasoning = reasoning.join("");
+      let toolCalls: ToolCall[] = calls.filter(Boolean);
+      if (account) {
+        toolCalls = [];
+        for (const [index, block] of accountBlocks.entries()) {
+          if (block.type !== "tool_use") continue;
+          const raw = accountInputs.get(index);
+          let input: unknown = isRecord(block.input) ? block.input : {};
+          // A max_tokens stop leaves partial JSON; the tool loop discards those calls.
+          if (raw?.trim() && !truncated) {
+            try {
+              input = JSON.parse(raw) as unknown;
+            } catch {
+              throw new DeepSeekError("Invalid DeepSeek account tool call.");
+            }
+          }
+          if (!isRecord(input)) throw new DeepSeekError("Invalid DeepSeek account tool call.");
+          block.input = input;
+          toolCalls.push({ id: block.id as string, type: "function", function: { name: block.name as string, arguments: JSON.stringify(input) } });
+        }
+      }
       return {
         content: joinedContent,
         ...(joinedReasoning ? { reasoningContent: joinedReasoning } : {}),
-        toolCalls: [],
+        toolCalls,
         usage,
-        assistantMessage: { role: "assistant", content: joinedContent,
-          ...(typeof this.apiKey === "string" ? {} : { account_content: accountBlocks }) },
+        assistantMessage: {
+          role: "assistant", content: joinedContent,
+          ...(account ? { account_content: accountBlocks } : {}),
+          ...(joinedReasoning ? { reasoning_content: joinedReasoning } : {}),
+          ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+        },
+        ...(truncated ? { truncated: true } : {}),
       };
     }));
   }
@@ -367,7 +466,9 @@ export class DeepSeekClient {
       return new DeepSeekClient(this.apiKey, this.fetcher, this.sleep, combined)
         .runWithTools(messages, config, maxTokens, tools, toolHandlers, maxRounds, undefined, budget);
     }
-    if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > 40) throw new Error("Tool rounds must be an integer from 1 to 40.");
+    if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_TOOL_ROUNDS_LIMIT) {
+      throw new Error(`Tool rounds must be an integer from 1 to ${MAX_TOOL_ROUNDS_LIMIT}.`);
+    }
     const transientMessages = [...messages];
     let usage: TokenUsage = {};
     const record = (reply: ModelReply, requested: number): ModelReply => {
@@ -380,9 +481,15 @@ export class DeepSeekClient {
       if (budget && tools?.length && budget.remaining <= finalReserve) break;
       const allowance = budget ? Math.min(maxTokens, budget.remaining - (tools?.length ? finalReserve : 0)) : maxTokens;
       if (allowance < 1) throw new DeepSeekError("Completion token budget exhausted before a final answer.");
-      const reply = record(await this.complete(transientMessages, config, allowance, tools), allowance);
-      if (reply.toolCalls.length === 0) return reply;
+      elideOldToolResults(transientMessages);
+      const reply = record(await this.streamTurn(transientMessages, config, allowance, tools), allowance);
+      if (reply.toolCalls.length === 0) return withTruncationNotice(reply);
       if (round === maxRounds) break;
+      if (reply.truncated) {
+        // Incomplete tool arguments must never run; ask for a smaller step instead.
+        transientMessages.push({ role: "user", content: TRUNCATED_TOOL_CALL_MESSAGE });
+        continue;
+      }
       transientMessages.push(reply.assistantMessage);
       for (const call of reply.toolCalls) {
         this.signal?.throwIfAborted();
@@ -414,8 +521,9 @@ export class DeepSeekClient {
     });
     const allowance = budget ? Math.min(maxTokens, budget.remaining) : maxTokens;
     if (allowance < 1) throw new DeepSeekError("Completion token budget exhausted before a final answer.");
-    const reply = record(await this.complete(transientMessages, config, allowance), allowance);
-    if (reply.toolCalls.length === 0) return reply;
+    elideOldToolResults(transientMessages);
+    const reply = record(await this.streamTurn(transientMessages, config, allowance), allowance);
+    if (reply.toolCalls.length === 0) return withTruncationNotice(reply);
     throw new DeepSeekError(`Tool-call limit (${maxRounds} rounds) reached before a final answer.`);
   }
 }
