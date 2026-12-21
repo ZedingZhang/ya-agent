@@ -83,6 +83,8 @@ export interface DeepSeekPayload {
   max_tokens: number;
   reasoning_effort?: ReasoningEffort;
   tools?: ToolDefinition[];
+  /** "none" keeps tool definitions (required while the history has tool calls) but forbids new calls. */
+  tool_choice?: "none";
   stream_options?: { include_usage: true };
 }
 
@@ -303,9 +305,11 @@ export class DeepSeekClient {
     maxTokens: number,
     tools?: ToolDefinition[],
     onContent?: (content: string) => void,
+    toolChoice?: "none",
   ): Promise<ModelReply> {
     config.validate();
     const payload = this.payload(messages, config, maxTokens, tools, true);
+    if (toolChoice && payload.tools) payload.tool_choice = toolChoice;
     const account = typeof this.apiKey !== "string";
     return this.withRetry((markDelivered) => this.request(payload, async (response, signal, onActivity) => {
       const emit = (text: string): void => {
@@ -522,7 +526,8 @@ export class DeepSeekClient {
     const allowance = budget ? Math.min(maxTokens, budget.remaining) : maxTokens;
     if (allowance < 1) throw new DeepSeekError("Completion token budget exhausted before a final answer.");
     elideOldToolResults(transientMessages);
-    const reply = record(await this.streamTurn(transientMessages, config, allowance), allowance);
+    // Keep the tools the history refers to; the Messages API rejects tool blocks without them.
+    const reply = record(await this.streamTurn(transientMessages, config, allowance, tools, undefined, "none"), allowance);
     if (reply.toolCalls.length === 0) return withTruncationNotice(reply);
     throw new DeepSeekError(`Tool-call limit (${maxRounds} rounds) reached before a final answer.`);
   }

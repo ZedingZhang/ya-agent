@@ -325,6 +325,29 @@ describe("DeepSeek account streamed tool loop", () => {
     ]);
   });
 
+  it("keeps tools but forbids calls in the final answer after the round limit", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetcher = vi.fn<FetchLike>(async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return bodies.length <= 2 ? stream([
+        { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: `call-${bodies.length}`, name: "lookup", input: {} } },
+        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{}" } },
+        { type: "message_delta", delta: { stop_reason: "tool_use" } },
+        { type: "message_stop" },
+      ]) : stream([
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "Best answer" } },
+        { type: "message_stop" },
+      ]);
+    });
+    const reply = await new DeepSeekClient(credential, fetcher).runWithTools(
+      [{ role: "user", content: "Find item" }], new ModelConfig(), 500, [tool], { lookup: () => "item found" }, 1);
+    expect(reply.content).toBe("Best answer");
+    expect(bodies).toHaveLength(3);
+    expect(bodies[1]).not.toHaveProperty("tool_choice");
+    expect(bodies[2]).toMatchObject({ tools: [expect.objectContaining({ name: "lookup" })], tool_choice: { type: "none" } });
+    expect(JSON.stringify(bodies[2]!.messages)).toContain('"tool_result"');
+  });
+
   it("discards a tool_use cut off at max_tokens", async () => {
     const fetcher = vi.fn<FetchLike>()
       .mockResolvedValueOnce(stream([

@@ -219,6 +219,7 @@ ya ask --local --exec --approve --approve-commands --no-feedback "Fix the bug an
   - Tasks with local workspace tools, in the CLI or a desktop folder grant, allow up to **60 tool rounds** for inspection, repair, and verification (other tasks retain the 6-round limit). Final answers must report the checks performed and any failures, denied commands, or incomplete checks.
   - Tool rounds stream from DeepSeek, so a long generation is bounded by the 90-second idle timeout rather than a total deadline. Each single-agent turn may produce up to **65,536** output tokens, thinking included. Once tool results in one task exceed about 400,000 characters, the oldest are replaced with a short note and the model reruns the tool if it still needs that output.
   - A reply cut off at the output limit is never executed as a tool call; the model is asked to continue in smaller steps. A final answer cut off at the limit ends with a notice that it may be incomplete.
+  - When the round limit is reached, Ya asks for a final answer with the tool definitions still attached but `tool_choice: none`, so the request stays valid for the account (Messages API) endpoint while no further tool can run.
 
 > [!WARNING]
 > Shell commands execute with your user account's permissions and are **not sandboxed**—only the initial working directory is confined to the resolved workspace. See [Security and authentication](security-and-auth.md#command-execution-boundaries-and-environment-allowlist) for environment allowlist and `npm install` lifecycle script risks.

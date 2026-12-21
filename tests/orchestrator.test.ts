@@ -696,10 +696,10 @@ describe("agent orchestration", () => {
       const content = role === "root" ? "Root [ICM_GAP]" : `${role} answer`;
       const usage = account ? { input_tokens: 7, output_tokens: tokens, cache_creation_input_tokens: 2 }
         : { prompt_tokens: 7, completion_tokens: tokens, total_tokens: tokens + 7, completion_tokens_details: { reasoning_tokens: 3 } };
-      if (account) return Response.json({ usage, content: payload.tools?.length
+      if (account) return Response.json({ usage, content: payload.tools?.length && !payload.tool_choice
         ? [{ type: "tool_use", id: String(requests.length), name: "web_search", input: { query: "evidence" } }]
         : [{ type: "text", text: content }] });
-      return Response.json({ usage, choices: [{ message: payload.tools?.length
+      return Response.json({ usage, choices: [{ message: payload.tools?.length && !payload.tool_choice
         ? { content: "", tool_calls: [{ id: String(requests.length), function: { name: "web_search", arguments: '{"query":"evidence"}' } }] }
         : { content } }] });
     };
