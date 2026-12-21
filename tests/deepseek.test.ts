@@ -137,7 +137,7 @@ describe("DeepSeek client", () => {
     const fetcher: FetchLike = async (_url, init) => {
       const payload = JSON.parse(String(init?.body));
       limits.push(payload.max_tokens);
-      return Response.json({ choices: [{ message: payload.tools?.length
+      return Response.json({ choices: [{ message: payload.tools?.length && payload.tool_choice !== "none"
         ? { tool_calls: [{ id: "a", function: { name: "check", arguments: "{}" } }] }
         : { content: "final answer" } }] });
     };
@@ -435,14 +435,14 @@ describe("DeepSeek client", () => {
     expect(requestCount).toBe(MAX_TOOL_CALL_ROUNDS + 1);
   });
 
-  it("falls back to a tool-free synthesis after exhausting tool calls", async () => {
+  it("forbids new tool calls in the final synthesis while keeping tool definitions", async () => {
     const toolCall: ToolCall = { id: "call-1", type: "function", function: { name: "lookup", arguments: "{}" } };
     let requestCount = 0;
     let fallback: Record<string, unknown> = {};
     const fetcher: FetchLike = async (_url, init) => {
       const payload = payloadFrom(init);
       requestCount += 1;
-      if (!("tools" in payload)) {
+      if (payload.tool_choice === "none") {
         fallback = payload;
         return jsonResponse({ choices: [{ message: { content: "fallback answer" } }] });
       }
@@ -457,7 +457,7 @@ describe("DeepSeek client", () => {
     );
     expect(reply.content).toBe("fallback answer");
     expect(requestCount).toBe(MAX_TOOL_CALL_ROUNDS + 2);
-    expect(fallback).not.toHaveProperty("tools");
+    expect(fallback.tools).toEqual([expect.objectContaining({ function: expect.objectContaining({ name: "lookup" }) })]);
   });
 
   it("returns unknown tool errors to the model", async () => {

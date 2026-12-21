@@ -59,6 +59,7 @@ export function messagesPayload(payload: DeepSeekPayload): Record<string, unknow
     ...(payload.tools?.length ? { tools: payload.tools.map(({ function: tool }) => ({
       name: tool.name, description: tool.description, input_schema: tool.parameters,
     })) } : {}),
+    ...(payload.tools?.length && payload.tool_choice ? { tool_choice: { type: payload.tool_choice } } : {}),
   };
 }
 
