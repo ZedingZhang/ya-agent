@@ -14,6 +14,19 @@ ya ask --thinking on --reasoning-effort low "Summarize this function"
 ya ask --image ./chart.png "Explain this chart"
 ```
 
+### Multi-turn conversations
+
+```sh
+ya ask "Draft release notes from CHANGELOG.md"
+ya ask -c "Shorten them to five bullets"
+ya chat --local --exec   # interactive; type /new to start over, /exit or Ctrl+D to quit
+```
+
+- Each successful `ya ask` saves its turn as the conversation for the current directory (the `--workspace` root with `--local`). Without `-c/--continue`, a new conversation replaces the previous one. With it, earlier turns are sent as history.
+- `ya chat` takes the same options as `ya ask` and needs an interactive terminal. Every message runs as one `ya ask --continue` turn, so local tools, approvals, web, MCP and ToA work the same way. Ctrl+C cancels the running turn; at the message prompt it quits. `ya chat -c` resumes the saved conversation. The post-answer memory feedback prompt is skipped in chat.
+- History is the text of your messages and Ya’s answers, not tool output or images. The most recent turns are compacted to about 32 KiB before sending, as for desktop bots. The file keeps at most the last 200 turns.
+- Conversations are stored as `<YA_HOME>/cli-conversations/<hash of the directory>.json` with owner-only permissions. `/new` in `ya chat` deletes the current one; delete the folder to remove all of them.
+
 Interactive terminals render Ya's common Markdown subset. Redirected output preserves raw Markdown for scripts and files:
 
 ```sh

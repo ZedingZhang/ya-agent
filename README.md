@@ -95,6 +95,10 @@ ya ask "Explain recursion"
 ya ask --web on "Compare recent benchmarks"
 ya ask --format markdown "Create a concise table" > answer.md
 
+# Multi-turn: follow up on the last answer here, or chat interactively
+ya ask -c "Now make it shorter"
+ya chat --local --exec
+
 # Vision input (deepseek-flash)
 ya ask --image ./chart.png --image-detail high "Read this chart"
 
