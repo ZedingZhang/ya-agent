@@ -112,13 +112,14 @@ Define trusted MCP servers in `~/.ya/mcp.json` (under `YA_HOME` when set). For e
 ya mcp list
 ya mcp tools notes
 ya ask --mcp notes "Find my release checklist"
+ya ask --mcp notes --mcp issues "Compare the checklist with open issues"
 ```
 
 `list` reads the configuration. `tools` connects to one server, prints its model-facing tool names, then disconnects. Stdio servers run as your OS user, with Ya's data directory as their working directory. Use an absolute script path. The SDK inherits a small platform-specific set of environment variables such as `PATH`. To pass another variable, add its name to the server's `env` array. For Streamable HTTP, use HTTPS or loopback HTTP. Set `bearerTokenEnv` to the name of an environment variable if the server needs a bearer token.
 
-Select one server per task. In the desktop app, reopen Ya after editing the configuration, then choose the server under **Task options → MCP**. The selection clears when the turn starts or you switch bots. A server uses its own filesystem and network permissions, independently of a bot's folder grant. Only configure programs and endpoints you trust. Ya’s built-in workspace tools treat files named `mcp.json` as sensitive.
+A task can connect up to 8 servers: repeat `--mcp` for each one. They start together, and if any of them fails to start, the others are closed and the task stops before calling the model. Together they can offer at most 128 tools. In the desktop app, reopen Ya after editing the configuration, then tick the servers under **Task options**. The selection clears when the turn starts or you switch bots. A server uses its own filesystem and network permissions, independently of a bot's folder grant. Only configure programs and endpoints you trust. Ya’s built-in workspace tools treat files named `mcp.json` as sensitive.
 
-Ya shows the server, tool name and arguments for each approval. In scripts, add `--approve-mcp` to authorize calls to the selected server for that task. Tool results, including server-reported errors, return to the model. Ya includes text and structured data, omits binary blocks, and truncates long results. In Tree of Agents, the root coordinator can call MCP tools during synthesis. The connection closes when the task ends or is cancelled.
+Ya shows the server, tool name and arguments for each approval. In scripts, add `--approve-mcp` to authorize calls to the selected servers for that task. Tool results, including server-reported errors, return to the model. Ya includes text and structured data, omits binary blocks, and truncates long results. In Tree of Agents, the root coordinator can call MCP tools during synthesis. The connection closes when the task ends or is cancelled.
 
 ## Vision input
 

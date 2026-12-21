@@ -1,4 +1,4 @@
-import { connectMcp, type ConfirmMcpCall } from "./mcp";
+import { connectMcpServers, type ConfirmMcpCall } from "./mcp";
 import { assertImageInputSupported, ModelConfig } from "./config";
 import { compactBotHistory, historyRecallQuery } from "./bot-history";
 import { DeepSeekClient, type FetchLike } from "./deepseek";
@@ -61,7 +61,7 @@ export interface RunTaskOptions {
   onToaProgress?: (progress: ToaProgress) => void;
   onContent?: (content: string) => void;
   localWorkspace?: TaskWorkspace;
-  mcp?: { server: string; confirm: ConfirmMcpCall; fetch?: FetchLike };
+  mcp?: { servers: string[]; confirm: ConfirmMcpCall; fetch?: FetchLike };
   clientFactory?: (apiKey: DeepSeekCredential, signal?: AbortSignal) => DeepSeekClient;
   webSearch?: ToolHandler;
   images?: UserImageContentPart[];
@@ -112,6 +112,7 @@ export async function runTask(
   const history = options.history ?? [];
   const toa = Boolean(options.toa);
   const toaWorkers = options.toaWorkers ?? 2;
+  const mcpServers = [...new Set(options.mcp?.servers ?? [])];
   if (toaWorkers !== 1 && toaWorkers !== 2) throw new Error("ToA workers must be 1 or 2.");
   assertImageCount(images.length);
   assertImageInputSupported(config.model, images.length);
@@ -132,7 +133,7 @@ export async function runTask(
       toaTokenBudget: config.toaTokenBudget,
       toaTimeout: config.toaTimeout,
       local: Boolean(localWorkspace),
-      mcpServer: options.mcp?.server,
+      ...(mcpServers.length ? { mcpServers } : {}),
       commandsEnabled: Boolean(localWorkspace?.commandsEnabled),
       stream: Boolean(options.onContent),
       imageCount: images.length,
@@ -154,7 +155,7 @@ export async function runTask(
       history: compactBotHistory(history, task),
       memoryQuery: options.memoryQuery ?? historyRecallQuery(task, history),
     } : history;
-    const mcp = options.mcp && await connectMcp(options.mcp.server, options.mcp.confirm, options.signal, options.mcp.fetch);
+    const mcp = mcpServers.length ? await connectMcpServers(mcpServers, options.mcp!.confirm, options.signal, options.mcp!.fetch) : undefined;
     try {
       result = toa
         ? await toaAgent(client, task, config, toaWorkers, webSearch, images, context, options.signal, {

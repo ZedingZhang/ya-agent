@@ -125,9 +125,10 @@ describe("GUI controller", () => {
     const controller = new GuiController(runner);
     controller.setSessionApiKey("key");
     const onLocalAction = vi.fn(() => false);
-    await controller.run({ task: "Check notes", mcpServer: "notes" }, { onLocalAction, onContent: vi.fn() });
+    await controller.run({ task: "Check notes", mcpServers: ["notes", "issues"] }, { onLocalAction, onContent: vi.fn() });
     const options = runner.mock.calls[0]![3]!;
     expect(options.onContent).toBeUndefined();
+    expect(options.mcp!.servers).toEqual(["notes", "issues"]);
     expect(await options.mcp!.confirm("notes", "lookup", { topic: "release" })).toBe(false);
     expect(onLocalAction).toHaveBeenCalledWith(expect.objectContaining({ operation: "mcp", summary: "MCP · notes / lookup", diff: expect.stringContaining("release") }));
     await controller.run({ task: "Continue" });

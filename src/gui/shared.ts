@@ -71,7 +71,7 @@ export interface RendererTaskOptions {
   task: string;
   history?: ConversationMessage[];
   webMode: WebMode;
-  mcpServer?: string;
+  mcpServers?: string[];
   toa: boolean;
   toaWorkers: 1 | 2;
   stream: boolean;
