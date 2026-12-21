@@ -5,6 +5,7 @@ import { isVisionModel, ModelConfig, VALID_MODELS } from "../../config";
 import { isRecord } from "../../guards";
 import { deleteStoredHistory, listStoredHistory } from "../../history";
 import { imageContentPartsFromFiles, inspectImageFiles } from "../../images";
+import type { ApprovalDecision } from "../../local-tools";
 import { DuplicateMemoryError, MemoryLimitError, type MemoryKind } from "../../memory";
 import { FolderAccessChangedError } from "../folder-grants";
 import { installApplicationMenu } from "../menu";
@@ -244,7 +245,7 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
         onTodos: (todos) => send({ type: "todos", todos }),
         onCommandEvent: (commandEvent) => send({ type: "command", event: commandEvent }),
         onFileChange: (change) => send({ type: "file-change", change }),
-        onLocalAction: (action) => new Promise<boolean>((resolvePromise, reject) => {
+        onLocalAction: (action) => new Promise<ApprovalDecision>((resolvePromise, reject) => {
           taskController.signal.throwIfAborted();
           if (event.sender.isDestroyed()) {
             reject(new Error("The renderer is no longer available."));
@@ -296,7 +297,7 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
     clearTimeout(pending.timer);
     try { runtime.sendTaskEvent({ type: "local-action-resolved", id: raw.id }); }
     catch { /* Approval was accepted; renderer lifecycle handling owns disconnection. */ }
-    pending.resolve(Boolean(raw.approved));
+    pending.resolve(raw.approved === "task" ? "task" : raw.approved === true);
   });
 
   // Memory, history & external links

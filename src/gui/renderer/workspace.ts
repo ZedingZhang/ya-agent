@@ -1,5 +1,6 @@
 import { BOT_PAGE_SIZE } from "../transcript";
 import type { ToaWorkerState } from "../../types";
+import type { ApprovalDecision } from "../../local-tools";
 import { renderMarkdown } from "./answer-view";
 import { clearPendingAction, decideLocalAction, renderActivities, renderPendingAction, renderPendingMutation } from "./approvals";
 import { botChanges, fileChangeCard, renderChanges } from "./diff-view";
@@ -598,7 +599,7 @@ export function createWorkspaceActions(store: RendererStore) {
     chooseImages: () => chooseImages(store),
     clearPendingAction: (expired?: boolean) => clearPendingAction(store, expired),
     closeSettings,
-    decideLocalAction: (approved: boolean) => decideLocalAction(store, approved),
+    decideLocalAction: (approved: ApprovalDecision) => decideLocalAction(store, approved),
     deleteSelectedHistory: () => deleteSelectedHistory(store, { renderBot, renderNavigation }),
     fillSettings: () => fillSettings(store),
     persistSessions: (bot?: DesktopBot, turn?: ConversationTurn) => persistSessions(store, bot, turn),

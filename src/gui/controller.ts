@@ -9,7 +9,7 @@ import { atomicWriteFileSync } from "../fs-utils";
 import { isRecord } from "../guards";
 import { loadApiKey, saveApiKey } from "../keychain";
 import { LocalWorkspace, type TaskWorkspace } from "../local";
-import type { LocalActivity } from "../local-tools";
+import type { ApprovalDecision, LocalActivity } from "../local-tools";
 import {
   cardsToPrune, createCandidate, listCardsAsync, pruneCards,
   selectRelevantCardsAsync, setStatus, type MemoryCard, type MemoryKind, type MemoryMatch,
@@ -56,7 +56,7 @@ export interface GuiRunCallbacks {
   onStarted?: () => void;
   onContent?: (content: string) => void;
   onToaProgress?: (progress: ToaProgress) => void;
-  onLocalAction?: (action: ApprovalAction) => boolean | Promise<boolean>;
+  onLocalAction?: (action: ApprovalAction) => ApprovalDecision | Promise<ApprovalDecision>;
   onLocalActivity?: (activity: LocalActivity) => void;
   onCommandEvent?: (event: CommandEvent) => void;
   onFileChange?: (change: FileChange) => void;
@@ -224,10 +224,7 @@ export class GuiController {
   }
 
   canStream(options: GuiTaskOptions): boolean {
-    return (options.stream ?? true)
-      && !options.toa
-      && !options.mcpServers?.length
-      && !options.local;
+    return (options.stream ?? true) && !options.toa;
   }
 
   async run(options: GuiTaskOptions, callbacks: GuiRunCallbacks = {}): Promise<RunResult> {

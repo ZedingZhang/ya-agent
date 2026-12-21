@@ -53,6 +53,20 @@ describe("task-scoped MCP clients", () => {
     expect(log()).toContain('"closed":true');
   });
 
+  it("calls a tool again without asking after the user allows it for the task, but still asks for other tools", async () => {
+    configure(stdio);
+    const confirm = vi.fn<() => boolean | "task">().mockReturnValueOnce("task").mockReturnValue(false);
+    const session = await connectMcp("fixture", confirm);
+    try {
+      const [first, second] = session.tools.map((tool) => session.handlers[tool.function.name]!);
+      expect(JSON.parse(await first!({ text: "one" })).content).toEqual(["one"]);
+      expect(JSON.parse(await first!({ text: "two" })).content).toEqual(["two"]);
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(await second!({ text: "three" })).isError).toBe(true);
+      expect(confirm).toHaveBeenCalledTimes(2);
+    } finally { await session.close(); }
+  });
+
   it("connects several servers into one tool set and closes all of them", async () => {
     writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { notes: stdio, issues: stdio } }));
     const confirm = vi.fn(() => true);

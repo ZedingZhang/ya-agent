@@ -36,7 +36,7 @@ ya ask --format markdown "Create a concise table" > answer.md
 
 - When Markdown output is redirected, the result banner goes to `stderr`.
 - The post-task feedback prompt appears only when both `stdin` and `stdout` are interactive terminals (disable explicitly with `--no-feedback`).
-- Answers stream by default in an interactive terminal, including while the model uses web search. Text it writes before a search stays visible, and the answer starts a new paragraph. ToA, MCP, local workspace tasks, pipes, and Markdown output remain buffered. Use `--stream off` to disable streaming.
+- Answers stream by default in an interactive terminal, including while the model uses web search, MCP or local workspace tools. Text it writes before a tool call stays visible and is printed before that tool's approval prompt or output; the answer starts a new paragraph. ToA, pipes, and Markdown output remain buffered. Use `--stream off` to disable streaming.
 - **Web search and page reading:** unless `--web off`, the model gets `web_search` for result titles and links and `web_fetch` to read a page. With the default `--web auto` it decides for itself whether a request needs them; `--web on` also requires at least one search; `--web off` removes both tools. `web_fetch` returns the page title and readable text, preferring the `<main>` or `<article>` element, at most 40,000 characters per call; the model passes `nextOffset` to read further. It follows up to 5 redirects, reads at most 2 MiB, gives up after 20 seconds, and accepts only text content (HTML, plain text, JSON, XML). It refuses local and private network addresses (loopback, private ranges, link-local, cloud metadata) for the URL and every redirect, checked on the address actually connected to. It does not use system proxy settings.
 - **Task plan:** every local workspace task (`--local`) also gives the model `todo_write`. For multi-step work it sends its whole checklist (at most 30 steps, each `pending`, `in_progress` or `completed`, at most one in progress), and each update is printed to `stderr` as `[Plan done/total]` followed by the steps, so the answer on `stdout` stays clean. The tool only records the plan; it reads and changes nothing and needs no approval. The list is not saved after the task.
 
@@ -119,7 +119,7 @@ ya ask --mcp notes --mcp issues "Compare the checklist with open issues"
 
 A task can connect up to 8 servers: repeat `--mcp` for each one. They start together, and if any of them fails to start, the others are closed and the task stops before calling the model. Together they can offer at most 128 tools. In the desktop app, reopen Ya after editing the configuration, then tick the servers under **Task options**. The selection clears when the turn starts or you switch bots. A server uses its own filesystem and network permissions, independently of a bot's folder grant. Only configure programs and endpoints you trust. Ya’s built-in workspace tools treat files named `mcp.json` as sensitive.
 
-Ya shows the server, tool name and arguments for each approval. In scripts, add `--approve-mcp` to authorize calls to the selected servers for that task. Tool results, including server-reported errors, return to the model. Ya includes text and structured data, omits binary blocks, and truncates long results. In Tree of Agents, the root coordinator can call MCP tools during synthesis. The connection closes when the task ends or is cancelled.
+Ya shows the server, tool name and arguments for each approval. Answer `a` to allow later calls of that same tool without asking for the rest of the task. In scripts, add `--approve-mcp` to authorize calls to the selected servers for that task. Tool results, including server-reported errors, return to the model. Ya includes text and structured data, omits binary blocks, and truncates long results. In Tree of Agents, the root coordinator can call MCP tools during synthesis. The connection closes when the task ends or is cancelled.
 
 ## Vision input
 
@@ -181,7 +181,7 @@ The tool set can:
 - edit existing files with revision-checked, exact replacements (`local_edit`);
 - move or rename files and directories.
 
-The file tools **cannot delete files**. Every change displays an absolute path and requires approval (unified diffs are capped at 200 lines). In a non-interactive shell, file changes are denied unless the invocation includes `--approve`.
+The file tools **cannot delete files**. Every change displays an absolute path and requires approval (unified diffs are capped at 200 lines). At the prompt, answer `a` to apply this and every later file change of the same task without asking again. In a non-interactive shell, file changes are denied unless the invocation includes `--approve`.
 
 **Project instructions:** when a task has workspace tools (`--local` in the CLI, or a desktop folder grant), Ya reads `AGENTS.md` and then `CLAUDE.md` from the workspace root and gives them to the model next to your request. A `CLAUDE.md` identical to `AGENTS.md` is included once. Together they are capped at 32 KiB; the model can read the rest with `local_read`. Files are read through the same grant and sensitive-file rules as other reads. Only the workspace root is checked. The instructions guide conventions, commands and style; they cannot change permissions or approvals.
 
@@ -202,7 +202,7 @@ ya audit clear --yes  # required in a non-interactive shell
 
 For existing files, Ya prefers `local_edit`:
 
-- `local_read` returns exact content and a SHA-256 `revision`, which the edit submits as `expected_revision` alongside 1–100 `{old_text, new_text}` replacements.
+- `local_read` returns exact content and a SHA-256 `revision`, which the edit submits as `expected_revision` alongside 1–100 `{old_text, new_text}` replacements. `local_write` and `local_edit` also return the new file's revision, so the model can edit a file it just wrote or edited without reading it again.
 - One `local_read` returns at most **2,000 lines** or **256 KiB**. A partial result adds `startLine`, `endLine`, `totalLines`, and `truncated`; the model reads further with `offset` (first line, from 1) and `limit` (line count). The `revision` always covers the whole file, so an edit can follow a partial read.
 - Each non-empty `old_text` must match **exactly once** in the original file; ambiguous, missing, or overlapping matches reject the whole batch before approval. Use surrounding context for insertion and an empty `new_text` for deletion. No fuzzy matching or newline normalization is performed.
 - Approval shows the resulting diff. After approval, the tool rechecks the path, file identity, permissions, and content before publishing through a same-directory atomic rename. Conflicts require a fresh read and new edits.
@@ -228,7 +228,7 @@ ya ask --local --exec --approve --approve-commands --no-feedback "Fix the bug an
   - Commands containing terminal control characters are rejected before approval (LF and tab are allowed).
   - Commands are limited to **8,192 characters** and **50 lines**, and consecutive blank or whitespace-only lines are refused. On Windows a command must be **one line** (join steps with `&&`), because `cmd.exe /c` runs only the first line.
   - CLI approvals show the complete, unchanged command with its line count, and escape terminal control characters inside file paths and diffs visibly.
-  - `--approve-commands` approves all commands for that non-interactive invocation. `--approve` and `--yes` do **not** approve commands; interactive terminals prompt for every command.
+  - `--approve-commands` approves all commands for that non-interactive invocation. `--approve` and `--yes` do **not** approve commands; interactive terminals prompt for every command. Answer `a` to run that exact command in the same directory again later in the task without asking.
   - Library callers can pass `signal` to `runTask` to cancel local tools and pending approvals without configuring a second signal on `LocalWorkspace`.
 - **Execution runtime and limits:**
   - Runs via `cmd.exe /d /s /c` on Windows and `/bin/sh -c` on macOS/Linux, inheriting the installed project toolchain with closed `stdin`. Prefer one-shot checks rather than watch modes, interactive programs, or detached background services.

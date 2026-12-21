@@ -6,7 +6,7 @@ import { assertImageInputSupported, loadConfig, ModelConfig, modelId } from "../
 import { expandHome } from "../fs-utils";
 import { imageContentPartsFromSources } from "../images";
 import { LocalWorkspace } from "../local";
-import type { LocalAction, LocalActivity } from "../local-tools";
+import type { ApprovalDecision, LocalAction, LocalActivity } from "../local-tools";
 import {
   createCandidate,
   DuplicateMemoryError,
@@ -38,6 +38,12 @@ export function resolveConfig(options: AskOptions): ModelConfig {
 async function confirmYesNo(io: CliIo, question: string, signal?: AbortSignal): Promise<boolean> {
   const answer = await abortable(io.prompt(question, false, signal), signal);
   return ["y", "yes"].includes(answer.trim().toLocaleLowerCase("und"));
+}
+
+/** y approves once; a approves this and later actions like it for the rest of the task. */
+async function confirmAction(io: CliIo, question: string, signal?: AbortSignal): Promise<ApprovalDecision> {
+  const answer = (await abortable(io.prompt(question, false, signal), signal)).trim().toLocaleLowerCase("und");
+  return ["a", "all", "always"].includes(answer) ? "task" : ["y", "yes"].includes(answer);
 }
 
 export async function toaConfirm(options: AskOptions, config: ModelConfig, io: CliIo, signal?: AbortSignal): Promise<boolean> {
@@ -107,7 +113,7 @@ function showMemory(task: string, io: CliIo): void {
   }
 }
 
-export async function localConfirm(action: LocalAction, approveNoninteractive: boolean, io: CliIo, signal?: AbortSignal): Promise<boolean> {
+export async function localConfirm(action: LocalAction, approveNoninteractive: boolean, io: CliIo, signal?: AbortSignal): Promise<ApprovalDecision> {
   signal?.throwIfAborted();
   write(io.stdout, `\n[Ya local action]\n  ${escapeTerminalControls(action.summary)}\n`);
   if (action.diff) write(io.stdout, `\n${escapeTerminalControls(action.diff)}${action.diff.endsWith("\n") ? "" : "\n"}`);
@@ -118,7 +124,9 @@ export async function localConfirm(action: LocalAction, approveNoninteractive: b
       : `  Denied: non-interactive ${action.operation === "run" ? "commands" : "local changes"} require ${flag}.\n`);
     return approveNoninteractive;
   }
-  return confirmYesNo(io, action.operation === "run" ? "Run this command? [y/N] " : "Apply this file change? [y/N] ", signal);
+  return confirmAction(io, action.operation === "run"
+    ? "Run this command? [y/N/a = this command again in this task] "
+    : "Apply this file change? [y/N/a = all file changes in this task] ", signal);
 }
 
 function showTodos(todos: TodoItem[], io: CliIo): void {
@@ -176,20 +184,9 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       write(io.stdout.isTTY ? io.stdout : io.stderr, "ToA cancelled; nothing was sent.\n");
       return;
     }
-    const workspace = options.local
-      ? new LocalWorkspace(
-        resolve(options.workspace ? expandHome(options.workspace) : process.cwd()),
-        (action) => localConfirm(action, action.operation === "run" ? options.approveCommands : options.approve, io, cancellation.signal),
-        (activity) => showLocalActivity(activity, io),
-        { commandsEnabled: options.exec, signal: cancellation.signal, onCommandEvent: (event) => showCommandEvent(event, io),
-          onTodos: (todos) => showTodos(todos, io) },
-      )
-      : undefined;
     const stdoutIsTty = Boolean(io.stdout.isTTY);
     const canStream = options.stream === "auto"
       && !options.toa
-      && !options.mcp.length
-      && !options.local
       && options.format !== "markdown"
       && stdoutIsTty;
     const renderer = canStream ? new StreamingMarkdownRenderer(!("NO_COLOR" in process.env)) : undefined;
@@ -198,6 +195,24 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
         const rendered = renderer.write(chunk);
         if (rendered) write(io.stdout, rendered);
       }
+      : undefined;
+    // Text streamed before a tool call is a finished paragraph; print it before approvals and tool output.
+    const flushStream = (): void => {
+      const tail = renderer?.finish();
+      if (tail) write(io.stdout, `${tail}\n`);
+    };
+    const workspace = options.local
+      ? new LocalWorkspace(
+        resolve(options.workspace ? expandHome(options.workspace) : process.cwd()),
+        (action) => {
+          flushStream();
+          return localConfirm(action, action.operation === "run" ? options.approveCommands : options.approve, io, cancellation.signal);
+        },
+        (activity) => showLocalActivity(activity, io),
+        { commandsEnabled: options.exec, signal: cancellation.signal,
+          onCommandEvent: (event) => { flushStream(); showCommandEvent(event, io); },
+          onTodos: (todos) => { flushStream(); showTodos(todos, io); } },
+      )
       : undefined;
     if (renderer) write(io.stdout, "\n[Ya single result]\n\n");
 
@@ -212,13 +227,13 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       mcp: options.mcp.length ? {
         servers: options.mcp,
         confirm: async (server, tool, args) => {
+          flushStream();
           write(io.stderr, `\n[MCP] ${escapeTerminalControls(server)} / ${escapeTerminalControls(tool)}\n${escapeTerminalControls(JSON.stringify(args, null, 2))}\n`);
           if (!io.stdin.isTTY) {
             if (!options.approveMcp) write(io.stderr, "MCP call denied. Use --approve-mcp to authorize non-interactive calls.\n");
             return Boolean(options.approveMcp);
           }
-          const answer = await io.prompt("Call this MCP tool? [y/N] ", false, cancellation.signal);
-          return ["y", "yes"].includes(answer.trim().toLowerCase());
+          return confirmAction(io, "Call this MCP tool? [y/N/a = this tool again in this task] ", cancellation.signal);
         },
       } : undefined,
       clientFactory: (key, signal) => runtime.createClient(key, signal),

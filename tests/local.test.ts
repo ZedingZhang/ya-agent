@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { textRevision } from "../src/edits";
 import {
   MAX_AUDIT_ARCHIVES,
   MAX_DIFF_LINES,
@@ -565,7 +566,7 @@ describe("local workspace", () => {
       appendAudit: (record) => okRecords.push(record),
     });
     const okResult = JSON.parse(await healthy.write({ path: "normal.txt", content: "ok" })) as Record<string, unknown>;
-    expect(okResult).toEqual({ status: "ok", operation: "write", path: "normal.txt" });
+    expect(okResult).toEqual({ status: "ok", operation: "write", path: "normal.txt", revision: textRevision("ok") });
     expect(okRecords).toHaveLength(1);
     expect(okRecords[0]).toMatchObject({ operation: "write", status: "success" });
     expect(okActivities).toEqual([{ operation: "write", paths: ["normal.txt"], status: "success" }]);

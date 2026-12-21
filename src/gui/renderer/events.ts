@@ -189,6 +189,7 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
   });
   onClick("action-approve", () => actions.decideLocalAction(true));
   onClick("action-deny", () => actions.decideLocalAction(false));
+  onClick("action-approve-task", () => actions.decideLocalAction("task"));
   onClick("memory-create", () => void createMemory(store));
   onClick("memory-prune", () => void pruneMemory(store));
   onClick("memory-retry", () => void refreshMemory(store));

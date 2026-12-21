@@ -31,7 +31,7 @@ export {
 } from "./local-files";
 export { LOCAL_RUN_TOOL, LOCAL_TOOLS } from "./local-tools";
 export type {
-  ConfirmEdit, EditResult, LocalAction, LocalActivity, LocalActivityObserver,
+  ApprovalDecision, ConfirmEdit, EditResult, LocalAction, LocalActivity, LocalActivityObserver,
   LocalConfirmation, LocalWorkspaceOptions, ScopedFolderIO,
 } from "./local-tools";
 
@@ -45,6 +45,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   confirm: LocalConfirmation;
   readonly onActivity?: LocalActivityObserver;
   readonly commandResults: CommandResult[] = [];
+  private readonly taskApprovals: Set<string>;
 
   constructor(root: string, confirm: LocalConfirmation, onActivity?: LocalActivityObserver, private readonly options: LocalWorkspaceOptions<Scope> = {}) {
     const expanded = resolve(expandHome(root));
@@ -58,6 +59,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     }
     this.confirm = confirm;
     this.onActivity = onActivity;
+    this.taskApprovals = options.taskApprovals ?? new Set();
   }
 
   get folderScoped(): boolean { return Boolean(this.options.scopedFolder); }
@@ -69,6 +71,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     if (!signal || signal === this.options.signal) return this;
     return new LocalWorkspace(this.root, this.confirm, this.onActivity, {
       ...this.options,
+      taskApprovals: this.taskApprovals,
       signal: this.options.signal ? AbortSignal.any([this.options.signal, signal]) : signal,
     });
   }
@@ -183,9 +186,13 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   private async confirmed(action: LocalAction): Promise<boolean> {
     this.options.signal?.throwIfAborted();
     this.options.assertAccess?.();
+    // The user can extend an approval to the rest of the task: any file change, or the same command in the same directory.
+    const key = action.operation === "run" ? `run\0${action.paths[0]}\0${action.summary}` : "files";
+    if (this.taskApprovals.has(key)) return true;
     const approved = await abortable(Promise.resolve(this.confirm(action)), this.options.signal);
     this.options.signal?.throwIfAborted();
     this.options.assertAccess?.();
+    if (approved === "task") this.taskApprovals.add(key);
     if (approved) return true;
     const auditError = this.tryAudit(action.operation, action.paths, "denied");
     const auditWarning = auditError
@@ -468,7 +475,8 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       "write",
       [path],
       approved,
-      { path: this.relativePath(path), ...(cleanupWarning ? { cleanup_warning: cleanupWarning } : {}) },
+      // The revision lets the model edit the file it just wrote without reading it again.
+      { path: this.relativePath(path), revision: textRevision(content), ...(cleanupWarning ? { cleanup_warning: cleanupWarning } : {}) },
       cleanupWarning ? { cleanupWarning } : undefined,
       changeId,
     );
@@ -539,7 +547,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     const { approved, previous, content, count } = await this.runAudited("edit", () => [path], async () => {
       const revision = arguments_.expected_revision;
       if (typeof revision !== "string" || !/^[a-f0-9]{64}$/u.test(revision)) {
-        throw new Error("expected_revision must be the revision returned by local_read.");
+        throw new Error("expected_revision must be the revision returned by local_read, local_write or local_edit.");
       }
       const confirm: ConfirmEdit = (prior, next, replacements, resolved) => {
         path = this.approvalPath(resolved);

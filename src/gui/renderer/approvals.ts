@@ -4,6 +4,7 @@ import { interpolate, translate } from "./i18n";
 import { persistSessions } from "./sessions";
 import { t, type RendererStore } from "./state";
 import { reportTaskError } from "./status";
+import type { ApprovalDecision } from "../../local-tools";
 import type { ConversationTurn, Language, LocalActivity } from "./types";
 
 export function formatActivityAuditWarning(activity: LocalActivity, language?: Language): string | undefined {
@@ -40,6 +41,7 @@ export function renderPendingAction(store: RendererStore): void {
   const content = element<HTMLDivElement>("action-content");
   element<HTMLButtonElement>("action-approve").disabled = Boolean(store.pendingAction?.responding);
   element<HTMLButtonElement>("action-deny").disabled = Boolean(store.pendingAction?.responding);
+  element<HTMLButtonElement>("action-approve-task").disabled = Boolean(store.pendingAction?.responding);
   const toggle = element<HTMLButtonElement>("toggle-activity");
   toggle.classList.toggle("has-pending", Boolean(store.pendingAction));
   const label = t(store, store.pendingAction ? "activityPending" : "activity");
@@ -56,6 +58,8 @@ export function renderPendingAction(store: RendererStore): void {
   }
   empty.hidden = true;
   content.hidden = false;
+  const operation = store.pendingAction.action.operation;
+  element<HTMLButtonElement>("action-approve-task").textContent = t(store, operation === "run" ? "approveTaskRun" : operation === "mcp" ? "approveTaskMcp" : "approveTaskFiles");
   element<HTMLDivElement>("action-summary").textContent = store.pendingAction.action.summary;
   element<HTMLDivElement>("action-paths").textContent = store.pendingAction.action.paths.join("\n");
   element<HTMLPreElement>("action-diff").textContent = store.pendingAction.action.diff ?? "";
@@ -79,7 +83,7 @@ export function clearPendingAction(store: RendererStore, expired = store.actionE
   }
 }
 
-export function decideLocalAction(store: RendererStore, approved: boolean): void {
+export function decideLocalAction(store: RendererStore, approved: ApprovalDecision): void {
   if (!store.pendingAction || store.pendingAction.responding) return;
   // A committed operation must have a recoverable owner before approval.
   if (approved && (!store.activeTurn?.turnId || !store.currentBot.turns.includes(store.activeTurn) || !persistSessions(store))) return;

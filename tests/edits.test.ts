@@ -3,6 +3,7 @@ import { writeSync } from "node:fs";
 import { writeInDirectory } from "../src/gui/folder-io";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { textRevision } from "../src/edits";
 import { MAX_TEXT_BYTES, LocalWorkspace, type LocalAction, type LocalActivity } from "../src/local";
 import { tempHome, type TempHome } from "./helpers";
 
@@ -86,6 +87,29 @@ describe("reliable local edits", () => {
     expect(changes).toHaveLength(1);
   });
 
+  it("returns the written file's revision so local_edit can follow without another read", async () => {
+    const written = JSON.parse(await workspace.write({ path: "new.txt", content: "alpha\nbeta\n" }));
+    expect(written.revision).toBe(textRevision("alpha\nbeta\n"));
+    const edited = JSON.parse(await workspace.edit({ path: "new.txt", expected_revision: written.revision, edits: [{ old_text: "beta", new_text: "gamma" }] }));
+    expect(edited).toMatchObject({ status: "ok", operation: "edit" });
+    expect(readFileSync(join(root, "new.txt"), "utf8")).toBe("alpha\ngamma\n");
+  });
+
+  it("applies later file changes without asking after the user allows them for the task", async () => {
+    const asked: LocalAction[] = [];
+    const base = new LocalWorkspace(root, (action) => { asked.push(action); return "task"; });
+    const tracked = base.withSignal(new AbortController().signal);
+    const written = JSON.parse(await tracked.write({ path: "a.txt", content: "one\n" }));
+    await tracked.edit({ path: "a.txt", expected_revision: written.revision, edits: [{ old_text: "one", new_text: "two" }] });
+    await base.mkdir({ path: "sub" });
+    await tracked.move({ source: "a.txt", destination: "sub/a.txt" });
+    expect(asked.map((action) => action.operation)).toEqual(["write"]);
+    expect(readFileSync(join(root, "sub", "a.txt"), "utf8")).toBe("two\n");
+    const fresh = new LocalWorkspace(root, (action) => { asked.push(action); return false; });
+    expect(JSON.parse(await fresh.write({ path: "b.txt", content: "x" }))).toMatchObject({ status: "denied" });
+    expect(asked).toHaveLength(2);
+  });
+
   it("leaves the directory untouched on declined approval or concurrent modification during approval", async () => {
     const path = join(root, "guarded.txt");
     writeFileSync(path, "before");
@@ -136,7 +160,7 @@ describe("reliable local edits", () => {
     try {
       const result = JSON.parse(await tracked.write({ path: "created.txt", content: "committed text" }));
       expect(injected).toBe(true);
-      expect(result).toEqual({ status: "ok", operation: "write", path: "created.txt" });
+      expect(result).toEqual({ status: "ok", operation: "write", path: "created.txt", revision: textRevision("committed text") });
       expect(readFileSync(path, "utf8")).toBe("committed text");
       expect(readdirSync(root)).toEqual(["created.txt"]);
       expect(changes).toHaveLength(1);
