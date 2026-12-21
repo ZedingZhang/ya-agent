@@ -14,6 +14,9 @@ import { discoverSkills, LOAD_SKILL_TOOL } from "./skills";
 
 const webSearchWithSignal: ToolHandler = (arguments_, signal) => search(arguments_, undefined, undefined, signal);
 
+/** Output tokens per single-agent model turn, thinking included. DeepSeek V4 allows up to 384K. */
+export const SINGLE_AGENT_MAX_TOKENS = 65_536;
+
 const ICM_MARKER = "[ICM_GAP]";
 const MAX_ICM_PENDING_CHARS = 32;
 
@@ -221,7 +224,7 @@ async function runAgent(
     maxTokens,
     tools.length > 0 ? tools : undefined,
     handlers,
-    localWorkspace?.commandsEnabled ? MAX_CODING_TOOL_CALL_ROUNDS : undefined,
+    localWorkspace ? MAX_CODING_TOOL_CALL_ROUNDS : undefined,
     signal,
     budget,
   );
@@ -245,7 +248,8 @@ export async function singleAgent(
   const context = await prepareContext(task, webMode, webSearch, images, conversation, signal);
   const skilled = await withSkills(context, localWorkspace, signal);
   const reserve = Math.min(1_024, Math.floor(config.toaTokenBudget / 4));
-  const maxTokens = Math.min(4_096, config.toaTokenBudget - reserve);
+  // The ToA budget splits work between agents; one agent's turn is limited only by this output cap.
+  const maxTokens = SINGLE_AGENT_MAX_TOKENS;
   if (onContent && !skilled.loadSkill && !mcp && !localWorkspace && !shouldUseWeb(task, webMode)) {
     let pending = "";
     let emittedLength = 0;

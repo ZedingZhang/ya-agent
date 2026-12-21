@@ -80,5 +80,6 @@ export function messagesReply(body: unknown): ModelReply {
     content, ...(reasoning ? { reasoningContent: reasoning } : {}), toolCalls, usage,
     assistantMessage: { role: "assistant", content, account_content: blocks,
       ...(reasoning ? { reasoning_content: reasoning } : {}), ...(toolCalls.length ? { tool_calls: toolCalls } : {}) },
+    ...(body.stop_reason === "max_tokens" ? { truncated: true } : {}),
   };
 }

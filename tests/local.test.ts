@@ -60,6 +60,23 @@ describe("local workspace", () => {
     home.cleanup();
   });
 
+  it("reads a file in line windows while keeping the whole-file revision", () => {
+    const content = Array.from({ length: 2_500 }, (_, index) => `line ${index + 1}\r\n`).join("");
+    writeFileSync(join(root, "long.txt"), content, "utf8");
+    const whole = JSON.parse(workspace.read({ path: "long.txt", offset: 1, limit: 2_000 })) as Record<string, unknown>;
+    expect(whole).toMatchObject({ startLine: 1, endLine: 2_000, totalLines: 2_500, truncated: true });
+    expect(String(whole.content).split("\r\n")[1999]).toBe("line 2000");
+    const rest = JSON.parse(workspace.read({ path: "long.txt", offset: 2_001 })) as Record<string, unknown>;
+    expect(rest).toMatchObject({ startLine: 2_001, endLine: 2_500, totalLines: 2_500, truncated: false, revision: whole.revision });
+    expect(String(whole.content) + String(rest.content)).toBe(content);
+    expect(() => workspace.read({ path: "long.txt", limit: 2_001 })).toThrow(/limit must be an integer/u);
+    expect(() => workspace.read({ path: "long.txt", offset: 0 })).toThrow(/offset must be an integer/u);
+    writeFileSync(join(root, "wide.txt"), "x".repeat(300 * 1024), "utf8");
+    const wide = JSON.parse(workspace.read({ path: "wide.txt" })) as Record<string, unknown>;
+    expect(wide).toMatchObject({ startLine: 1, endLine: 1, totalLines: 1, truncated: true });
+    expect(String(wide.content)).toHaveLength(256 * 1024);
+  });
+
   it("lists, reads, and searches file names and text", () => {
     writeFileSync(join(root, "notes.txt"), "Hello Ya\nFind this line\n", "utf8");
     const listing = JSON.parse(workspace.list({})) as { entries: Array<{ path: string }> };

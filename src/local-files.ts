@@ -17,6 +17,46 @@ import { BOT_PERMISSIONS_DIR } from "./config";
 export const MAX_TEXT_BYTES = 1024 * 1024;
 export const MAX_LIST_ENTRIES = 200;
 export const MAX_SEARCH_RESULTS = 100;
+export const MAX_READ_LINES = 2_000;
+export const MAX_READ_CHARS = 256 * 1024;
+
+/** Validates local_read offset (1-based first line) and limit (line count) before any file is opened. */
+export function readWindowOptions(offset: unknown, limit: unknown): { offset: number; limit: number } {
+  const value = (input: unknown, name: string, fallback: number, max: number): number => {
+    if (input === undefined || input === null) return fallback;
+    if (typeof input !== "number" || !Number.isInteger(input) || input < 1 || input > max) {
+      throw new Error(`${name} must be an integer from 1 to ${max}.`);
+    }
+    return input;
+  };
+  return { offset: value(offset, "offset", 1, Number.MAX_SAFE_INTEGER), limit: value(limit, "limit", MAX_READ_LINES, MAX_READ_LINES) };
+}
+
+/** Returns the requested lines of `content`; a whole small file keeps the original `{ content }` shape. */
+export function readWindow(content: string, { offset, limit }: { offset: number; limit: number }): Record<string, unknown> {
+  const lines = content.split(/(?<=\n)/u);
+  const totalLines = content ? lines.length : 0;
+  const parts: string[] = [];
+  let chars = 0;
+  let lineCut = false;
+  for (let index = offset - 1; index < totalLines && parts.length < limit; index += 1) {
+    const line = lines[index]!;
+    if (chars + line.length > MAX_READ_CHARS) {
+      // Always make progress, even through one very long line.
+      if (!parts.length) {
+        parts.push(line.slice(0, MAX_READ_CHARS));
+        lineCut = true;
+      }
+      break;
+    }
+    parts.push(line);
+    chars += line.length;
+  }
+  const window = parts.join("");
+  if (offset === 1 && window === content) return { content };
+  const endLine = offset + parts.length - 1;
+  return { content: window, startLine: offset, endLine, totalLines, truncated: lineCut || endLine < totalLines };
+}
 
 const EXCLUDED_SEARCH_DIRECTORIES = new Set(["node_modules", "dist", ".next"]);
 

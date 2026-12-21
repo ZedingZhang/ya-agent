@@ -290,3 +290,54 @@ describe("DeepSeek account inference", () => {
     expect(JSON.stringify(history)).toBe(snapshot);
   });
 });
+
+describe("DeepSeek account streamed tool loop", () => {
+  let home: TempHome;
+  beforeEach(() => { home = tempHome(); });
+  afterEach(() => home.cleanup());
+
+  it("parses streamed tool_use input and replays the blocks", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetcher = vi.fn<FetchLike>(async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return bodies.length === 1 ? stream([
+        { type: "message_start", message: { usage: { input_tokens: 5 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call-1", name: "lookup", input: {} } },
+        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"name":' } },
+        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '"item"}' } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 4 } },
+        { type: "message_stop" },
+      ]) : stream([
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "Found it" } },
+        { type: "message_stop" },
+      ]);
+    });
+    const handler = vi.fn(() => "item found");
+    const reply = await new DeepSeekClient(credential, fetcher).runWithTools([{ role: "user", content: "Find item" }], new ModelConfig(), 500, [tool], { lookup: handler });
+    expect(reply.content).toBe("Found it");
+    expect(handler).toHaveBeenCalledWith({ name: "item" });
+    expect(bodies[0]).toMatchObject({ stream: true });
+    expect(bodies[1]!.messages).toEqual([
+      { role: "user", content: [{ type: "text", text: "Find item" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "call-1", name: "lookup", input: { name: "item" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "call-1", content: "item found" }] },
+    ]);
+  });
+
+  it("discards a tool_use cut off at max_tokens", async () => {
+    const fetcher = vi.fn<FetchLike>()
+      .mockResolvedValueOnce(stream([
+        { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call-1", name: "lookup", input: {} } },
+        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"name":"it' } },
+        { type: "message_delta", delta: { stop_reason: "max_tokens" } },
+        { type: "message_stop" },
+      ]))
+      .mockResolvedValueOnce(Response.json({ content: [{ type: "text", text: "Shorter" }], stop_reason: "max_tokens" }));
+    const handler = vi.fn(() => "unexpected");
+    const reply = await new DeepSeekClient(credential, fetcher).runWithTools([], new ModelConfig(), 500, [tool], { lookup: handler });
+    expect(handler).not.toHaveBeenCalled();
+    expect(reply.truncated).toBe(true);
+    expect(reply.content).toMatch(/^Shorter\n\n\[Ya: .*output token limit/u);
+  });
+});
