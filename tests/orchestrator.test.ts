@@ -153,57 +153,21 @@ describe("agent orchestration", () => {
     expect(client.streamed).toBe(true);
   });
 
-  it.each([false, true])("honors Web Off when a single-agent draft flags an evidence gap (streaming=%s)", async (streaming) => {
+  it.each([
+    ["an answer that was not streamed", (onContent: (text: string, round: number) => void) => { onContent("Searching.", 0); }, "Final answer.",
+      "Searching.\n\nFinal answer."],
+    ["a truncation notice", (onContent: (text: string, round: number) => void) => { onContent("Half", 0); }, "Half [cut off]", "Half [cut off]"],
+  ])("adds %s after the streamed text", async (_name, streamText, content, shown) => {
     const client = new FakeClient();
-    const visible: string[] = [];
-    const draft = "Need more evidence.[ICM_GAP]";
-    client.completeStream = async (_messages, _config, _maxTokens, onContent) => {
-      onContent(draft);
-      return reply(draft);
+    const output: string[] = [];
+    client.runWithTools = async (_messages, _config, _maxTokens, _tools, _handlers, _rounds, _signal, _budget, onContent) => {
+      streamText(onContent!);
+      return reply(content);
     };
-    const run = client.runWithTools.bind(client);
-    client.runWithTools = async (...args) => {
-      await run(...args);
-      return reply(draft);
-    };
-
-    const result = await singleAgent(
-      client, "Explain recursion", new ModelConfig(), "off",
-      streaming ? (chunk) => visible.push(chunk) : undefined,
-    );
-
-    expect(result.content).toBe("Need more evidence.");
-    expect(result.usage.icm_follow_up).toBeUndefined();
-    expect(client.calls).toHaveLength(streaming ? 0 : 1);
-    if (streaming) expect(visible.join("")).toBe(result.content);
-    else expect(client.calls[0]?.tools).toBeUndefined();
+    const result = await singleAgent(client, "Explain recursion", new ModelConfig(), "auto", (text) => output.push(text));
+    expect(output.join("")).toBe(shown);
+    expect(result.content).toBe(content);
   });
-
-  it.each(Array.from({ length: "[ICM_GAP]".length + 1 }, (_, index) => index))(
-    "filters an ICM marker split at offset %i and emits one supplement", async (offset) => {
-      const client = new FakeClient();
-      const output: string[] = [];
-      const marker = "[ICM_GAP]";
-      client.completeStream = async (_messages, _config, _maxTokens, onContent) => {
-        onContent(`Draft ${marker.slice(0, offset)}`);
-        expect(output.join("")).toBe("Draft ");
-        onContent(`${marker.slice(offset)} tail`);
-        return { ...reply(`Draft ${marker} tail`), usage: { output_tokens: 5 } };
-      };
-      client.runWithTools = async (messages, _config, maxTokens, tools, handlers) => {
-        client.calls.push({ messages, tools, handlers });
-        expect(maxTokens).toBeLessThanOrEqual(1_024);
-        return { ...reply("Supplement"), usage: { output_tokens: 3 } };
-      };
-      routeStreamingDraft(client);
-      const result = await singleAgent(client, "Explain recursion", new ModelConfig(), "auto", (text) => output.push(text));
-      expect(result.content).toBe("Draft  tail\n\nEvidence supplement:\nSupplement");
-      expect(output.join("")).toBe(result.content);
-      expect(client.calls).toHaveLength(1);
-      expect(client.calls[0]!.tools?.map((tool) => tool.function.name)).toContain("web_search");
-      expect(result.usage).toMatchObject({ output_tokens: 8, icm_follow_up: { output_tokens: 3 } });
-    },
-  );
 
   it("emits ordinary chunks immediately", async () => {
     const client = new FakeClient();
@@ -220,65 +184,11 @@ describe("agent orchestration", () => {
     expect(client.calls).toEqual([]);
   });
 
-  it("flushes an incomplete marker prefix as ordinary text at normal completion", async () => {
-    const client = new FakeClient();
-    const output: string[] = [];
-    client.completeStream = async (_messages, _config, _maxTokens, onContent) => {
-      onContent("Use [ICM_");
-      return reply("Use [ICM_");
-    };
-    const result = await singleAgent(client, "Explain recursion", new ModelConfig(), "off", (text) => output.push(text));
-    expect(output.join("")).toBe("Use [ICM_");
-    expect(result.content).toBe("Use [ICM_");
-    expect(client.calls).toEqual([]);
-  });
-
-  it.each([
-    ["One [icm_gap] two [ICM_GAP] end", "One  two  end"],
-    ["Before [ICM_[ICM_GAP]GAP] after", "Before  after"],
-    [`Start ${"[ICM_".repeat(10)}[ICM_GAP]${"GAP]".repeat(10)} end`, "Start  end"],
-  ])("removes markers from draft %s and the supplement", async (draft, clean) => {
-    for (let offset = 0; offset <= draft.length; offset += 1) {
-      const client = new FakeClient();
-      const output: string[] = [];
-      client.completeStream = async (_messages, _config, _maxTokens, onContent) => {
-        onContent(draft.slice(0, offset));
-        onContent(draft.slice(offset));
-        return reply(draft);
-      };
-      client.runWithTools = async (messages) => { client.calls.push({ messages }); return reply("Supplement [ICM_GAP]"); };
-      routeStreamingDraft(client);
-      const result = await singleAgent(client, "Explain recursion", new ModelConfig(), "auto", (text) => output.push(text));
-      expect(result.content).toBe(`${clean}\n\nEvidence supplement:\nSupplement `);
-      expect(output.join(""), `split offset ${offset}`).toBe(result.content);
-      expect(client.calls).toHaveLength(1);
-    }
-  });
-
-  it("defers pathological nested prefixes and catches up from the final reply", async () => {
-    const client = new FakeClient();
-    const output: string[] = [];
-    const prefix = "[ICM_".repeat(10);
-    const tail = `[ICM_GAP]${"GAP]".repeat(10)} end`;
-    client.completeStream = async (_messages, _config, _maxTokens, onContent) => {
-      onContent("Start ");
-      onContent(prefix);
-      onContent(tail);
-      expect(output.join("")).toBe("Start ");
-      return reply(`Start ${prefix}${tail}`);
-    };
-    routeStreamingDraft(client);
-    const result = await singleAgent(client, "Explain recursion", new ModelConfig(), "auto", (text) => output.push(text));
-    expect(result.content).toBe("Start  end\n\nEvidence supplement:\nanswer");
-    expect(output.join("")).toBe(result.content);
-    expect(client.calls).toHaveLength(1);
-  });
-
-  it("propagates stream failures without starting a supplement or leaking a pending marker prefix", async () => {
+  it("propagates stream failures without another request", async () => {
     const client = new FakeClient();
     const output: string[] = [];
     const failure = new Error("Stream failed");
-    client.completeStream = async (_messages, _config, _maxTokens, onContent) => { onContent("Partial [ICM_"); throw failure; };
+    client.completeStream = async (_messages, _config, _maxTokens, onContent) => { onContent("Partial "); throw failure; };
     await expect(singleAgent(client, "Explain recursion", new ModelConfig(), "off", (text) => output.push(text))).rejects.toBe(failure);
     expect(output.join("")).toBe("Partial ");
     expect(client.calls).toEqual([]);
@@ -373,47 +283,6 @@ describe("agent orchestration", () => {
     expect(client.calls[0]!.handlers?.web_search).toBe(webSearch);
   });
 
-  it("performs at most one ICM evidence supplement", async () => {
-    const client = new FakeClient();
-    client.runWithTools = async (messages) => {
-      client.calls.push({ messages });
-      return reply(client.calls.length === 1 ? "Draft [icm_gap]" : "Source-backed supplement");
-    };
-    const result = await singleAgent(client, "Research a topic", new ModelConfig(), "on");
-    expect(result.content).toBe("Draft \n\nEvidence supplement:\nSource-backed supplement");
-    expect(result.usage).toHaveProperty("icm_follow_up");
-    expect(client.calls).toHaveLength(2);
-  });
-
-  it.each(["buffered", "web", "toa", "local", "command", "stream"])("removes every ICM marker from %s results without extra follow-ups", async (mode) => {
-    const client = new FakeClient();
-    const draft = "Draft [ICM_GAP] and [icm_gap] and [IcM_GaP].";
-    const supplement = "Evidence [icm_gap] and [ICM_GAP].";
-    client.runWithTools = async (messages) => {
-      client.calls.push({ messages });
-      const system = String(messages[0]?.content);
-      if (system.includes("strongest available evidence")) return reply("worker packet");
-      return reply(system.includes("prior draft identifies") ? supplement : draft);
-    };
-    client.completeStream = async (_messages, _config, _maxTokens, onContent) => {
-      for (const part of [draft.slice(0, 10), draft.slice(10, 22), draft.slice(22)]) onContent(part);
-      return reply(draft);
-    };
-    const workspace = mode === "local" || mode === "command"
-      ? new LocalWorkspace(home.path, () => true, undefined, { commandsEnabled: mode === "command" }) : undefined;
-    const chunks: string[] = [];
-    if (mode === "stream") routeStreamingDraft(client);
-    const result = mode === "toa" ? await toaAgent(client, "Explain this", new ModelConfig(), 1, () => "[]")
-      : await singleAgent(client, "Explain this", new ModelConfig(), mode === "web" ? "on" : "auto",
-        mode === "stream" ? (chunk) => chunks.push(chunk) : undefined, workspace, () => "[]");
-    expect(result.content).not.toMatch(/\[icm_gap\]/iu);
-    expect(result.content).toContain("Draft  and  and .");
-    expect(client.calls).toHaveLength(mode === "toa" ? 3 : mode === "command" || mode === "stream" ? 1 : 2);
-    if (mode === "command") expect(result.content).not.toContain("Evidence supplement:");
-    else expect(result.content).toContain("Evidence supplement:\nEvidence  and .");
-    if (mode === "stream") expect(chunks.join("")).toBe(result.content);
-  });
-
   it("forks one memory snapshot and passes generated reports and drafts at user level", async () => {
     const client = new FakeClient();
     const card: memory.MemoryCard = { id: "1", text: "shared approved memory", kind: "preference",
@@ -431,21 +300,19 @@ describe("agent orchestration", () => {
           { role: "evidence", status: "completed", content: "evidence packet" },
           { role: "risk", status: "completed", content: "risk packet" },
         ]);
-        return reply("draft text[ICM_GAP]");
+        return reply("draft text");
       }
-      expect(system).not.toContain("draft text");
-      expect(messages.at(-2)).toEqual({ role: "user", content: "Prior draft:\ndraft text[ICM_GAP]" });
-      return reply("supplement");
+      throw new Error("unexpected request");
     };
     try {
       const progress: ToaProgress[] = [];
       const result = await toaAgent(client, "Compare options", new ModelConfig(), 2, undefined, [], [], undefined,
         { onProgress: (event) => progress.push(event) });
-      expect(result).toMatchObject({ content: "draft text\n\nEvidence supplement:\nsupplement", mode: "toa", partial: false, usage: { worker_count: 2 } });
+      expect(result).toMatchObject({ content: "draft text", mode: "toa", partial: false, usage: { worker_count: 2 } });
       expect(recall).toHaveBeenCalledTimes(1);
-      expect(client.calls).toHaveLength(4);
+      expect(client.calls).toHaveLength(3);
       for (const call of client.calls) expect(call.messages[0]?.content).toContain("shared approved memory");
-      expect(progress.at(-1)).toEqual({ phase: "follow_up", workers: result.workers });
+      expect(progress.at(-1)).toEqual({ phase: "synthesis", workers: result.workers });
       const next = new FakeClient();
       await toaAgent(next, "Compare options", new ModelConfig(), 2);
       expect(recall).toHaveBeenCalledTimes(2);
@@ -589,7 +456,7 @@ describe("agent orchestration", () => {
     await expect(toaAgent(new FakeClient(), "task", new ModelConfig(), 3)).rejects.toThrow(/1 or 2/u);
   });
 
-  it("uses the full Web Off budget for workers and synthesis when both reports are empty", async () => {
+  it("uses the full budget for workers and synthesis when both reports are empty", async () => {
     const client = new FakeClient();
     const allocations: number[] = [];
     client.runWithTools = async (messages, _config, maxTokens, tools, handlers) => {
@@ -598,17 +465,16 @@ describe("agent orchestration", () => {
       expect(handlers?.web_search).toBeUndefined();
       const system = String(messages[0]?.content);
       if (system.includes("strongest available evidence")) return reply("   ");
-      if (system.includes("skeptical reviewer")) return reply("[ICM_GAP]");
+      if (system.includes("skeptical reviewer")) return reply("");
       expect(workerReports(messages)).toEqual([
         { role: "evidence", status: "failed" }, { role: "risk", status: "failed" },
       ]);
-      return reply("Limited answer[ICM_GAP]");
+      return reply("Limited answer");
     };
     const result = await toaAgent(client, "Compare options", new ModelConfig({ toaTokenBudget: 1_000 }), 2,
       undefined, [], [], undefined, { webMode: "off" });
     expect(allocations).toEqual([333, 333, 334]);
     expect(result).toMatchObject({ content: "Limited answer", partial: true });
-    expect(result.usage.icm_follow_up).toBeUndefined();
   });
 
   it.each(["fetch", "search"])("aborts an in-flight worker %s on timeout and issues no later requests", async (pending) => {
@@ -716,7 +582,7 @@ describe("agent orchestration", () => {
     const fetcher: FetchLike = async (_url, init) => {
       const payload = JSON.parse(String(init?.body));
       const system = account ? payload.system.map((part: { text: string }) => part.text).join("\n") : payload.messages[0].content;
-      const role = system.includes("prior draft identifies") ? "icm" : system.includes("root coordinator") ? "root"
+      const role = system.includes("root coordinator") ? "root"
         : system.includes("skeptical reviewer") ? "risk" : "evidence";
       if (role === "root") {
         const inputs = payload.messages.filter((message: ChatMessage) => message.role === "user")
@@ -728,7 +594,7 @@ describe("agent orchestration", () => {
       }
       const tokens = Math.min(80, payload.max_tokens);
       requests.push({ role, tokens, limit: payload.max_tokens });
-      const content = role === "root" ? "Root [ICM_GAP]" : `${role} answer`;
+      const content = `${role} answer`;
       const usage = account ? { input_tokens: 7, output_tokens: tokens, cache_creation_input_tokens: 2 }
         : { prompt_tokens: 7, completion_tokens: tokens, total_tokens: tokens + 7, completion_tokens_details: { reasoning_tokens: 3 } };
       if (account) return Response.json({ usage, content: payload.tools?.length && !payload.tool_choice
@@ -743,8 +609,7 @@ describe("agent orchestration", () => {
     const total = requests.reduce((sum, request) => sum + request.tokens, 0);
     expect(total).toBeLessThanOrEqual(budget);
     expect(requests.every((request) => request.limit >= 1 && request.tokens <= request.limit)).toBe(true);
-    expect(requests.filter((request) => request.role === "icm").length).toBeGreaterThan(1);
-    expect(result.content).toContain("icm answer");
+    expect(result.content).toBe("root answer");
     expect(result.usage[account ? "output_tokens" : "completion_tokens"]).toBe(total);
     expect(result.usage[account ? "input_tokens" : "prompt_tokens"]).toBe(requests.length * 7);
     expect(result.usage.worker_count).toBe(workers);

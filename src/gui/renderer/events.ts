@@ -303,7 +303,7 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
       const { phase, workers } = event.progress;
       const summary = workerSummary(store, workers);
       store.activeAnswer.textContent = phase === "workers" ? summary
-        : `${t(store, phase === "synthesis" ? "synthesizing" : "evidenceFollowUp")} ${summary}`;
+        : `${t(store, "synthesizing")} ${summary}`;
     } else if (event.type === "todos" && store.activeAnswer) {
       renderTodoPlan(store, store.activeAnswer, event.todos);
       scrollTimelineToEnd();

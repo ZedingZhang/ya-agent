@@ -125,27 +125,11 @@ describe("conversation context in model requests", () => {
     if (mode === "streaming") expect(chunks).toEqual(["继续创建 ya.md。"]);
   });
 
-  it("keeps conversation context in an ICM follow-up", async () => {
+  it("sends the same compact bot history to ToA workers and synthesis", async () => {
     const requests: ChatMessage[][] = [];
     const fetcher: FetchLike = async (_input, init) => {
       requests.push(JSON.parse(String(init?.body)).messages);
-      const content = requests.length === 1 ? "Draft [ICM_GAP]" : "Evidence supplement";
-      return Response.json({ choices: [{ message: { role: "assistant", content } }] });
-    };
-    await runTask("test-key", "继续", new ModelConfig(), {
-      history, webMode: "auto", clientFactory: (key) => new DeepSeekClient(key, fetcher),
-    });
-    expect(requests).toHaveLength(2);
-    expect(requests[0]!.slice(1)).toEqual([...history, { role: "user", content: "继续" }]);
-    expect(requests[1]!.slice(1)).toEqual([...history, { role: "user", content: "Prior draft:\nDraft [ICM_GAP]" }, { role: "user", content: "继续" }]);
-  });
-
-  it("sends the same compact bot history to ToA workers, synthesis and the evidence follow-up", async () => {
-    const requests: ChatMessage[][] = [];
-    const fetcher: FetchLike = async (_input, init) => {
-      requests.push(JSON.parse(String(init?.body)).messages);
-      const content = requests.length === 3 ? "Draft [ICM_GAP]" : "Evidence";
-      return Response.json({ choices: [{ message: { role: "assistant", content } }] });
+      return Response.json({ choices: [{ message: { role: "assistant", content: "Evidence" } }] });
     };
     const botProfile = { name: "Reviewer", instructions: "Quote the original wording." };
     const images = [{ type: "file", file_id: "current-chart" }] as const;
@@ -154,7 +138,7 @@ describe("conversation context in model requests", () => {
       botProfile, history: [{ role: "user", content: "Archive the findings" }, { role: "assistant", content: "Earlier work. ".repeat(6_000) }, ...history],
       toa: true, images: [...images], clientFactory: (key) => new DeepSeekClient(key, fetcher),
     });
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(3);
     const sharedHistory = requests[0]!.slice(2, -1);
     expect(Buffer.byteLength(JSON.stringify(sharedHistory))).toBeLessThanOrEqual(BOT_HISTORY_BYTES);
     expect(sharedHistory.slice(-history.length)).toEqual(history);

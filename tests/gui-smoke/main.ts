@@ -13,7 +13,6 @@ import {
   verifyApprovalAccessibility,
   verifyApprovalLifecycle,
   verifyConversationContext,
-  verifyIcmHistory,
   verifyReloadDuringTask,
   verifyStorageManagement,
   verifyTaskHistory,
@@ -61,7 +60,6 @@ app.whenReady().then(async () => {
   await verifyApprovalLifecycle(runtime, window);
   await verifyApprovalAccessibility(runtime, window);
   await verifyConversationContext(runtime, window);
-  await verifyIcmHistory(runtime, window);
   await verifyToaProgress(runtime, window);
   await verifyReloadDuringTask(runtime, window);
   await verifyResponsiveLayout(runtime, window);

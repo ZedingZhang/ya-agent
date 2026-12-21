@@ -77,7 +77,7 @@ export interface ToaWorkerState {
 }
 
 export interface ToaProgress {
-  phase: "workers" | "synthesis" | "follow_up";
+  phase: "workers" | "synthesis";
   workers: ToaWorkerState[];
 }
 
