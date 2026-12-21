@@ -68,10 +68,13 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     const fromBottom = timeline.scrollHeight - timeline.scrollTop;
     const local = element<HTMLInputElement>("local-enabled");
     const enabled = local.checked;
+    const exec = element<HTMLInputElement>("exec-enabled");
+    const execEnabled = exec.checked;
     try {
       await loadBotPage(bot, bot.before);
       actions.renderBot();
       local.checked = enabled;
+      exec.checked = execEnabled;
       timeline.scrollTop = timeline.scrollHeight - fromBottom;
     } catch (error) {
       setStatus(store, errorText(error), "error");

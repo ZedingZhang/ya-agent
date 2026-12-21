@@ -184,6 +184,7 @@ export function createWorkspaceActions(store: RendererStore) {
     resizeTaskInput();
     element<HTMLButtonElement>("learn-button").disabled = !store.lastAnswer && !store.currentBot.hasEarlierAnswer;
     element<HTMLInputElement>("local-enabled").checked = Boolean(store.state.validWorkspace);
+    element<HTMLInputElement>("exec-enabled").checked = false;
     store.activities = store.currentBot.activities;
     store.pendingAction = undefined;
     renderActivities(store);
@@ -330,6 +331,7 @@ export function createWorkspaceActions(store: RendererStore) {
     }
     const local = element<HTMLInputElement>("local-enabled").checked;
     const folderGrantVersion = local ? store.displayedGrantVersion : undefined;
+    const exec = local && element<HTMLInputElement>("exec-enabled").checked;
     const toa = element<HTMLInputElement>("toa-enabled").checked;
     const mcpServer = element<HTMLSelectElement>("mcp-server").value || undefined;
     const webMode = element<HTMLSelectElement>("web-mode").value as WebMode;
@@ -387,6 +389,7 @@ export function createWorkspaceActions(store: RendererStore) {
         await loadBotPage(store.currentBot);
         renderBot();
         element<HTMLInputElement>("local-enabled").checked = local;
+        element<HTMLInputElement>("exec-enabled").checked = exec;
       }
       const options: RendererTaskOptions = {
         sessionId: store.currentBot.id,
@@ -399,6 +402,7 @@ export function createWorkspaceActions(store: RendererStore) {
         toaWorkers: element<HTMLSelectElement>("toa-workers").value === "1" ? 1 : 2,
         stream: store.state.stream,
         local,
+        ...(exec ? { exec } : {}),
         imageIds: taskImages.map((image) => image.id),
         imageDetail: element<HTMLSelectElement>("image-detail").value as ImageDetail,
         folderGrantVersion,
@@ -422,7 +426,7 @@ export function createWorkspaceActions(store: RendererStore) {
           setStatus(store, t(store, "folderMissing"));
           return;
         }
-        result = await getBridge().runTask({ ...options, local: false, folderGrantVersion: undefined });
+        result = await getBridge().runTask({ ...options, local: false, exec: false, folderGrantVersion: undefined });
         if ("folderAccessChanged" in result) throw new Error("Unexpected folder check for an ordinary chat.");
       }
       const { turn, answer } = beginTurn();

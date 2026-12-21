@@ -244,8 +244,11 @@ export async function verifyBotNavigation(runtime: DesktopRuntime, window: Brows
       const deadline = Date.now() + 3000;
       while (navigationPending && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
       if (navigationPending || !state.validWorkspace || document.querySelector('#revoke-folder').hidden) return false;
+      const exec = document.querySelector('#exec-enabled');
+      exec.checked = true;
       await updateFolderAccess(true);
       if (state.workspace || !document.querySelector('#revoke-folder').hidden || !document.querySelector('#local-enabled').disabled) return false;
+      if (exec.checked || !exec.disabled) return false;
       await updateFolderAccess(false);
       return currentBot === reviewer && bots.length === count && state.validWorkspace
         && state.validWorkspace === (await bridge.selectBot(reviewer.id)).validWorkspace && input.value === reviewer.draft;

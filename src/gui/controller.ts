@@ -22,6 +22,7 @@ import {
 import type { BotProfile, ConversationMessage, ToaProgress, UserImageContentPart, WebMode } from "../types";
 import { FolderAccessChangedError, FolderGrants, type FolderGrant } from "./folder-grants";
 import { GrantedFolderIO } from "./folder-io";
+import { loadLoginShellPath } from "./shell-path";
 import type { ApprovalAction, FolderAccess, WorkspaceListing, WorkspaceModelSelection } from "./shared";
 
 export const LANGUAGES = ["en", "zh-CN"] as const;
@@ -113,7 +114,7 @@ export class GuiController {
   private sessionApiKey?: string;
   private readonly taskRunner: TaskRunner;
 
-  constructor(taskRunner: TaskRunner = runTask) {
+  constructor(taskRunner: TaskRunner = runTask, private readonly loadCommandPath: () => Promise<void> = loadLoginShellPath) {
     this.config = loadConfig();
     const preferences = loadPreferences();
     this.language = preferences.language;
@@ -231,7 +232,7 @@ export class GuiController {
   async run(options: GuiTaskOptions, callbacks: GuiRunCallbacks = {}): Promise<RunResult> {
     callbacks.signal?.throwIfAborted();
     if (options.local && options.toa) throw new Error("Local workspace mode cannot be used with Tree of Agents.");
-    if (options.exec) throw new Error("Shell commands are unavailable for folder-scoped bots.");
+    if (options.exec && !options.local) throw new Error("Shell commands require local tools and a folder grant.");
     let localWorkspace: TaskWorkspace | undefined;
     if (options.local) {
       this.assertActiveBot(options.sessionId);
@@ -240,7 +241,8 @@ export class GuiController {
       if (!access.validWorkspace || !grant || grant.version !== options.folderGrantVersion || grant.version !== access.folderGrantVersion) {
         throw new FolderAccessChangedError(access);
       }
-      localWorkspace = this.workspaceForBot(options.sessionId, grant, callbacks);
+      localWorkspace = this.workspaceForBot(options.sessionId, grant, callbacks, options.exec === true);
+      if (options.exec) await this.loadCommandPath();
     }
     callbacks.signal?.throwIfAborted();
     const images = callbacks.loadImages ? callbacks.loadImages() : options.images;
@@ -285,7 +287,7 @@ export class GuiController {
     return selectRelevantCardsAsync(task);
   }
 
-  private workspaceForBot(botId: string, grant: FolderGrant, callbacks: GuiRunCallbacks = {}): TaskWorkspace {
+  private workspaceForBot(botId: string, grant: FolderGrant, callbacks: GuiRunCallbacks = {}, commandsEnabled = false): TaskWorkspace {
     const assertGrant = (): void => {
       const current = this.grants.read(botId);
       if (current?.version !== grant.version || current.path !== grant.path || current.identity !== grant.identity) {
@@ -295,6 +297,7 @@ export class GuiController {
     return new LocalWorkspace(grant.path, callbacks.onLocalAction ?? (() => false), callbacks.onLocalActivity, {
       signal: callbacks.signal,
       onFileChange: callbacks.onFileChange,
+      ...(commandsEnabled ? { commandsEnabled, onCommandEvent: callbacks.onCommandEvent } : {}),
       scopedFolder: new GrantedFolderIO(this.grants, botId, grant),
       assertPreviewAccess: assertGrant,
       assertAccess: () => {

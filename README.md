@@ -17,7 +17,7 @@ Work directly with the default **Ya** bot or create named bots for ongoing proje
 - **Bots instead of sessions:** create named bots with optional standing instructions, keep each bot's drafts, conversation history, and file diffs across restarts, and switch between bots instead of starting throwaway chats.
 - Each bot keeps its full transcript locally. Its index links requests and completed replies, so revisiting a project can recover a correction from a later “continue” turn within the 32 KiB history budget.
 - **Built for DeepSeek:** supports `deepseek-flash` (`DeepSeek-V4.1-Flash-1017`, vision) and `deepseek-v4-pro` (`DeepSeek-V4-Pro-0813`), thinking effort (`low`, `high`, `max`), browser platform-account sign-in (PKCE), and API keys.
-- **Per-bot folder access & diff approval:** desktop bots start with no filesystem access until you grant one folder; file tools cannot delete files and show diffs before writing; CLI shell execution (`--local --exec`) and ToA require separate confirmation.
+- **Per-bot folder access & diff approval:** desktop bots start with no filesystem access until you grant one folder; file tools cannot delete files and show diffs before writing; shell commands (desktop **Allow shell commands**, CLI `--local --exec`) and ToA require separate confirmation.
 - **Reviewable local memory:** feedback after an answer creates candidate memory cards in local SQLite (`octop-memory==1.0.4`); only cards you approve are recalled in future tasks.
 - **Tree of Agents (ToA)** coordinates up to two workers under the task’s web setting, shared token budget, and per-worker timeout after confirmation. The CLI and desktop show each worker’s progress. The coordinator can request one evidence follow-up when web search is enabled.
 - **Project instructions:** workspace tasks load `AGENTS.md` and `CLAUDE.md` from the workspace root automatically. [Details](docs/cli-and-tools.md#local-workspace-tools---local)
@@ -66,7 +66,7 @@ ya ask --local --exec --workspace "$PWD" "Fix the bug and run the relevant tests
 - **Per-bot folder grants:** open **Files → Choose folder… → Grant access** to scope file tools to one directory and its subfolders, backed by native directory-identity checks where supported; replace or **Revoke access** anytime.
 - **File diffs without Git:** successful `local_write` and `local_edit` actions render expandable inline diff cards and record per-operation history in **Changes**.
 - **Workspace controls:** `Ctrl/⌘+B` toggles the sidebar, `Ctrl/⌘+Enter` sends a task, model and reasoning selectors save immediately, and **Task options** manages local tools, web search, ToA, and image detail. Bilingual **English / 简体中文** UI and **Memory** review are built in.
-- **Boundary:** desktop bots use scoped file tools only; approved shell command execution (`--local --exec`) is available through the CLI.
+- **Shell commands:** turn on **Allow shell commands** in Task options (with local tools on) to let a bot run tests and builds in its granted folder. Each command shows its exact text, directory and timeout and needs your approval.
 
 <details>
 <summary>More desktop screenshots</summary>
@@ -134,7 +134,7 @@ See the [CLI, tools, configuration, and memory reference](docs/cli-and-tools.md)
 | --- | --- | --- |
 | Persistent named bots & saved chat history | Yes | Single-task runs (shared durable task log) |
 | Scoped workspace file tools & approval diffs | Yes (per-bot folder grant) | Yes (`--local`, optional `--approve`) |
-| Approved shell command execution (`local_run`) | — | Yes (`--local --exec`, optional `--approve-commands`) |
+| Approved shell command execution (`local_run`) | Yes (per-task opt-in, each command approved) | Yes (`--local --exec`, optional `--approve-commands`) |
 | DeepSeek account sign-in & vision input | Yes | Yes |
 | Web search, ToA preflight & thinking controls | Yes | Yes |
 | Octop Memory review & pruning | Yes | Yes (`ya memory ...`) |

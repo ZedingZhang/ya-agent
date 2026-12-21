@@ -41,7 +41,9 @@ Every bot starts with **no local directory access**, including bots imported fro
 3. Ya restores the grant across restarts when the filesystem supplies a persistent directory identifier. On other filesystems, the **Files** panel prompts you to choose the folder again after restarting.
 4. Pick another folder to replace the grant, or use **Revoke access** to remove it.
 
-File changes always require per-operation approval. Desktop bots use scoped file tools only; shell command execution (`--local --exec`) is available through the [CLI](cli-and-tools.md#command-execution-and-verification).
+File changes always require per-operation approval.
+
+**Shell commands:** with local tools on, check **Allow shell commands (approve each)** in Task options to give the bot `local_run` for that task. It is off by default, cleared when you switch bots, and unavailable without a valid folder grant. Every command is approved separately in the approval panel, which shows the exact command, its directory and timeout; denial or a 120-second wait means it does not run. The working directory must be inside the granted folder and is checked through the same folder worker as file operations, both before the approval and again just before the command starts. Output streams into the conversation and is saved with the turn. Commands run with your account permissions, are not sandboxed, and can change files outside the **Changes** history or reach the network, as with [the CLI](cli-and-tools.md#command-execution-and-verification). On macOS and Linux, before the first command, Ya reads `PATH` from your login shell (`$SHELL -ilc env`, 5-second limit) so that tools such as Homebrew and nvm are found as they are in a terminal.
 
 Saved transcripts and drafts remain accessible if a bot's granted folder is moved or deleted:
 
