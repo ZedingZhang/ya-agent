@@ -905,7 +905,7 @@ describe("GUI controller", () => {
     expect(readFileSync(original, "utf8")).toBe("original");
   });
 
-  it("passes a stream callback only for simple tasks", async () => {
+  it("passes a stream callback to single-agent tasks, web search included, but not to ToA", async () => {
     const calls: Parameters<TaskRunner>[] = [];
     const runner: TaskRunner = async (...arguments_) => {
       calls.push(arguments_);
@@ -914,9 +914,11 @@ describe("GUI controller", () => {
     const controller = new GuiController(runner);
     controller.setSessionApiKey("key");
     await controller.run({ task: "Explain recursion" }, { onContent: () => undefined });
-    await controller.run({ task: "latest news" }, { onContent: () => undefined });
+    await controller.run({ task: "latest news", webMode: "on" }, { onContent: () => undefined });
+    await controller.run({ task: "Compare options", toa: true }, { onContent: () => undefined });
     expect(calls[0]![3]!.onContent).toBeTypeOf("function");
-    expect(calls[1]![3]!.onContent).toBeUndefined();
+    expect(calls[1]![3]!.onContent).toBeTypeOf("function");
+    expect(calls[2]![3]!.onContent).toBeUndefined();
   });
 
   it("passes selected vision content through the shared task service boundary", async () => {
