@@ -12,6 +12,7 @@ import {
   statSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { setFlagsFromString } from "node:v8";
 import { BOT_PERMISSIONS_DIR } from "./config";
 
 export const MAX_TEXT_BYTES = 1024 * 1024;
@@ -58,7 +59,152 @@ export function readWindow(content: string, { offset, limit }: { offset: number;
   return { content: window, startLine: offset, endLine, totalLines, truncated: lineCut || endLine < totalLines };
 }
 
-const EXCLUDED_SEARCH_DIRECTORIES = new Set(["node_modules", "dist", ".next"]);
+// Never descended into unless chosen as the search root; .gitignore rules add to these.
+const EXCLUDED_SEARCH_DIRECTORIES = new Set(["node_modules", "dist", ".next", ".venv", "__pycache__"]);
+const MAX_PATTERN_CHARS = 500;
+const MAX_IGNORE_RULES = 1_000;
+
+let linearRegExpEnabled = false;
+
+/**
+ * Case-insensitive substring match by default. With `regex`, a case-sensitive regular expression on V8's
+ * linear-time engine (the `l` flag), so no pattern can hang the search with catastrophic backtracking. That
+ * engine has no case-insensitive mode, lookarounds or backreferences. Where it is unavailable this throws
+ * instead of falling back to the backtracking engine.
+ */
+export function searchMatcher(query: string, regex = false): (text: string) => boolean {
+  if (!regex) {
+    const needle = query.toLocaleLowerCase("und");
+    return (text) => text.toLocaleLowerCase("und").includes(needle);
+  }
+  if (query.length > MAX_PATTERN_CHARS) throw new Error(`Search patterns are limited to ${MAX_PATTERN_CHARS} characters.`);
+  let pattern: RegExp;
+  try {
+    if (!linearRegExpEnabled) {
+      setFlagsFromString("--enable-experimental-regexp-engine");
+      linearRegExpEnabled = true;
+    }
+    pattern = new RegExp(query, "l");
+  } catch (error) {
+    throw new Error(`Unsupported regular expression: ${error instanceof Error ? error.message : String(error)}. `
+      + "Patterns are case-sensitive and cannot use lookarounds or backreferences; write [Tt]odo for either case.");
+  }
+  return (text) => pattern.test(text);
+}
+
+export type GlobToken =
+  | { kind: "char"; value: string }
+  | { kind: "any" | "star" | "globstar" | "dirs" }
+  | { kind: "class"; negated: boolean; ranges: Array<[string, string]> };
+
+function globTokens(glob: string): GlobToken[] {
+  const tokens: GlobToken[] = [];
+  for (let index = 0; index < glob.length; index += 1) {
+    const char = glob[index]!;
+    const classEnd = char === "[" ? glob.indexOf("]", index + 2) : -1;
+    if (char === "*" && glob[index + 1] === "*") {
+      // `**/` is zero or more whole directories; any other `**` crosses `/`.
+      const dirs = glob[index + 2] === "/";
+      tokens.push({ kind: dirs ? "dirs" : "globstar" });
+      index += dirs ? 2 : 1;
+    } else if (char === "*") {
+      tokens.push({ kind: "star" });
+    } else if (char === "?") {
+      tokens.push({ kind: "any" });
+    } else if (classEnd > 0) {
+      let body = glob.slice(index + 1, classEnd);
+      const negated = body.startsWith("!") || body.startsWith("^");
+      if (negated) body = body.slice(1);
+      const ranges: Array<[string, string]> = [];
+      for (let at = 0; at < body.length; at += 1) {
+        const range = body[at + 1] === "-" && at + 2 < body.length;
+        ranges.push([body[at]!, body[range ? at + 2 : at]!]);
+        if (range) at += 2;
+      }
+      tokens.push({ kind: "class", negated, ranges });
+      index = classEnd;
+    } else {
+      if (char === "\\" && index + 1 < glob.length) index += 1;
+      tokens.push({ kind: "char", value: glob[index]! });
+    }
+  }
+  return tokens;
+}
+
+/** Dynamic programming over (token, position): O(tokens × length), so a hostile .gitignore cannot stall the walk. */
+function globMatches(tokens: GlobToken[], text: string): boolean {
+  let next = new Uint8Array(text.length + 2);
+  next[text.length] = 1;
+  for (let tokenIndex = tokens.length - 1; tokenIndex >= 0; tokenIndex -= 1) {
+    const token = tokens[tokenIndex]!;
+    const row = new Uint8Array(text.length + 2);
+    let laterDirectory = 0;
+    for (let at = text.length; at >= 0; at -= 1) {
+      const char = text[at];
+      const inName = char !== undefined && char !== "/";
+      if (token.kind === "star") row[at] = next[at]! || (inName ? row[at + 1]! : 0);
+      else if (token.kind === "globstar") row[at] = next[at]! || (char !== undefined ? row[at + 1]! : 0);
+      else if (token.kind === "dirs") {
+        if (char === "/" && next[at + 1]) laterDirectory = 1;
+        row[at] = next[at]! || laterDirectory;
+      } else if (token.kind === "char") row[at] = char === token.value ? next[at + 1]! : 0;
+      else if (token.kind === "any") row[at] = inName ? next[at + 1]! : 0;
+      else if (token.kind === "class" && char !== undefined && char !== "/") {
+        const inClass = token.ranges.some(([low, high]) => char >= low && char <= high);
+        row[at] = inClass !== token.negated ? next[at + 1]! : 0;
+      }
+    }
+    next = row;
+  }
+  return next[0] === 1;
+}
+
+export interface IgnoreRule { base: string; tokens: GlobToken[]; anchored: boolean; directoryOnly: boolean; negated: boolean }
+
+/**
+ * The parts of .gitignore that matter for skipping search noise: `*`, `?`, `[...]` and `**` globs,
+ * anchoring by `/`, directory-only `dir/` and `!` negation, last match wins. `base` is the
+ * .gitignore's directory relative to the search root, with `/` separators.
+ */
+export function parseGitignore(text: string, base = ""): IgnoreRule[] {
+  const rules: IgnoreRule[] = [];
+  for (const raw of text.split(/\r?\n/u)) {
+    let line = raw.replace(/(?<!\\)\s+$/u, "");
+    if (!line || line.startsWith("#")) continue;
+    const negated = line.startsWith("!");
+    if (negated) line = line.slice(1);
+    if (line.startsWith("\\#") || line.startsWith("\\!")) line = line.slice(1);
+    const directoryOnly = line.endsWith("/");
+    if (directoryOnly) line = line.slice(0, -1);
+    const anchored = line.includes("/");
+    if (line.startsWith("/")) line = line.slice(1);
+    if (line) rules.push({ base, tokens: globTokens(line), anchored, directoryOnly, negated });
+    if (rules.length >= MAX_IGNORE_RULES) break;
+  }
+  return rules;
+}
+
+/** `path` is relative to the search root with `/` separators. */
+export function isIgnored(rules: IgnoreRule[], path: string, isDirectory: boolean): boolean {
+  let ignored = false;
+  for (const rule of rules) {
+    if (rule.directoryOnly && !isDirectory) continue;
+    if (rule.base && !path.startsWith(`${rule.base}/`)) continue;
+    const local = rule.base ? path.slice(rule.base.length + 1) : path;
+    if (globMatches(rule.tokens, rule.anchored ? local : local.slice(local.lastIndexOf("/") + 1))) ignored = !rule.negated;
+  }
+  return ignored;
+}
+
+function readGitignore(directory: string, inWorker: boolean): string {
+  try {
+    if (inWorker) return readRegularText(".gitignore");
+    const path = join(directory, ".gitignore");
+    return lstatSync(path).isFile() ? readText(path) : "";
+  } catch {
+    return "";
+  }
+}
 
 /** Returns true when `path` targets sensitive credentials, secrets, or git/grant metadata. */
 export function isSensitive(path: string): boolean {
@@ -131,12 +277,14 @@ export function readRegularText(name: string): string {
   try { return readOpenedText(fd); } finally { closeSync(fd); }
 }
 
-export function searchFiles(root: string, query: string, displayPath: (path: string) => string, checkAccess?: () => void, verifyCwd?: (directory: string) => void): string {
-  const needle = query.toLocaleLowerCase("und");
+export function searchFiles(
+  root: string, query: string, regex: boolean, displayPath: (path: string) => string, checkAccess?: () => void, verifyCwd?: (directory: string) => void,
+): string {
+  const matches = searchMatcher(query, regex);
   const results: Array<Record<string, unknown>> = [];
   for (const path of walkFiles(root, checkAccess, verifyCwd)) {
     const relativePath = displayPath(path);
-    if (basename(path).toLocaleLowerCase("und").includes(needle)) {
+    if (matches(basename(path))) {
       results.push({ path: relativePath, match: "filename" });
       if (results.length >= MAX_SEARCH_RESULTS) break;
     }
@@ -151,7 +299,7 @@ export function searchFiles(root: string, query: string, displayPath: (path: str
     const lines = text.split(/\r?\n/u);
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index] ?? "";
-      if (line.toLocaleLowerCase("und").includes(needle)) {
+      if (matches(line)) {
         results.push({ path: relativePath, match: "text", line: index + 1, text: line.slice(0, 400) });
         if (results.length >= MAX_SEARCH_RESULTS) break;
       }
@@ -160,24 +308,28 @@ export function searchFiles(root: string, query: string, displayPath: (path: str
   }
   verifyCwd?.(root);
   checkAccess?.();
-  return JSON.stringify({ query, results, limited: results.length >= MAX_SEARCH_RESULTS });
+  return JSON.stringify({ query, ...(regex ? { regex } : {}), results, limited: results.length >= MAX_SEARCH_RESULTS });
 }
 
-function* walkFiles(root: string, checkAccess?: () => void, verifyCwd?: (directory: string) => void): Generator<string> {
+function* walkFiles(
+  root: string, checkAccess?: () => void, verifyCwd?: (directory: string) => void, inherited: IgnoreRule[] = [], relativeRoot = "",
+): Generator<string> {
   checkAccess?.();
   verifyCwd?.(root);
+  const rules = [...inherited, ...parseGitignore(readGitignore(root, Boolean(verifyCwd)), relativeRoot)];
   const entries = readdirSync(verifyCwd ? "." : root, { withFileTypes: true }).sort((left, right) =>
     left.name.localeCompare(right.name, undefined, { sensitivity: "base" }),
   );
   for (const entry of entries) {
     checkAccess?.();
     const path = join(root, entry.name);
-    if (entry.isSymbolicLink() || isSensitive(path)) continue;
+    const relativePath = relativeRoot ? `${relativeRoot}/${entry.name}` : entry.name;
+    if (entry.isSymbolicLink() || isSensitive(path) || isIgnored(rules, relativePath, entry.isDirectory())) continue;
     if (entry.isDirectory()) {
       if (EXCLUDED_SEARCH_DIRECTORIES.has(entry.name)) continue;
       if (verifyCwd) process.chdir(entry.name);
       try {
-        yield* walkFiles(path, checkAccess, verifyCwd);
+        yield* walkFiles(path, checkAccess, verifyCwd, rules, relativePath);
       } finally {
         if (verifyCwd) {
           process.chdir("..");
