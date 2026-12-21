@@ -187,7 +187,7 @@ The file tools **cannot delete files**. Every change displays an absolute path a
 
 ### Confinement, search, and audit logs
 
-- Reads remain inside the resolved workspace. Symlink escapes, dangling symlinks, `.git`, `.env`, credentials, private keys (matched case-insensitively), binary files, invalid UTF-8, and files larger than **1 MiB** are blocked.
+- Reads remain inside the resolved workspace. Symlink escapes, dangling symlinks, `.git`, `.env`, credentials, private keys, secret stores such as `secrets.json`, `client_secret.yaml` or `.secrets` (matched case-insensitively; source files such as `secrets.ts` stay readable), binary files, invalid UTF-8, and files larger than **1 MiB** are blocked.
 - Writes, edits, and moves reject sensitive paths before approval.
 - Search returns at most **100** filename and text matches. By default the query is a case-insensitive substring. With `regex: true` it is a case-sensitive regular expression run on V8’s linear-time engine, so no pattern can hang the search; that engine does not support lookarounds or backreferences (as with ripgrep’s default engine), and such patterns are rejected with an explanation. Patterns are limited to 500 characters.
 - Recursive searches skip paths matched by `.gitignore` files at and below the search root (globs, `**`, anchoring, `dir/` and `!` negation; a `.gitignore` above the search root is not read), plus directories named `node_modules`, `dist`, `.next`, `.venv` and `__pycache__` at any depth. Selecting an ignored or excluded directory explicitly as the search root searches its contents while still applying the rules to its descendants. `.gitignore` matching is linear in the pattern and path length, so a hostile repository cannot stall it.

@@ -206,6 +206,18 @@ function readGitignore(directory: string, inWorker: boolean): string {
   }
 }
 
+const SECRET_STORE_EXTENSIONS = new Set(["", ".json", ".yaml", ".yml", ".toml", ".ini", ".conf", ".cfg", ".properties", ".env", ".txt", ".xml", ".csv", ".bak"]);
+
+// Secret stores such as secrets.json, client_secret.yaml or .secrets, but not source files such as secrets.ts.
+function isSecretStore(name: string): boolean {
+  const bare = name.replace(/^\.+/u, "");
+  const dot = bare.lastIndexOf(".");
+  const extension = dot < 0 ? "" : bare.slice(dot);
+  if (extension === ".secret" || extension === ".secrets") return true;
+  const stem = dot < 0 ? bare : bare.slice(0, dot);
+  return SECRET_STORE_EXTENSIONS.has(extension) && stem.split(".").some((part) => /secrets?([_-]?keys?)?$/u.test(part));
+}
+
 /** Returns true when `path` targets sensitive credentials, secrets, or git/grant metadata. */
 export function isSensitive(path: string): boolean {
   const lowered = basename(path).toLocaleLowerCase("und");
@@ -214,7 +226,7 @@ export function isSensitive(path: string): boolean {
   if (parts.includes(".git") || parts.includes(BOT_PERMISSIONS_DIR)) return true;
   if (lowered === ".env" || lowered.startsWith(".env.")) return true;
   if (["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "credentials.json", "mcp.json", ".git-credentials", ".netrc", ".npmrc"].includes(lowered)) return true;
-  return [".pem", ".key", ".p12", ".pfx", ".kdbx", ".der", ".token"].includes(extension) || lowered.includes("secret");
+  return [".pem", ".key", ".p12", ".pfx", ".kdbx", ".der", ".token"].includes(extension) || isSecretStore(lowered);
 }
 
 /** Reads a non-sensitive UTF-8 text file up to `MAX_TEXT_BYTES`. */
