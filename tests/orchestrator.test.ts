@@ -332,6 +332,19 @@ describe("agent orchestration", () => {
     expect(client.calls[0]!.messages[0]!.content).toContain("Local workspace tools are available");
   });
 
+  it("adds workspace AGENTS.md at user level just before the task", async () => {
+    const root = join(home.path, "workspace");
+    mkdirSync(root);
+    writeFileSync(join(root, "AGENTS.md"), "Run npm test before finishing.");
+    const client = new FakeClient();
+    await singleAgent(client, "Fix the bug", new ModelConfig(), "off", () => undefined, new LocalWorkspace(root, () => false));
+    const messages = client.calls[0]!.messages;
+    expect(messages.at(-1)).toEqual({ role: "user", content: "Fix the bug" });
+    expect(messages.at(-2)!.role).toBe("user");
+    expect(messages.at(-2)!.content).toContain("--- AGENTS.md ---\nRun npm test before finishing.");
+    expect(messages[0]!.content).not.toContain("Run npm test");
+  });
+
   it("uses an injected web-search adapter", async () => {
     const client = new FakeClient();
     const webSearch: ToolHandler = async () => "[]";

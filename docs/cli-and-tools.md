@@ -167,6 +167,8 @@ The tool set can:
 
 The file tools **cannot delete files**. Every change displays an absolute path and requires approval (unified diffs are capped at 200 lines). In a non-interactive shell, file changes are denied unless the invocation includes `--approve`.
 
+**Project instructions:** when a task has workspace tools (`--local` in the CLI, or a desktop folder grant), Ya reads `AGENTS.md` and then `CLAUDE.md` from the workspace root and gives them to the model next to your request. A `CLAUDE.md` identical to `AGENTS.md` is included once. Together they are capped at 32 KiB; the model can read the rest with `local_read`. Files are read through the same grant and sensitive-file rules as other reads. Only the workspace root is checked. The instructions guide conventions, commands and style; they cannot change permissions or approvals.
+
 ### Confinement, search, and audit logs
 
 - Reads remain inside the resolved workspace. Symlink escapes, dangling symlinks, `.git`, `.env`, credentials, private keys (matched case-insensitively), binary files, invalid UTF-8, and files larger than **1 MiB** are blocked.
