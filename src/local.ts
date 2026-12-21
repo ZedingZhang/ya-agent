@@ -361,20 +361,22 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   search(arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string> {
     const query = arguments_.query;
     if (typeof query !== "string" || !query.trim()) throw new Error("A non-empty search query is required.");
+    if (arguments_.regex !== undefined && typeof arguments_.regex !== "boolean") throw new Error("regex must be true or false.");
+    const regex = arguments_.regex === true;
     let root = this.resolveInput(arguments_.path ?? ".");
     if (isSensitive(root)) throw new Error("Searching sensitive directories is blocked in local mode.");
     if (this.options.scopedFolder) {
       const active = this.operationSignal(signal);
       return this.options.scopedFolder.search(this.scopedPath(root), query, active,
-        (resolved) => { root = join(this.root, resolved); }).then((result) => {
+        (resolved) => { root = join(this.root, resolved); }, regex).then((result) => {
         active?.throwIfAborted();
         return this.finishReadOnly("search", root, result);
       });
     }
     if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error(`Not a directory: ${root}`);
     const result = this.options.searchFolder
-      ? this.options.searchFolder(this.relativePath(root), query)
-      : searchFiles(root, query, (path) => this.relativePath(path), this.options.assertAccess);
+      ? this.options.searchFolder(this.relativePath(root), query, regex)
+      : searchFiles(root, query, regex, (path) => this.relativePath(path), this.options.assertAccess);
     return this.finishReadOnly("search", root, result);
   }
 

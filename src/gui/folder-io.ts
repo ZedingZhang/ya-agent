@@ -12,7 +12,7 @@ import { FOLDER_CHECK_TIMEOUT_MS, FolderGrants, folderIdentityExecutable, native
 
 type Operation =
   | { kind: "probe" | "list" | "read"; path: string }
-  | { kind: "search"; path: string; query: string }
+  | { kind: "search"; path: string; query: string; regex?: boolean }
   | { kind: "write"; path: string; content: string }
   | { kind: "mkdir"; path: string }
   | { kind: "edit"; path: string; expectedRevision: string; edits: unknown }
@@ -64,8 +64,8 @@ export class GrantedFolderIO implements ScopedFolderIO {
     return runWorker(this.request({ kind: "read", path }), signal, undefined, onResolved);
   }
 
-  search(path: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string> {
-    return runWorker(this.request({ kind: "search", path, query }), signal, undefined, onResolved);
+  search(path: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void, regex = false): Promise<string> {
+    return runWorker(this.request({ kind: "search", path, query, regex }), signal, undefined, onResolved);
   }
 
   async write(path: string, content: string, confirm: (previous: string | undefined, path: string) => Promise<boolean>, signal?: AbortSignal): Promise<{ approved: boolean; previous?: string }> {
@@ -352,7 +352,7 @@ async function execute(request: FolderRequest, confirm?: ConfirmWorker): Promise
     check();
     if (isSensitive(file ? join(realpathSync.native("."), basename(path)) : realpathSync.native("."))) throw new Error("Access to sensitive paths is blocked.");
     const value = operation.kind === "search"
-      ? searchFiles(path, operation.query, (entry) => join(displayPath, relative(path, entry)), checkAccess, verifyCwd)
+      ? searchFiles(path, operation.query, operation.regex === true, (entry) => join(displayPath, relative(path, entry)), checkAccess, verifyCwd)
       : file ? readRegularText(basename(path)) : listDirectory(".", displayPath);
     check();
     return { path: displayPath, value };

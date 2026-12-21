@@ -1,6 +1,6 @@
 import { MAX_COMMAND_LINES, MAX_COMMAND_TIMEOUT_SECONDS, type CommandEvent } from "./commands";
 import { MAX_EDITS } from "./edits";
-import { MAX_READ_LINES } from "./local-files";
+import { MAX_READ_LINES, MAX_SEARCH_RESULTS } from "./local-files";
 import type { FileChange } from "./file-diff";
 import type { TodoItem } from "./todos";
 import type { ToolDefinition } from "./types";
@@ -35,7 +35,7 @@ export type ConfirmEdit = (previous: string, content: string, count: number, pat
 export interface ScopedFolderIO {
   list(directory: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string>;
   read(file: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string>;
-  search(directory: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string>;
+  search(directory: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void, regex?: boolean): Promise<string>;
   write(file: string, content: string, confirm: (previous: string | undefined, path: string) => Promise<boolean>, signal?: AbortSignal): Promise<{ approved: boolean; previous?: string }>;
   mkdir(path: string, confirm: (path: string) => Promise<boolean>, signal?: AbortSignal): Promise<boolean>;
   edit(path: string, revision: string, edits: unknown, confirm: ConfirmEdit, signal?: AbortSignal): Promise<EditResult>;
@@ -46,7 +46,7 @@ export interface LocalWorkspaceOptions<Scope extends ScopedFolderIO | undefined 
   scopedFolder?: Scope;
   assertAccess?: () => void;
   assertPreviewAccess?: () => void;
-  searchFolder?: (relativeDirectory: string, query: string) => string;
+  searchFolder?: (relativeDirectory: string, query: string, regex: boolean) => string;
   commandsEnabled?: boolean;
   signal?: AbortSignal;
   onCommandEvent?: (event: CommandEvent) => void;
@@ -106,8 +106,12 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "local_search",
-    "Search file names and non-sensitive UTF-8 text files inside the authorized workspace, skipping node_modules, dist, and .next directories unless selected as the search root.",
-    { query: { type: "string" }, ...pathProperty },
+    `Search file names and lines of non-sensitive UTF-8 text files inside the authorized workspace; at most ${MAX_SEARCH_RESULTS} results. By default query is a case-insensitive substring. With regex: true it is a case-sensitive regular expression run in linear time: no lookarounds or backreferences, so write [Tt]odo for either case. Skips paths matched by .gitignore files at or below the search root, plus node_modules, dist, .next, .venv and __pycache__; choose one of them as path to search inside it.`,
+    {
+      query: { type: "string" },
+      regex: { type: "boolean", description: "Treat query as a regular expression (default: false)." },
+      ...pathProperty,
+    },
     ["query"],
   ),
   tool("local_mkdir", "Create one directory inside the workspace. Its parent must already exist. The client asks the user before writing.", pathProperty, ["path"]),
