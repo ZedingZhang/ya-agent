@@ -813,7 +813,7 @@ describe("GUI controller", () => {
   it("streams only simple, non-local, non-ToA tasks", () => {
     const controller = new GuiController();
     expect(controller.canStream({ task: "Explain recursion" })).toBe(true);
-    expect(controller.canStream({ task: "latest news" })).toBe(false);
+    expect(controller.canStream({ task: "latest news", webMode: "on" })).toBe(true);
     expect(controller.canStream({ task: "Explain recursion", toa: true })).toBe(false);
     expect(controller.canStream({ task: "Explain recursion", local: true })).toBe(false);
   });

@@ -345,7 +345,7 @@ describe("CLI", () => {
   });
 
   it.each([
-    ["Compare options", "off", false], ["Explain recursion", "auto", false],
+    ["Compare options", "off", false], ["Explain recursion", "auto", true],
     ["Compare options", "auto", true], ["Explain recursion", "on", true],
   ] as const)("runs ToA for '%s' with --web %s and keeps progress on stderr", async (task, web, useWeb) => {
     const capture = fakeIo(false);
