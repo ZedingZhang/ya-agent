@@ -22,7 +22,7 @@ const COMMAND_ENVIRONMENT_NAMES = new Set([
   "NVM_DIR", "NVM_HOME", "NVM_SYMLINK", "PNPM_HOME", "COREPACK_HOME", "NPM_CONFIG_CACHE", "NPM_CONFIG_PREFIX",
 ]);
 
-export function validateCommand(command: unknown): asserts command is string {
+export function validateCommand(command: unknown, platform: NodeJS.Platform = process.platform): asserts command is string {
   if (typeof command !== "string" || !command.trim() || command.length > 8_192) {
     throw new Error("Command must be a non-empty string with at most 8192 characters.");
   }
@@ -36,6 +36,11 @@ export function validateCommand(command: unknown): asserts command is string {
   for (const line of lines) {
     blankLines = line.trim() ? 0 : blankLines + 1;
     if (blankLines > 1) throw new Error("Consecutive blank or whitespace-only command lines are not allowed.");
+  }
+  // cmd.exe /c runs only the first line and drops the rest, so a multiline command would report the
+  // exit status of work the user did not approve on its own.
+  if (platform === "win32" && command.trimEnd().includes("\n")) {
+    throw new Error("On Windows a command must be a single line: cmd.exe runs only the first line. Join steps with &&.");
   }
 }
 

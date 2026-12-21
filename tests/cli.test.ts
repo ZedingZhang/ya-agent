@@ -546,7 +546,7 @@ describe("CLI", () => {
     expect(capture.stdout.output).toContain("npm test");
   });
 
-  it("shows the full bounded command and line count next to CLI approval", async () => {
+  it.skipIf(process.platform === "win32")("shows the full bounded command and line count next to CLI approval", async () => {
     const capture = fakeIo(true, ["n"]);
     const workspace = new LocalWorkspace(home.path, (action) => localConfirm(action, false, capture.io), undefined, { commandsEnabled: true });
     const command = "echo first\n\n\techo last";

@@ -80,9 +80,9 @@ function tool(
 
 export const LOCAL_RUN_TOOL = tool(
   "local_run",
-  "Run an approved shell command to check, test, or build the project. On Windows use cmd.exe syntax; on macOS/Linux use /bin/sh syntax. stdin is closed: use non-interactive, one-shot commands, not watch modes. Returns status, exit code, stdout and stderr tails (64 KiB each), truncation flags and duration. cwd must be inside the workspace; this is not a sandbox. Commands run with the user's permissions after separate approval.",
+  "Run an approved shell command to check, test, or build the project. On Windows use one line of cmd.exe syntax (join steps with &&); on macOS/Linux use /bin/sh syntax. stdin is closed: use non-interactive, one-shot commands, not watch modes. Returns status, exit code, stdout and stderr tails (64 KiB each), truncation flags and duration. cwd must be inside the workspace; this is not a sandbox. Commands run with the user's permissions after separate approval.",
   {
-    command: { type: "string", minLength: 1, maxLength: 8_192, description: `At most ${MAX_COMMAND_LINES} lines. Consecutive blank or whitespace-only lines are refused.` },
+    command: { type: "string", minLength: 1, maxLength: 8_192, description: `At most ${MAX_COMMAND_LINES} lines, one on Windows. Consecutive blank or whitespace-only lines are refused.` },
     cwd: { type: "string", description: "Working directory relative to the workspace (default: .)." },
     timeout_seconds: { type: "integer", minimum: 1, maximum: MAX_COMMAND_TIMEOUT_SECONDS, description: "Timeout in seconds (default: 120, max: 600)." },
   },
