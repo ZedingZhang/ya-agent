@@ -8,6 +8,7 @@ import { assertImageCount } from "./images";
 import { formatRelevantCards, relevantContext, selectRelevantCardsAsync } from "./memory";
 import type { BotProfile, ChatMessage, ConversationMessage, ToaProgress, ToaWorkerState, TokenUsage, ToolDefinition, ToolHandler, UserImageContentPart, WebMode } from "./types";
 import { search, WEB_SEARCH_TOOL } from "./web";
+import { loadProjectInstructions } from "./project-instructions";
 import { abortable } from "./cancellation";
 import { CompletionBudget, sumUsage } from "./tokens";
 import { discoverSkills, LOAD_SKILL_TOOL } from "./skills";
@@ -133,6 +134,15 @@ interface AgentContext {
   loadSkill?: ToolHandler;
 }
 
+async function withProjectInstructions(context: AgentContext, workspace?: TaskWorkspace, signal?: AbortSignal): Promise<AgentContext> {
+  const instructions = await loadProjectInstructions(workspace, signal);
+  if (!instructions) return context;
+  const messages = [...context.messages];
+  // Repository guidance stays at user level, next to the task, like skills.
+  messages.splice(-1, 0, { role: "user", content: instructions });
+  return { ...context, messages };
+}
+
 async function withSkills(context: AgentContext, workspace?: TaskWorkspace, signal?: AbortSignal): Promise<AgentContext> {
   const skills = await discoverSkills(workspace, signal);
   if (!skills.size) return context;
@@ -246,7 +256,7 @@ export async function singleAgent(
   assertImageCount(images.length);
   assertImageInputSupported(config.model, images.length);
   const context = await prepareContext(task, webMode, webSearch, images, conversation, signal);
-  const skilled = await withSkills(context, localWorkspace, signal);
+  const skilled = await withSkills(await withProjectInstructions(context, localWorkspace, signal), localWorkspace, signal);
   const reserve = Math.min(1_024, Math.floor(config.toaTokenBudget / 4));
   // The ToA budget splits work between agents; one agent's turn is limited only by this output cap.
   const maxTokens = SINGLE_AGENT_MAX_TOKENS;
