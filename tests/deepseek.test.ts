@@ -575,6 +575,21 @@ describe("DeepSeek streamed tool loop", () => {
     ]);
   });
 
+  it("forwards streamed text with its round, including the forced final answer", async () => {
+    let calls = 0;
+    const fetcher = vi.fn<FetchLike>(async () => {
+      calls += 1;
+      return calls < 3
+        ? sse({ choices: [{ delta: { content: "Checking" } }] }, toolDelta({ id: "call-1", type: "function", function: { name: "check", arguments: "{}" } }, "tool_calls"))
+        : sse({ choices: [{ delta: { content: "Done" }, finish_reason: "stop" }] });
+    });
+    const seen: Array<[string, number]> = [];
+    const reply = await new DeepSeekClient("key", fetcher).runWithTools([], new ModelConfig(), 100, [], { check: () => "ok" }, 1,
+      undefined, undefined, (text, round) => seen.push([text, round]));
+    expect(reply.content).toBe("Done");
+    expect(seen).toEqual([["Checking", 0], ["Checking", 1], ["Done", 2]]);
+  });
+
   it("never runs a tool call cut off at max_tokens and asks for a smaller step", async () => {
     const payloads: Record<string, unknown>[] = [];
     const fetcher = vi.fn<FetchLike>(async (_input, init) => {

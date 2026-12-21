@@ -6,7 +6,6 @@ import { LocalWorkspace } from "../src/local";
 import * as memory from "../src/memory";
 import {
   messagesForTask,
-  shouldUseWeb,
   singleAgent,
   toaAgent,
   type AgentClient,
@@ -56,6 +55,14 @@ class FakeClient implements AgentClient {
     this.calls.push({ messages, tools, handlers });
     return reply("answer");
   }
+}
+
+/** Auto mode streams through the tool loop: send that call (the one with onContent) to the stubbed completeStream draft. */
+function routeStreamingDraft(client: FakeClient): void {
+  const later = client.runWithTools.bind(client);
+  client.runWithTools = async (messages, config, maxTokens, tools, handlers, maxRounds, signal, budget, onContent) => onContent
+    ? client.completeStream(messages, config, maxTokens, (text) => onContent(text, 0))
+    : later(messages, config, maxTokens, tools, handlers, maxRounds, signal, budget);
 }
 
 describe("agent orchestration", () => {
@@ -119,17 +126,27 @@ describe("agent orchestration", () => {
     expect(client.calls[2]!.handlers?.mcp__notes__lookup).toBe(mcp.handlers.mcp__notes__lookup);
   });
 
-  it("keeps automatic web search conservative", () => {
-    expect(shouldUseWeb("Explain recursion", "auto")).toBe(false);
-    expect(shouldUseWeb("What is the latest weather forecast?", "auto")).toBe(true);
-    expect(shouldUseWeb("Explain recursion", "on")).toBe(true);
-    expect(shouldUseWeb("latest weather", "off")).toBe(false);
-    expect(shouldUseWeb("请对比最新价格", "auto")).toBe(true);
+  it.each(["Explain recursion", "请解释递归"])("offers web tools in auto mode for %s and streams the tool loop", async (task) => {
+    const client = new FakeClient();
+    const output: string[] = [];
+    client.runWithTools = async (messages, _config, _maxTokens, tools, handlers, _rounds, _signal, _budget, onContent) => {
+      client.calls.push({ messages, tools, handlers });
+      onContent?.("Let me check.", 0);
+      onContent?.("Recursion is", 1);
+      onContent?.(" self-reference.", 1);
+      return reply("Recursion is self-reference.");
+    };
+    const result = await singleAgent(client, task, new ModelConfig(), "auto", (text) => output.push(text));
+    expect(client.calls[0]!.tools?.map((tool) => tool.function.name)).toEqual(["web_search", "web_fetch"]);
+    expect(String(client.calls[0]!.messages[0]!.content)).not.toContain("Call web_search at least once");
+    expect(output.join("")).toBe("Let me check.\n\nRecursion is self-reference.");
+    expect(result.content).toBe("Recursion is self-reference.");
   });
 
   it("streams a simple single-agent answer", async () => {
     const client = new FakeClient();
     const output: string[] = [];
+    routeStreamingDraft(client);
     const result = await singleAgent(client, "Explain recursion", new ModelConfig(), "auto", (content) => output.push(content));
     expect(result.content).toBe("answer");
     expect(output).toEqual(["answer"]);
@@ -178,6 +195,7 @@ describe("agent orchestration", () => {
         expect(maxTokens).toBeLessThanOrEqual(1_024);
         return { ...reply("Supplement"), usage: { output_tokens: 3 } };
       };
+      routeStreamingDraft(client);
       const result = await singleAgent(client, "Explain recursion", new ModelConfig(), "auto", (text) => output.push(text));
       expect(result.content).toBe("Draft  tail\n\nEvidence supplement:\nSupplement");
       expect(output.join("")).toBe(result.content);
@@ -229,6 +247,7 @@ describe("agent orchestration", () => {
         return reply(draft);
       };
       client.runWithTools = async (messages) => { client.calls.push({ messages }); return reply("Supplement [ICM_GAP]"); };
+      routeStreamingDraft(client);
       const result = await singleAgent(client, "Explain recursion", new ModelConfig(), "auto", (text) => output.push(text));
       expect(result.content).toBe(`${clean}\n\nEvidence supplement:\nSupplement `);
       expect(output.join(""), `split offset ${offset}`).toBe(result.content);
@@ -248,6 +267,7 @@ describe("agent orchestration", () => {
       expect(output.join("")).toBe("Start ");
       return reply(`Start ${prefix}${tail}`);
     };
+    routeStreamingDraft(client);
     const result = await singleAgent(client, "Explain recursion", new ModelConfig(), "auto", (text) => output.push(text));
     expect(result.content).toBe("Start  end\n\nEvidence supplement:\nanswer");
     expect(output.join("")).toBe(result.content);
@@ -382,6 +402,7 @@ describe("agent orchestration", () => {
     const workspace = mode === "local" || mode === "command"
       ? new LocalWorkspace(home.path, () => true, undefined, { commandsEnabled: mode === "command" }) : undefined;
     const chunks: string[] = [];
+    if (mode === "stream") routeStreamingDraft(client);
     const result = mode === "toa" ? await toaAgent(client, "Explain this", new ModelConfig(), 1, () => "[]")
       : await singleAgent(client, "Explain this", new ModelConfig(), mode === "web" ? "on" : "auto",
         mode === "stream" ? (chunk) => chunks.push(chunk) : undefined, workspace, () => "[]");

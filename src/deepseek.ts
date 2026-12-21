@@ -464,11 +464,12 @@ export class DeepSeekClient {
     maxRounds = MAX_TOOL_CALL_ROUNDS,
     signal?: AbortSignal,
     budget?: CompletionBudget,
+    onContent?: (content: string, round: number) => void,
   ): Promise<ModelReply> {
     if (signal) {
       const combined = this.signal ? AbortSignal.any([this.signal, signal]) : signal;
       return new DeepSeekClient(this.apiKey, this.fetcher, this.sleep, combined)
-        .runWithTools(messages, config, maxTokens, tools, toolHandlers, maxRounds, undefined, budget);
+        .runWithTools(messages, config, maxTokens, tools, toolHandlers, maxRounds, undefined, budget, onContent);
     }
     if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_TOOL_ROUNDS_LIMIT) {
       throw new Error(`Tool rounds must be an integer from 1 to ${MAX_TOOL_ROUNDS_LIMIT}.`);
@@ -486,7 +487,7 @@ export class DeepSeekClient {
       const allowance = budget ? Math.min(maxTokens, budget.remaining - (tools?.length ? finalReserve : 0)) : maxTokens;
       if (allowance < 1) throw new DeepSeekError("Completion token budget exhausted before a final answer.");
       elideOldToolResults(transientMessages);
-      const reply = record(await this.streamTurn(transientMessages, config, allowance, tools), allowance);
+      const reply = record(await this.streamTurn(transientMessages, config, allowance, tools, onContent && ((text) => onContent(text, round))), allowance);
       if (reply.toolCalls.length === 0) return withTruncationNotice(reply);
       if (round === maxRounds) break;
       if (reply.truncated) {
@@ -527,7 +528,8 @@ export class DeepSeekClient {
     if (allowance < 1) throw new DeepSeekError("Completion token budget exhausted before a final answer.");
     elideOldToolResults(transientMessages);
     // Keep the tools the history refers to; the Messages API rejects tool blocks without them.
-    const reply = record(await this.streamTurn(transientMessages, config, allowance, tools, undefined, "none"), allowance);
+    const final = onContent && ((text: string): void => onContent(text, maxRounds + 1));
+    const reply = record(await this.streamTurn(transientMessages, config, allowance, tools, final, "none"), allowance);
     if (reply.toolCalls.length === 0) return withTruncationNotice(reply);
     throw new DeepSeekError(`Tool-call limit (${maxRounds} rounds) reached before a final answer.`);
   }

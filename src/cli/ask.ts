@@ -14,7 +14,7 @@ import {
   selectRelevantCards,
   type MemoryKind,
 } from "../memory";
-import { shouldUseWeb, type RunResult } from "../orchestrator";
+import type { RunResult } from "../orchestrator";
 import { runTask } from "../service";
 import { escapeTerminalControls, formatOutput, StreamingMarkdownRenderer } from "../terminal";
 import { formatTodos, type TodoItem } from "../todos";
@@ -190,7 +190,6 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       && !options.toa
       && !options.mcp
       && !options.local
-      && !shouldUseWeb(task, options.web)
       && options.format !== "markdown"
       && stdoutIsTty;
     const renderer = canStream ? new StreamingMarkdownRenderer(!("NO_COLOR" in process.env)) : undefined;

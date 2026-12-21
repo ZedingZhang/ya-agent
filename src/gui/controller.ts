@@ -14,7 +14,7 @@ import {
   cardsToPrune, createCandidate, listCardsAsync, pruneCards,
   selectRelevantCardsAsync, setStatus, type MemoryCard, type MemoryKind, type MemoryMatch,
 } from "../memory";
-import { shouldUseWeb, type RunResult } from "../orchestrator";
+import type { RunResult } from "../orchestrator";
 import {
   getTask, listTasks, reconcileInterruptedTasks, runTask,
   type ListTasksOptions, type RunTaskOptions, type TaskRecord,
@@ -227,8 +227,7 @@ export class GuiController {
     return (options.stream ?? true)
       && !options.toa
       && !options.mcpServer
-      && !options.local
-      && !shouldUseWeb(options.task, options.webMode ?? "auto");
+      && !options.local;
   }
 
   async run(options: GuiTaskOptions, callbacks: GuiRunCallbacks = {}): Promise<RunResult> {

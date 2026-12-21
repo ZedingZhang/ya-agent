@@ -61,8 +61,6 @@ const WORKER_PROMPTS = {
   risk: "Act as a skeptical reviewer. Find counterexamples, risks, uncertainty, and source-backed limitations for this task.",
 } as const;
 
-const WEB_AUTO_PATTERN = /\b(latest|current|today|news|price|prices|stock|weather|schedule|law|regulation|research|source|sources|cite|citation|compare|recommend|review)\b|最新|今天|新闻|价格|股价|天气|赛程|法律|法规|研究|来源|引用|对比|比较|推荐|评测/iu;
-
 export interface RunResult {
   taskId?: string;
   content: string;
@@ -89,6 +87,7 @@ export interface AgentClient {
     maxRounds?: number,
     signal?: AbortSignal,
     budget?: CompletionBudget,
+    onContent?: (content: string, round: number) => void,
   ): Promise<ModelReply>;
 }
 
@@ -120,12 +119,6 @@ export function messagesForTask(
       content: images.length > 0 ? [{ type: "text", text: task }, ...images] : task,
     },
   ];
-}
-
-export function shouldUseWeb(task: string, webMode: WebMode): boolean {
-  if (webMode === "on") return true;
-  if (webMode === "off") return false;
-  return WEB_AUTO_PATTERN.test(task);
 }
 
 interface AgentContext {
@@ -191,6 +184,7 @@ interface AgentRunOptions {
   signal?: AbortSignal;
   budget?: CompletionBudget;
   mcp?: McpToolSet;
+  onContent?: (content: string, round: number) => void;
 }
 
 async function runAgent(
@@ -198,9 +192,10 @@ async function runAgent(
   context: AgentContext,
   config: ModelConfig,
   maxTokens: number,
-  { instruction = "", reference, webMode = context.webMode, localWorkspace, signal, budget, mcp }: AgentRunOptions = {},
+  { instruction = "", reference, webMode = context.webMode, localWorkspace, signal, budget, mcp, onContent }: AgentRunOptions = {},
 ): Promise<ModelReply> {
-  const useWeb = shouldUseWeb(context.task, webMode);
+  // In auto mode the model decides whether to search; off removes the tools, on also requires a search.
+  const useWeb = webMode !== "off";
   let completeInstruction = instruction;
   if (webMode === "on") {
     completeInstruction += "\nWeb search is explicitly required for this request. Call web_search at least once before answering.";
@@ -242,6 +237,7 @@ async function runAgent(
     localWorkspace ? MAX_CODING_TOOL_CALL_ROUNDS : undefined,
     signal,
     budget,
+    onContent,
   );
 }
 
@@ -265,11 +261,20 @@ export async function singleAgent(
   const reserve = Math.min(1_024, Math.floor(config.toaTokenBudget / 4));
   // The ToA budget splits work between agents; one agent's turn is limited only by this output cap.
   const maxTokens = SINGLE_AGENT_MAX_TOKENS;
-  if (onContent && !skilled.loadSkill && !mcp && !localWorkspace && !shouldUseWeb(task, webMode)) {
+  if (onContent && !skilled.loadSkill && !mcp && !localWorkspace) {
     let pending = "";
     let emittedLength = 0;
     let deferRemaining = false;
-    const reply = await client.completeStream(skilled.messages, config, maxTokens, (chunk) => {
+    let round = 0;
+    const stream = (chunk: string, chunkRound = 0): void => {
+      if (chunkRound !== round) {
+        // Text written before a tool call stays visible; the answer starts a new paragraph.
+        round = chunkRound;
+        if (emittedLength > 0) onContent("\n\n");
+        pending = "";
+        emittedLength = 0;
+        deferRemaining = false;
+      }
       if (deferRemaining) return;
       const clean = stripIcmMarkers(pending + chunk);
       // Nested marker deletion can join several unresolved prefix fragments.
@@ -292,7 +297,10 @@ export async function singleAgent(
         emittedLength += ready.length;
         onContent(ready);
       }
-    });
+    };
+    const reply = webMode === "off"
+      ? await client.completeStream(skilled.messages, config, maxTokens, stream)
+      : await runAgent(client, skilled, config, maxTokens, { signal, onContent: stream });
     const draft = stripIcmMarkers(reply.content);
     const remaining = draft.slice(emittedLength);
     if (remaining) onContent(remaining);
