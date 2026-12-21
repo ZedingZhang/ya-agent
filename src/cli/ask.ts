@@ -50,7 +50,7 @@ export async function toaConfirm(options: AskOptions, config: ModelConfig, io: C
     `  web search: ${options.web}`,
     `  completion token budget: ${config.toaTokenBudget}`,
     `  timeout per worker: ${config.toaTimeout}s`,
-    ...(options.image.length > 0 ? [`  images: ${options.image.length} (re-sent to every worker, the root synthesis, and follow-up requests)`] : []),
+    ...(options.image.length > 0 ? [`  images: ${options.image.length} (re-sent to every worker and the root synthesis)`] : []),
     "",
   ].join("\n"));
   if (options.yes) return true;
@@ -61,7 +61,7 @@ export async function toaConfirm(options: AskOptions, config: ModelConfig, io: C
 function showToaProgress({ phase, workers }: ToaProgress, io: CliIo): void {
   const detail = phase === "workers"
     ? workers.map(({ role, status }) => `${role} ${status.replace("_", " ")}`).join(" · ")
-    : phase === "synthesis" ? "Synthesizing worker reports" : "Checking the remaining evidence gap";
+    : "Synthesizing worker reports";
   write(io.stderr, `[ToA] ${detail}\n`);
 }
 

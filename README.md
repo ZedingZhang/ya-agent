@@ -19,7 +19,7 @@ Work directly with the default **Ya** bot or create named bots for ongoing proje
 - **Built for DeepSeek:** supports `deepseek-flash` (`DeepSeek-V4.1-Flash-1017`, vision) and `deepseek-v4-pro` (`DeepSeek-V4-Pro-0813`), thinking effort (`low`, `high`, `max`), browser platform-account sign-in (PKCE), and API keys.
 - **Per-bot folder access & diff approval:** desktop bots start with no filesystem access until you grant one folder; file tools cannot delete files and show diffs before writing; shell commands (desktop **Allow shell commands**, CLI `--local --exec`) and ToA require separate confirmation.
 - **Reviewable local memory:** feedback after an answer creates candidate memory cards in local SQLite (`octop-memory==1.0.4`); only cards you approve are recalled in future tasks.
-- **Tree of Agents (ToA)** coordinates up to two workers under the task’s web setting, shared token budget, and per-worker timeout after confirmation. The CLI and desktop show each worker’s progress. The coordinator can request one evidence follow-up when web search is enabled.
+- **Tree of Agents (ToA)** coordinates up to two workers under the task’s web setting, shared token budget, and per-worker timeout after confirmation. The CLI and desktop show each worker’s progress.
 - **Project instructions:** workspace tasks load `AGENTS.md` and `CLAUDE.md` from the workspace root automatically. [Details](docs/cli-and-tools.md#local-workspace-tools---local)
 - **Agent skills** let desktop bots and the CLI reuse workflows from `SKILL.md` files. Start a request with `$skill-name` or let Ya choose from personal and authorized workspace skills. [Write and use a skill](docs/cli-and-tools.md#agent-skills)
 - **MCP tools** connect a local or remote server for one task. Select it in desktop Task options or pass `ya ask --mcp <server>`. Each call shows the tool and arguments for approval. [Configuration and examples](docs/cli-and-tools.md#mcp-tools)
@@ -192,7 +192,7 @@ src/
   commands.ts              approved shell execution, output bounds, process cancellation
   memory.ts                typed Octop Memory process adapter
   octop-memory.py          SQLite memory lifecycle, recall, and JSON migration
-  orchestrator.ts          single-agent, ToA, web, local, and ICM orchestration
+  orchestrator.ts          single-agent, ToA, web, and local orchestration
   tokens.ts                ToA cumulative completion-token budget tracking
   cancellation.ts          shared AbortSignal propagation helpers
   tasks.ts                 durable cross-process task identity and lifecycle store
