@@ -50,14 +50,25 @@ describe("command execution and verification", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
-  it("allows bounded multiline commands without changing their text", async () => {
+  it.skipIf(process.platform === "win32")("allows bounded multiline commands without changing their text", async () => {
     const command = "echo first\n\n\techo last";
     const confirm = vi.fn(() => false);
     const workspace = new LocalWorkspace(root, confirm, undefined, { commandsEnabled: true });
     await workspace.run({ command });
     expect(confirm.mock.calls[0]?.[0].summary).toContain(`Run command (3 lines):\n${command}\nDirectory:`);
-    expect(() => validateCommand(Array.from({ length: MAX_COMMAND_LINES }, () => "echo ok").join("\n"))).not.toThrow();
-    expect(() => validateCommand(Array.from({ length: MAX_COMMAND_LINES + 1 }, () => "echo ok").join("\n"))).toThrow(/at most 50/u);
+  });
+
+  it("limits command lines, and refuses multiline commands on Windows where cmd.exe runs only the first", async () => {
+    expect(() => validateCommand(Array.from({ length: MAX_COMMAND_LINES }, () => "echo ok").join("\n"), "linux")).not.toThrow();
+    expect(() => validateCommand(Array.from({ length: MAX_COMMAND_LINES + 1 }, () => "echo ok").join("\n"), "linux")).toThrow(/at most 50/u);
+    expect(() => validateCommand("echo one\necho two", "win32")).toThrow(/single line/u);
+    expect(() => validateCommand("\necho hidden", "win32")).toThrow(/single line/u);
+    expect(() => validateCommand("echo one && echo two\n", "win32")).not.toThrow();
+    if (process.platform !== "win32") return;
+    const confirm = vi.fn(() => true);
+    const workspace = new LocalWorkspace(root, confirm, undefined, { commandsEnabled: true });
+    await expect(workspace.run({ command: "echo one\nexit /b 3" })).rejects.toThrow(/single line/u);
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it("passes runTask cancellation to commands without a separate workspace signal", async () => {

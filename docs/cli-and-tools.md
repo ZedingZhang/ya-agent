@@ -226,7 +226,7 @@ ya ask --local --exec --approve --approve-commands --no-feedback "Fix the bug an
 
 - **Approval and input safety:** every command approval displays the exact shell command, absolute working directory, and timeout. Press `Ctrl+C` in the CLI to cancel pending approvals, API requests, and the running command's process tree.
   - Commands containing terminal control characters are rejected before approval (LF and tab are allowed).
-  - Commands are limited to **8,192 characters** and **50 lines**, and consecutive blank or whitespace-only lines are refused.
+  - Commands are limited to **8,192 characters** and **50 lines**, and consecutive blank or whitespace-only lines are refused. On Windows a command must be **one line** (join steps with `&&`), because `cmd.exe /c` runs only the first line.
   - CLI approvals show the complete, unchanged command with its line count, and escape terminal control characters inside file paths and diffs visibly.
   - `--approve-commands` approves all commands for that non-interactive invocation. `--approve` and `--yes` do **not** approve commands; interactive terminals prompt for every command.
   - Library callers can pass `signal` to `runTask` to cancel local tools and pending approvals without configuring a second signal on `LocalWorkspace`.
