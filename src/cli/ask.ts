@@ -152,7 +152,7 @@ export interface ChatSession {
 
 export async function runAskCommand(task: string, options: AskOptions, io: CliIo, runtime: CliRuntime, session?: ChatSession): Promise<void> {
   if (options.local && options.toa) throw new Error("--local and --toa cannot be used together.");
-  if (options.approveMcp && !options.mcp) throw new Error("--approve-mcp requires --mcp <server>.");
+  if (options.approveMcp && !options.mcp.length) throw new Error("--approve-mcp requires --mcp <server>.");
   if (options.workspace && !options.local) throw new Error("--workspace requires --local.");
   if (options.approve && !options.local) throw new Error("--approve requires --local.");
   if (options.exec && !options.local) throw new Error("--exec requires --local.");
@@ -188,7 +188,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     const stdoutIsTty = Boolean(io.stdout.isTTY);
     const canStream = options.stream === "auto"
       && !options.toa
-      && !options.mcp
+      && !options.mcp.length
       && !options.local
       && options.format !== "markdown"
       && stdoutIsTty;
@@ -209,8 +209,8 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       onToaProgress: (progress) => showToaProgress(progress, io),
       onContent: emit,
       localWorkspace: workspace,
-      mcp: options.mcp ? {
-        server: options.mcp,
+      mcp: options.mcp.length ? {
+        servers: options.mcp,
         confirm: async (server, tool, args) => {
           write(io.stderr, `\n[MCP] ${escapeTerminalControls(server)} / ${escapeTerminalControls(tool)}\n${escapeTerminalControls(JSON.stringify(args, null, 2))}\n`);
           if (!io.stdin.isTTY) {

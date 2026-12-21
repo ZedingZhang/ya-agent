@@ -1,7 +1,7 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { expandHome } from "./fs-utils";
-import { isMcpServerName } from "./mcp-config";
+import { isMcpServerList } from "./mcp-config";
 import { isRecord } from "./guards";
 import { ModelConfig, VALID_MODELS, isReasoningEffort, type ModelId, type ReasoningEffort } from "./config";
 import type { DeepSeekCredential } from "./credentials";
@@ -31,7 +31,7 @@ const FORBIDDEN_SECRET_KEYS = new Set([
 ]);
 
 export interface TaskExecutionOptions {
-  mcpServer?: string;
+  mcpServers?: string[];
   model: ModelId;
   thinkingEnabled: boolean;
   reasoningEffort: ReasoningEffort;
@@ -65,7 +65,7 @@ export interface TaskRecord {
 }
 
 export interface StoredTaskExecutionOptions {
-  mcp_server?: string;
+  mcp_servers?: string[];
   model: ModelId;
   thinking_enabled: boolean;
   reasoning_effort: ReasoningEffort;
@@ -212,8 +212,10 @@ export function validateExecutionOptions(
   const toaTokenBudget = assertIntRange(opt("toa_token_budget", "toaTokenBudget", config.toaTokenBudget), 1_000, 16_000, "ToA token budget must be between 1000 and 16000.");
   const toaTimeout = assertIntRange(opt("toa_timeout", "toaTimeout", config.toaTimeout), 30, 180, "ToA timeout must be between 30 and 180 seconds.");
   const local = assertBoolean(source.local ?? hasWorkspace, "Task local option must be a boolean.");
-  const mcpServer = opt("mcp_server", "mcpServer");
-  if (mcpServer !== undefined && !isMcpServerName(mcpServer)) throw new Error("Invalid MCP server name.");
+  // Records written before several servers were allowed hold a single mcp_server name.
+  const legacyMcpServer = opt("mcp_server", "mcpServer");
+  const mcpServers = opt("mcp_servers", "mcpServers", legacyMcpServer === undefined ? undefined : [legacyMcpServer]);
+  if (mcpServers !== undefined && !isMcpServerList(mcpServers)) throw new Error("Invalid MCP server selection.");
   const commandsEnabled = assertBoolean(opt("commands_enabled", "commandsEnabled", false), "Task commandsEnabled option must be a boolean.");
   const stream = assertBoolean(source.stream ?? false, "Task stream option must be a boolean.");
   const imageCount = validateNonNegativeInt(opt("image_count", "imageCount", 0), "imageCount");
@@ -224,7 +226,7 @@ export function validateExecutionOptions(
   return {
     model, thinkingEnabled, reasoningEffort: effortValue, webMode,
     toa, toaWorkers, toaTokenBudget, toaTimeout, local,
-    ...(mcpServer !== undefined ? { mcpServer } : {}),
+    ...(mcpServers !== undefined ? { mcpServers: [...mcpServers] } : {}),
     commandsEnabled, stream, imageCount, historyLength,
   };
 }
@@ -240,7 +242,7 @@ export function toStoredOptions(options: TaskExecutionOptions): StoredTaskExecut
     toa_token_budget: options.toaTokenBudget,
     toa_timeout: options.toaTimeout,
     local: options.local,
-    ...(options.mcpServer ? { mcp_server: options.mcpServer } : {}),
+    ...(options.mcpServers?.length ? { mcp_servers: [...options.mcpServers] } : {}),
     commands_enabled: options.commandsEnabled,
     stream: options.stream,
     image_count: options.imageCount,
@@ -324,7 +326,7 @@ export function toPublicRecord(stored: StoredTaskRecord, isRunning: boolean): Ta
       toaTokenBudget: o.toa_token_budget,
       toaTimeout: o.toa_timeout,
       local: o.local,
-      ...(o.mcp_server ? { mcpServer: o.mcp_server } : {}),
+      ...(o.mcp_servers?.length ? { mcpServers: [...o.mcp_servers] } : {}),
       commandsEnabled: o.commands_enabled,
       stream: o.stream,
       imageCount: o.image_count,

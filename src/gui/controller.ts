@@ -41,7 +41,7 @@ export interface GuiTaskOptions {
   history?: ConversationMessage[];
   memoryQuery?: string;
   webMode?: WebMode;
-  mcpServer?: string;
+  mcpServers?: string[];
   toa?: boolean;
   toaWorkers?: number;
   stream?: boolean;
@@ -226,7 +226,7 @@ export class GuiController {
   canStream(options: GuiTaskOptions): boolean {
     return (options.stream ?? true)
       && !options.toa
-      && !options.mcpServer
+      && !options.mcpServers?.length
       && !options.local;
   }
 
@@ -261,8 +261,8 @@ export class GuiController {
       onToaProgress: callbacks.onToaProgress,
       onContent: this.canStream(options) ? callbacks.onContent : undefined,
       localWorkspace,
-      mcp: options.mcpServer ? {
-        server: options.mcpServer,
+      mcp: options.mcpServers?.length ? {
+        servers: options.mcpServers,
         confirm: (server, tool, args) => callbacks.onLocalAction?.({
           operation: "mcp", summary: `MCP · ${server} / ${tool}`, paths: [], diff: JSON.stringify(args, null, 2),
         }) ?? false,

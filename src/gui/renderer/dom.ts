@@ -9,6 +9,8 @@ export interface ElProps {
   textContent?: string;
   title?: string;
   type?: string;
+  value?: string;
+  checked?: boolean;
   href?: string;
   disabled?: boolean;
   hidden?: boolean;

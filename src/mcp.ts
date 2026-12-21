@@ -119,3 +119,27 @@ export async function connectMcp(
     throw new Error(`Could not ${phase} on MCP server ${name}. ${reason}`, { cause: error });
   }
 }
+
+/** Connects every named server at once. If any fails, the others are closed and its error is thrown. */
+export async function connectMcpServers(
+  names: readonly string[], confirm: ConfirmMcpCall, signal?: AbortSignal, fetcher: FetchLike = fetch,
+): Promise<McpToolSet & { close(): Promise<void> }> {
+  const settled = await Promise.allSettled(names.map((name) => connectMcp(name, confirm, signal, fetcher)));
+  const sessions = settled.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+  const close = async (): Promise<void> => { await Promise.allSettled(sessions.map((session) => session.close())); };
+  try {
+    const failure = settled.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
+    const tools = sessions.flatMap((session) => session.tools);
+    if (tools.length > 128) throw new Error("The selected MCP servers together exceed the model's 128-tool limit.");
+    const handlers: Record<string, ToolHandler> = Object.create(null);
+    for (const [alias, handler] of sessions.flatMap((session) => Object.entries(session.handlers))) {
+      if (Object.hasOwn(handlers, alias)) throw new Error(`Two MCP servers expose the same tool name ${alias}.`);
+      handlers[alias] = handler;
+    }
+    return { tools, handlers, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

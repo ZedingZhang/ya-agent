@@ -3,8 +3,9 @@ import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectMcp } from "../src/mcp";
+import { connectMcp, connectMcpServers } from "../src/mcp";
 import { loadMcpServers, mcpConfigPath } from "../src/mcp-config";
+import { toStoredOptions, validateExecutionOptions } from "../src/task-records";
 import { tempHome, type TempHome } from "./helpers";
 
 describe("task-scoped MCP clients", () => {
@@ -50,6 +51,42 @@ describe("task-scoped MCP clients", () => {
       expect(log()).toContain('"inherited":false,"forwarded":"allowed"');
     } finally { await session.close(); }
     expect(log()).toContain('"closed":true');
+  });
+
+  it("connects several servers into one tool set and closes all of them", async () => {
+    writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { notes: stdio, issues: stdio } }));
+    const confirm = vi.fn(() => true);
+    const session = await connectMcpServers(["notes", "issues"], confirm);
+    try {
+      const names = session.tools.map((tool) => tool.function.name);
+      expect(names.filter((name) => name.startsWith("mcp__notes__"))).toHaveLength(2);
+      expect(names.filter((name) => name.startsWith("mcp__issues__"))).toHaveLength(2);
+      expect(Object.keys(session.handlers).sort()).toEqual([...names].sort());
+      expect(JSON.parse(await session.handlers.mcp__issues__echo_text!({ text: "from issues" })).content).toEqual(["from issues"]);
+      expect(confirm).toHaveBeenCalledWith("issues", "echo_text", { text: "from issues" });
+    } finally { await session.close(); }
+    expect(log().match(/"closed":true/gu)).toHaveLength(2);
+  });
+
+  it("closes the servers that started when another one fails", async () => {
+    writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: {
+      notes: stdio, broken: { ...stdio, args: [...stdio.args, "--repeat-cursor"] },
+    } }));
+    await expect(connectMcpServers(["notes", "broken"], () => true)).rejects.toThrow("MCP server broken");
+    expect(log().match(/"closed":true/gu)).toHaveLength(2);
+    await expect(connectMcpServers(["notes", "missing"], () => true)).rejects.toThrow("Unknown MCP server");
+    expect(log().match(/"closed":true/gu)).toHaveLength(3);
+  });
+
+  it("records server lists and still reads task records that name one server", () => {
+    const stored = toStoredOptions(validateExecutionOptions({ mcpServers: ["notes", "issues"] }));
+    expect(stored.mcp_servers).toEqual(["notes", "issues"]);
+    expect(validateExecutionOptions(stored).mcpServers).toEqual(["notes", "issues"]);
+    expect(validateExecutionOptions({ mcp_server: "notes" }).mcpServers).toEqual(["notes"]);
+    expect(validateExecutionOptions({}).mcpServers).toBeUndefined();
+    for (const mcpServers of [[], ["notes", "notes"], ["bad name"], "notes", Array.from({ length: 9 }, (_, i) => `s${i}`)]) {
+      expect(() => validateExecutionOptions({ mcpServers })).toThrow("Invalid MCP server selection.");
+    }
   });
 
   it("closes a partially initialized server when discovery repeats a cursor", async () => {

@@ -48,8 +48,11 @@ describe("GUI main IPC validators (without Electron mocks)", () => {
     });
 
     const ordinary = { task: "hi", webMode: "off", toaWorkers: 1 };
-    expect(validateTaskOptions({ ...ordinary, mcpServer: "notes" }).mcpServer).toBe("notes");
-    expect(() => validateTaskOptions({ ...ordinary, mcpServer: { command: "node" } })).toThrow("Invalid MCP server name.");
+    expect(validateTaskOptions({ ...ordinary, mcpServers: ["notes", "issues"] }).mcpServers).toEqual(["notes", "issues"]);
+    expect(validateTaskOptions(ordinary)).not.toHaveProperty("mcpServers");
+    for (const mcpServers of [{ command: "node" }, "notes", [], ["notes", "notes"]]) {
+      expect(() => validateTaskOptions({ ...ordinary, mcpServers })).toThrow("Invalid MCP server selection.");
+    }
     expect(() => validateTaskOptions({ task: "hi", webMode: "off", toaWorkers: 1, exec: true }))
       .toThrow("Shell commands require local tools.");
     expect(validateTaskOptions({ ...ordinary, local: true, exec: true })).toMatchObject({ local: true, exec: true });

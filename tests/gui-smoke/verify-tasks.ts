@@ -178,8 +178,9 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
           if (parsed.length !== 1 || parsed[0] !== markdown) throw new Error(task + ' parsed intermediate Markdown.');
         }
       } finally { renderMarkdown = render; }
-      const mcp = element('mcp-server');
-      mcp.value = 'notes';
+      const mcp = document.querySelector('#mcp-control input[value="notes"]');
+      if (!mcp || element('mcp-control').hidden) throw new Error('Missing MCP server choice.');
+      mcp.checked = true;
       input.value = 'smoke-mcp';
       const mcpRun = runTask();
       const mcpDeadline = Date.now() + 3000;
@@ -189,7 +190,7 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
         && element('action-diff').textContent.includes('release');
       element('action-deny').click();
       await mcpRun;
-      if (!mcpPreview || mcp.value || currentBot.turns.at(-1).answer !== 'Declined') throw new Error('MCP approval or turn reset failed.');
+      if (!mcpPreview || document.querySelector('#mcp-control input:checked') || currentBot.turns.at(-1).answer !== 'Declined') throw new Error('MCP approval or turn reset failed.');
       document.querySelector('#local-enabled').checked = true;
       syncWorkspaceControls();
       input.value = 'smoke-approval';

@@ -108,28 +108,27 @@ describe("CLI", () => {
     expect(capture.stdout.output).not.toContain("Group decisions by owner.");
   });
 
-  it("requires MCP approval independently of ToA consent and records only the server name", async () => {
-    writeFileSync(join(home.path, "mcp.json"), JSON.stringify({ mcpServers: {
-      demo: { command: process.execPath, args: [resolve("tests/mcp-server-fixture.cjs")] },
-    } }));
+  it("requires MCP approval independently of ToA consent and records only the server names", async () => {
+    const fixture = { command: process.execPath, args: [resolve("tests/mcp-server-fixture.cjs")] };
+    writeFileSync(join(home.path, "mcp.json"), JSON.stringify({ mcpServers: { demo: fixture, notes: fixture } }));
     const client = fakeClient();
     const invoke = vi.fn(async (_messages, _config, _tokens, tools?: ToolDefinition[], handlers?: Record<string, ToolHandler>) => {
-      expect(tools?.map((tool) => tool.function.name)).toContain("mcp__demo__echo_text");
+      expect(tools?.map((tool) => tool.function.name)).toEqual(expect.arrayContaining(["mcp__demo__echo_text", "mcp__notes__echo_text"]));
       return modelReply(await handlers!.mcp__demo__echo_text!({ text: "test MCP argument" }));
     });
     client.runWithTools = invoke;
     for (const approve of [false, true]) {
       const capture = fakeIo();
       const flags = approve ? ["--approve-mcp"] : ["--yes"];
-      expect(await main(["ask", "Use the configured tool", "--mcp", "demo", "--web", "off", ...flags], context(capture.io, client))).toBe(0);
+      expect(await main(["ask", "Use the configured tool", "--mcp", "demo", "--mcp", "notes", "--mcp", "demo", "--web", "off", ...flags], context(capture.io, client))).toBe(0);
       expect(JSON.parse(capture.stdout.output)).toMatchObject({ isError: !approve });
     }
     const events = readFileSync(join(home.path, "mcp-events.jsonl"), "utf8");
     expect(events.match(/"tool":"echo_text"/gu)).toHaveLength(1);
-    expect(events.match(/"closed":true/gu)).toHaveLength(2);
+    expect(events.match(/"closed":true/gu)).toHaveLength(4);
     const records = listTasks();
     expect(records).toHaveLength(2);
-    expect(records.every((record) => record.options.mcpServer === "demo")).toBe(true);
+    expect(records.map((record) => record.options.mcpServers)).toEqual([["demo", "notes"], ["demo", "notes"]]);
     expect(JSON.stringify(records)).not.toContain("test MCP argument");
   }, 20_000);
 

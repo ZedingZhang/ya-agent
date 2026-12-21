@@ -47,6 +47,29 @@ export function resizeTaskInput(): void {
   input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
 }
 
+function mcpCheckboxes(): HTMLInputElement[] {
+  return [...element("mcp-control").querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+}
+
+function selectedMcpServers(): string[] {
+  return mcpCheckboxes().filter((input) => input.checked).map((input) => input.value);
+}
+
+// MCP servers are chosen per message, like a one-off attachment.
+function clearMcpServers(): void {
+  for (const input of mcpCheckboxes()) input.checked = false;
+}
+
+function renderMcpServers(store: RendererStore): void {
+  const control = element("mcp-control");
+  const selected = new Set(selectedMcpServers());
+  const servers = store.state.mcpServers ?? [];
+  const error = store.state.mcpConfigError;
+  control.hidden = !servers.length && !error;
+  control.replaceChildren(...(error ? [el("span", { textContent: `MCP: ${error}` })] : servers.map((name) => el("label", "check",
+    el("input", { type: "checkbox", value: name, checked: selected.has(name) }), el("span", { textContent: `MCP · ${name}` })))));
+}
+
 export function createWorkspaceActions(store: RendererStore) {
   const syncControls = (): void => syncWorkspaceControls(store);
 
@@ -266,7 +289,7 @@ export function createWorkspaceActions(store: RendererStore) {
       await clearImages(store);
       Object.assign(store.state, await getBridge().selectBot(bot.id));
       store.currentBot = bot;
-      element<HTMLSelectElement>("mcp-server").value = "";
+      clearMcpServers();
       store.currentDirectory = ".";
       setDrawer(undefined);
       switchPage("workspace");
@@ -333,7 +356,7 @@ export function createWorkspaceActions(store: RendererStore) {
     const folderGrantVersion = local ? store.displayedGrantVersion : undefined;
     const exec = local && element<HTMLInputElement>("exec-enabled").checked;
     const toa = element<HTMLInputElement>("toa-enabled").checked;
-    const mcpServer = element<HTMLSelectElement>("mcp-server").value || undefined;
+    const mcpServers = selectedMcpServers();
     const webMode = element<HTMLSelectElement>("web-mode").value as WebMode;
     if (local && toa) {
       setStatus(store, `${t(store, "taskError")}: Local workspace mode cannot be used with Tree of Agents.`, "error");
@@ -357,7 +380,7 @@ export function createWorkspaceActions(store: RendererStore) {
     const beginTurn = () => {
       if (store.activeTurn && store.activeAnswer) return { turn: store.activeTurn, answer: store.activeAnswer };
       input.value = "";
-      element<HTMLSelectElement>("mcp-server").value = "";
+      clearMcpServers();
       resizeTaskInput();
       store.currentBot.draft = "";
       store.currentBot.updatedAt = Date.now();
@@ -397,7 +420,7 @@ export function createWorkspaceActions(store: RendererStore) {
         task,
         botProfile: { name: store.currentBot.title, instructions: store.currentBot.instructions },
         webMode,
-        mcpServer,
+        ...(mcpServers.length ? { mcpServers } : {}),
         toa,
         toaWorkers: element<HTMLSelectElement>("toa-workers").value === "1" ? 1 : 2,
         stream: store.state.stream,
@@ -499,13 +522,7 @@ export function createWorkspaceActions(store: RendererStore) {
       node.setAttribute("aria-label", label);
       node.title = label;
     });
-    const mcp = element<HTMLSelectElement>("mcp-server");
-    const selected = mcp.value;
-    const servers = store.state.mcpServers ?? [];
-    element<HTMLLabelElement>("mcp-control").hidden = !servers.length && !store.state.mcpConfigError;
-    mcp.replaceChildren(new Option(store.state.mcpConfigError ?? t(store, "off"), ""), ...servers.map((name) => new Option(name, name)));
-    mcp.disabled = Boolean(store.state.mcpConfigError);
-    if (servers.includes(selected)) mcp.value = selected;
+    renderMcpServers(store);
     const webModeOptions = element<HTMLSelectElement>("web-mode").options;
     (["auto", "on", "off"] as const).forEach((key, index) => { webModeOptions[index]!.text = t(store, key); });
     if (store.aboutCopyTimer !== undefined) window.clearTimeout(store.aboutCopyTimer);

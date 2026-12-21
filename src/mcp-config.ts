@@ -9,6 +9,14 @@ export function isMcpServerName(value: unknown): value is string {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{1,32}$/u.test(value);
 }
 
+export const MAX_MCP_SERVERS = 8;
+
+/** A non-empty list of distinct server names, as one task may connect. */
+export function isMcpServerList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= MAX_MCP_SERVERS
+    && value.every(isMcpServerName) && new Set(value).size === value.length;
+}
+
 function stringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
