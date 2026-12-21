@@ -62,6 +62,7 @@ export interface AskOptions {
   approveMcp?: boolean;
   image: string[];
   imageDetail: ImageDetail;
+  continue?: boolean;
 }
 
 export interface HistoryClearOptions {

@@ -23,6 +23,7 @@ import {
   memorySetStatus,
 } from "./cli/admin";
 import { collectFeedback, localConfirm, resolveConfig, runAskCommand, toaConfirm } from "./cli/ask";
+import { runChatCommand } from "./cli/chat";
 import { collectValue, makeIo, write } from "./cli/io";
 import { makeRuntime, type AskOptions, type CliContext, type CliIo, type CliRuntime, type HistoryClearOptions } from "./cli/types";
 
@@ -43,9 +44,8 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
   // nested commands never terminate embedders such as the desktop app/tests.
   program.exitOverride();
 
-  program.command("ask")
-    .description("Run a task")
-    .argument("<task>")
+  const taskOptions = (command: Command): Command => command
+    .option("-c, --continue", "Continue the last conversation in this directory (the --workspace root with --local)", false)
     .addOption(new Option("--model <model>").choices(["flash", "pro"]))
     .addOption(new Option("--thinking <state>").choices(["on", "off"]))
     .addOption(new Option("--reasoning-effort <effort>").choices([...REASONING_EFFORTS]))
@@ -67,8 +67,13 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
     .option("--exec", "Enable approved shell commands for tests, type checks and builds (requires --local)", false)
     .option("--approve-commands", "Approve all commands for this non-interactive task (requires --exec)", false)
     .option("--image <source>", "Attach a local image, HTTP(S) URL, data URL, or file-api-* ID (repeatable)", collectValue, [])
-    .addOption(new Option("--image-detail <detail>", "Image detail (low requires API-key authentication)").choices(["low", "high", "original", "auto"]).default("auto"))
+    .addOption(new Option("--image-detail <detail>", "Image detail (low requires API-key authentication)").choices(["low", "high", "original", "auto"]).default("auto"));
+
+  taskOptions(program.command("ask").description("Run a task").argument("<task>"))
     .action(async (task: string, options: AskOptions) => runAskCommand(task, options, io, runtime));
+
+  taskOptions(program.command("chat").description("Chat over several turns in a terminal (/new starts over, /exit quits)"))
+    .action(async (options: AskOptions) => runChatCommand(options, io, runtime));
 
   program.command("skills").description("Inspect available skills").command("list")
     .description("List personal skills and optionally those in a workspace")

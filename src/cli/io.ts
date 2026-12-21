@@ -16,6 +16,8 @@ function defaultPrompt(stdin: InputStream, stdout: OutputStream): CliIo["prompt"
       inputCancellation.abort(new Error("Input cancelled."));
       if (process.listenerCount("SIGINT") > 0) process.emit("SIGINT");
     });
+    // End of input (Ctrl+D, a closed pipe) would otherwise leave the question pending forever.
+    prompt.once("close", () => inputCancellation.abort(new Error("Input closed.")));
     try {
       return await prompt.question(question, { signal: promptSignal });
     } finally {

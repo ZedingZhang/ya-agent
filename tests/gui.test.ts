@@ -995,7 +995,8 @@ describe("GUI controller", () => {
     expect(JSON.stringify(entries)).not.toContain("private note");
   });
 
-  it.each([199, 200, 201])("reports whether the file listing is limited for %i entries", async (count) => {
+  // Creating ~200 files and cold-starting the folder worker exceeds the 5 s default on Windows runners.
+  it.each([199, 200, 201])("reports whether the file listing is limited for %i entries", { timeout: 30_000 }, async (count) => {
     const workspace = join(home.path, "workspace");
     mkdirSync(workspace);
     for (let i = 0; i < count; i += 1) {

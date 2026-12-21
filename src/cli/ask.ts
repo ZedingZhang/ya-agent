@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { compactBotHistory } from "../bot-history";
 import { abortable } from "../cancellation";
 import type { CommandEvent } from "../commands";
 import { assertImageInputSupported, loadConfig, ModelConfig, modelId } from "../config";
@@ -16,7 +17,8 @@ import {
 import { shouldUseWeb, type RunResult } from "../orchestrator";
 import { runTask } from "../service";
 import { escapeTerminalControls, formatOutput, StreamingMarkdownRenderer } from "../terminal";
-import type { ToaProgress } from "../types";
+import type { ConversationMessage, ToaProgress } from "../types";
+import { conversationDirectory, loadConversation, saveConversation } from "./conversation";
 import { parseInteger, write } from "./io";
 import type { AskOptions, CliIo, CliRuntime } from "./types";
 
@@ -135,7 +137,13 @@ function showCommandEvent(event: CommandEvent, io: CliIo): void {
   }
 }
 
-export async function runAskCommand(task: string, options: AskOptions, io: CliIo, runtime: CliRuntime): Promise<void> {
+/** An ongoing `ya chat` conversation; `ya ask` reads the saved one instead. */
+export interface ChatSession {
+  directory: string;
+  history: ConversationMessage[];
+}
+
+export async function runAskCommand(task: string, options: AskOptions, io: CliIo, runtime: CliRuntime, session?: ChatSession): Promise<void> {
   if (options.local && options.toa) throw new Error("--local and --toa cannot be used together.");
   if (options.approveMcp && !options.mcp) throw new Error("--approve-mcp requires --mcp <server>.");
   if (options.workspace && !options.local) throw new Error("--workspace requires --local.");
@@ -148,6 +156,9 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
   if (!apiKey) {
     throw new Error("Sign in with: ya login deepseek. Alternatively, set DEEPSEEK_API_KEY or, on macOS, run: ya auth deepseek");
   }
+  const directory = session?.directory ?? conversationDirectory(options.workspace);
+  const history = session?.history ?? (options.continue ? loadConversation(directory) : []);
+  if (options.continue && !session && !history.length) write(io.stderr, "No earlier conversation in this directory; starting a new one.\n");
   if (options.showMemory) showMemory(task, io);
   const images = imageContentPartsFromSources(options.image, options.imageDetail);
   const cancellation = new AbortController();
@@ -184,6 +195,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     if (renderer) write(io.stdout, "\n[Ya single result]\n\n");
 
     const result = await runTask(apiKey, task, config, {
+      history: compactBotHistory(history, task),
       webMode: options.web,
       toa: options.toa,
       toaWorkers: Number(options.toaWorkers),
@@ -216,6 +228,13 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       write(io.stdout, `${formatOutput(result.content, options.format, stdoutIsTty)}\n`);
     }
     if (result.partial) write(io.stderr, "\n[Some ToA worker results were unavailable; the synthesis may be incomplete.]\n");
+    const turns: ConversationMessage[] = [...history, { role: "user", content: task }, { role: "assistant", content: result.content }];
+    if (session) session.history = turns;
+    try {
+      saveConversation(directory, turns);
+    } catch (error) {
+      write(io.stderr, `[Could not save this conversation for --continue: ${error instanceof Error ? error.message : String(error)}]\n`);
+    }
     await collectFeedback(result, !options.feedback, io, cancellation.signal);
   } finally {
     process.removeListener("SIGINT", interrupt);
