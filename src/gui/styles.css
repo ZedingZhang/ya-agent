@@ -203,6 +203,15 @@ button.send-button { display: grid; width: 30px; min-height: 30px; flex: 0 0 aut
 .changes-panel { display: flex; min-height: 0; flex: 1; flex-direction: column; }
 .changes-panel > .panel-heading:empty { display: none; }
 .change-list { min-height: 0; flex: 1; padding: 6px 14px 18px; overflow: auto; scrollbar-width: thin; }
+.todo-plan { margin: 8px 0; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; font-size: 12px; }
+.todo-plan-title { margin-bottom: 4px; color: var(--text-secondary); font-weight: 600; }
+.todo-plan ul { margin: 0; padding: 0; list-style: none; }
+.todo-plan li { padding: 2px 0 2px 20px; text-indent: -20px; }
+.todo-plan li::before { display: inline-block; width: 20px; text-indent: 0; content: "○"; color: var(--muted); }
+.todo-plan li.todo-in-progress { font-weight: 600; }
+.todo-plan li.todo-in-progress::before { content: "◐"; color: var(--accent); }
+.todo-plan li.todo-completed { color: var(--muted); text-decoration: line-through; }
+.todo-plan li.todo-completed::before { content: "●"; }
 .file-change { min-width: 0; margin-top: 12px; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-sm); }
 .file-change > summary { display: flex; min-width: 0; align-items: center; gap: 8px; padding: 8px 12px; background: color-mix(in srgb, var(--surface-muted) 65%, var(--surface)); list-style: none; cursor: pointer; font-size: 12px; }
 .file-change > summary::-webkit-details-marker { display: none; }
