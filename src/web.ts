@@ -12,7 +12,7 @@ export interface SearchResult {
   url: string;
 }
 
-function decodeHtml(value: string): string {
+export function decodeHtml(value: string): string {
   const named: Record<string, string> = {
     amp: "&",
     apos: "'",
