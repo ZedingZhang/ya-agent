@@ -24,6 +24,7 @@ ya ask --format markdown "Create a concise table" > answer.md
 - When Markdown output is redirected, the result banner goes to `stderr`.
 - The post-task feedback prompt appears only when both `stdin` and `stdout` are interactive terminals (disable explicitly with `--no-feedback`).
 - Simple, tool-free answers stream by default in an interactive terminal. Web research, ToA, local workspace tasks, pipes, and Markdown output remain buffered. Use `--stream off` to disable streaming.
+- **Web search and page reading:** when web tools are on (`--web on`, or `auto` for research-style requests), the model gets `web_search` for result titles and links and `web_fetch` to read a page. `web_fetch` returns the page title and readable text, preferring the `<main>` or `<article>` element, at most 40,000 characters per call; the model passes `nextOffset` to read further. It follows up to 5 redirects, reads at most 2 MiB, gives up after 20 seconds, and accepts only text content (HTML, plain text, JSON, XML). It refuses local and private network addresses (loopback, private ranges, link-local, cloud metadata) for the URL and every redirect, checked on the address actually connected to. It does not use system proxy settings.
 
 ## Models, thinking, and API timeouts
 

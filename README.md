@@ -196,6 +196,7 @@ src/
   service.ts               shared CLI/GUI task service
   terminal.ts              safe terminal Markdown renderer
   web.ts                   web search tool and result parser
+  web-fetch.ts             web page reader with private-address blocking
   types.ts / version.ts    shared types, public index.ts exports, package version
   gui/
     main.ts                Electron main process and validated IPC
