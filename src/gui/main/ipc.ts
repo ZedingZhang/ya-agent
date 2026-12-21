@@ -241,6 +241,7 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
         onContent: (content) => send({ type: "content", content }),
         onToaProgress: (progress) => send({ type: "toa-progress", progress }),
         onLocalActivity: (activity) => send({ type: "activity", activity }),
+        onTodos: (todos) => send({ type: "todos", todos }),
         onCommandEvent: (commandEvent) => send({ type: "command", event: commandEvent }),
         onFileChange: (change) => send({ type: "file-change", change }),
         onLocalAction: (action) => new Promise<boolean>((resolvePromise, reject) => {

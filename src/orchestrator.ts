@@ -37,6 +37,7 @@ type TaskConversation = ConversationMessage[] | { botProfile: BotProfile; histor
 
 export const LOCAL_PROMPT = `Local workspace tools are available only for this task. Use them when the user asks
 about files in the authorized workspace. Do not claim that you cannot access the user's computer.
+For a task with several steps, keep a short plan with todo_write and update it as each step finishes.
 Only use the supplied local tools. File-tool read access is limited to non-sensitive text files.
 For existing files, read first and prefer local_edit with that read's revision and small exact replacements.
 Include enough original context for a unique match. All replacements refer to the original file; do not chain them within a batch.

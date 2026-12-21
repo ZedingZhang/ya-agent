@@ -4,6 +4,7 @@ import type { HistoryEntry, StoredHistoryKind } from "../../history";
 import type { LocalAction, LocalActivity } from "../../local-tools";
 import type { MemoryCard, MemoryKind, MemoryMatch, MemoryStatus } from "../../memory";
 import type { BotMetadata, BotPage } from "../transcript";
+import type { TodoItem } from "../../todos";
 import type { ConversationMessage, ImageDetail, WebMode } from "../../types";
 import type { Language } from "../controller";
 import type {
@@ -37,6 +38,7 @@ export type {
   RendererTaskOptions,
   SelectedImage,
   StoredHistoryKind,
+  TodoItem,
   WebMode,
   WorkspaceModelSelection,
   YaBridge,

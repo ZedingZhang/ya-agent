@@ -2,6 +2,7 @@ import { MAX_COMMAND_LINES, MAX_COMMAND_TIMEOUT_SECONDS, type CommandEvent } fro
 import { MAX_EDITS } from "./edits";
 import { MAX_READ_LINES } from "./local-files";
 import type { FileChange } from "./file-diff";
+import type { TodoItem } from "./todos";
 import type { ToolDefinition } from "./types";
 
 export interface LocalAction {
@@ -50,6 +51,8 @@ export interface LocalWorkspaceOptions<Scope extends ScopedFolderIO | undefined 
   signal?: AbortSignal;
   onCommandEvent?: (event: CommandEvent) => void;
   onFileChange?: (change: FileChange) => void;
+  /** Shows the model's todo_write plan; the tool is offered with every workspace. */
+  onTodos?: (todos: TodoItem[]) => void;
   appendAudit?: (record: Record<string, unknown>) => void;
 }
 

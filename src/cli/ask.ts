@@ -17,6 +17,7 @@ import {
 import { shouldUseWeb, type RunResult } from "../orchestrator";
 import { runTask } from "../service";
 import { escapeTerminalControls, formatOutput, StreamingMarkdownRenderer } from "../terminal";
+import { formatTodos, type TodoItem } from "../todos";
 import type { ConversationMessage, ToaProgress } from "../types";
 import { conversationDirectory, loadConversation, saveConversation } from "./conversation";
 import { parseInteger, write } from "./io";
@@ -120,6 +121,12 @@ export async function localConfirm(action: LocalAction, approveNoninteractive: b
   return confirmYesNo(io, action.operation === "run" ? "Run this command? [y/N] " : "Apply this file change? [y/N] ", signal);
 }
 
+function showTodos(todos: TodoItem[], io: CliIo): void {
+  if (!todos.length) return;
+  const done = todos.filter((todo) => todo.status === "completed").length;
+  write(io.stderr, `\n[Plan ${done}/${todos.length}]\n${escapeTerminalControls(formatTodos(todos)).replace(/^/gmu, "  ")}\n`);
+}
+
 export function showLocalActivity(activity: LocalActivity, io: CliIo): void {
   if (!activity.auditWarning) return;
   const sanitized = escapeTerminalControls(activity.auditWarning).replace(/\n/gu, " ");
@@ -174,7 +181,8 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
         resolve(options.workspace ? expandHome(options.workspace) : process.cwd()),
         (action) => localConfirm(action, action.operation === "run" ? options.approveCommands : options.approve, io, cancellation.signal),
         (activity) => showLocalActivity(activity, io),
-        { commandsEnabled: options.exec, signal: cancellation.signal, onCommandEvent: (event) => showCommandEvent(event, io) },
+        { commandsEnabled: options.exec, signal: cancellation.signal, onCommandEvent: (event) => showCommandEvent(event, io),
+          onTodos: (todos) => showTodos(todos, io) },
       )
       : undefined;
     const stdoutIsTty = Boolean(io.stdout.isTTY);

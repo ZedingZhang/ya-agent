@@ -18,6 +18,7 @@ import {
   type LocalActivityObserver, type LocalConfirmation, type LocalWorkspaceOptions, type ScopedFolderIO,
 } from "./local-tools";
 import { publishEdit } from "./publish-edit";
+import { TODO_TOOL, todoHandler } from "./todos";
 import type { ToolArguments, ToolDefinition, ToolHandler } from "./types";
 
 export {
@@ -72,7 +73,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     });
   }
 
-  get tools(): ToolDefinition[] { return this.commandsEnabled ? [...LOCAL_TOOLS, LOCAL_RUN_TOOL] : [...LOCAL_TOOLS]; }
+  get tools(): ToolDefinition[] { return [...LOCAL_TOOLS, ...(this.commandsEnabled ? [LOCAL_RUN_TOOL] : []), TODO_TOOL]; }
 
   get toolHandlers(): Record<string, ToolHandler> {
     return {
@@ -84,6 +85,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       local_edit: (arguments_) => this.edit(arguments_),
       local_move: (arguments_) => this.move(arguments_),
       ...(this.commandsEnabled ? { local_run: (arguments_: ToolArguments) => this.run(arguments_) } : {}),
+      todo_write: todoHandler(this.options.onTodos),
     };
   }
 

@@ -1,7 +1,7 @@
 import { StreamingAnswerPreview } from "./answer-view";
 import { clearPendingAction, renderActivities, renderPendingAction } from "./approvals";
 import { fileChangeCard, renderChanges } from "./diff-view";
-import { element, errorText, getBridge, localDay } from "./dom";
+import { el, element, errorText, getBridge, localDay } from "./dom";
 import { checkSelectedFolder, clearImages } from "./files";
 import { createMemory, pruneMemory, refreshMemory, renderMemory } from "./memory";
 import { createBot, loadBotPage, loadSessionHistory, persistSessions, scheduleSessionSave } from "./sessions";
@@ -12,7 +12,7 @@ import {
 import { clearSettingsSearch, renderSettingsSearch, revealSettingTarget, setHighlightedSearchResult } from "./settings-search";
 import { t, type RendererStore } from "./state";
 import { reportTaskError, setStatus } from "./status";
-import { SETTINGS_TABS, type AppPage, type SettingsTab } from "./types";
+import { SETTINGS_TABS, type AppPage, type SettingsTab, type TodoItem } from "./types";
 import { resizeTaskInput, scrollTimelineToEnd, workerSummary, type WorkspaceActions } from "./workspace";
 
 /*
@@ -304,6 +304,9 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
       const summary = workerSummary(store, workers);
       store.activeAnswer.textContent = phase === "workers" ? summary
         : `${t(store, phase === "synthesis" ? "synthesizing" : "evidenceFollowUp")} ${summary}`;
+    } else if (event.type === "todos" && store.activeAnswer) {
+      renderTodoPlan(store, store.activeAnswer, event.todos);
+      scrollTimelineToEnd();
     } else if (event.type === "content" && store.activeTurn && store.activeAnswer) {
       store.activeTurn.answer += event.content;
       store.activePreview ??= new StreamingAnswerPreview(store.activeAnswer, scrollTimelineToEnd);
@@ -358,4 +361,24 @@ export async function initializeRenderer(store: RendererStore, actions: Workspac
   void checkSelectedFolder(store, actions.syncWorkspaceControls);
   document.body.dataset.ready = "true";
   document.body.inert = false;
+}
+
+/** The model's todo_write plan, shown above the running answer and replaced on each update. */
+function renderTodoPlan(store: RendererStore, answer: HTMLElement, todos: TodoItem[]): void {
+  const turn = answer.parentElement;
+  if (!turn) return;
+  let plan = turn.querySelector<HTMLElement>(":scope > .todo-plan");
+  if (!todos.length) {
+    plan?.remove();
+    return;
+  }
+  if (!plan) {
+    plan = el("div", { className: "todo-plan", attrs: { role: "status" } });
+    turn.insertBefore(plan, answer);
+  }
+  const done = todos.filter((todo) => todo.status === "completed").length;
+  plan.replaceChildren(
+    el("div", "todo-plan-title", `${t(store, "taskPlan")} ${done}/${todos.length}`),
+    el("ul", undefined, ...todos.map((todo) => el("li", { className: `todo-${todo.status.replace("_", "-")}`, dataset: { status: todo.status } }, todo.content))),
+  );
 }

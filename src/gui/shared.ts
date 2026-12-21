@@ -5,6 +5,7 @@ import type { HistoryEntry, StoredHistoryKind } from "../history";
 import type { LocalAction, LocalActivity } from "../local-tools";
 import type { MemoryCard, MemoryKind, MemoryMatch, MemoryStatus } from "../memory";
 import type { RunResult } from "../orchestrator";
+import type { TodoItem } from "../todos";
 import type { BotIndex, BotPage, ConversationTurn, HistoryUpdate } from "./transcript";
 import type { BotProfile, ConversationMessage, ImageDetail, ToaProgress, WebMode } from "../types";
 import type { Language } from "./controller";
@@ -103,6 +104,7 @@ export type TaskEvent =
   | { type: "started" }
   | { type: "content"; content: string }
   | { type: "toa-progress"; progress: ToaProgress }
+  | { type: "todos"; todos: TodoItem[] }
   | FileOutcome
   | { type: "command"; event: CommandEvent }
   | { type: "committed"; outcome: CommittedOutcome }

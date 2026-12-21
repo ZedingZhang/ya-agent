@@ -136,9 +136,10 @@ See the [CLI, tools, configuration, and memory reference](docs/cli-and-tools.md)
 
 | Capability | Desktop GUI | CLI |
 | --- | --- | --- |
-| Persistent named bots & saved chat history | Yes | Single-task runs (shared durable task log) |
+| Persistent named bots & saved chat history | Yes | Per-directory conversations (`ask -c`, `ya chat`) |
 | Scoped workspace file tools & approval diffs | Yes (per-bot folder grant) | Yes (`--local`, optional `--approve`) |
 | Approved shell command execution (`local_run`) | Yes (per-task opt-in, each command approved) | Yes (`--local --exec`, optional `--approve-commands`) |
+| Task plan for multi-step work (`todo_write`) | Yes (shown above the answer) | Yes (printed to `stderr`) |
 | DeepSeek account sign-in & vision input | Yes | Yes |
 | Web search, ToA preflight & thinking controls | Yes | Yes |
 | Octop Memory review & pruning | Yes | Yes (`ya memory ...`) |

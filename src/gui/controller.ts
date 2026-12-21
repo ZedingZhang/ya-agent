@@ -19,6 +19,7 @@ import {
   getTask, listTasks, reconcileInterruptedTasks, runTask,
   type ListTasksOptions, type RunTaskOptions, type TaskRecord,
 } from "../service";
+import type { TodoItem } from "../todos";
 import type { BotProfile, ConversationMessage, ToaProgress, UserImageContentPart, WebMode } from "../types";
 import { FolderAccessChangedError, FolderGrants, type FolderGrant } from "./folder-grants";
 import { GrantedFolderIO } from "./folder-io";
@@ -59,6 +60,7 @@ export interface GuiRunCallbacks {
   onLocalActivity?: (activity: LocalActivity) => void;
   onCommandEvent?: (event: CommandEvent) => void;
   onFileChange?: (change: FileChange) => void;
+  onTodos?: (todos: TodoItem[]) => void;
   signal?: AbortSignal;
 }
 
@@ -297,6 +299,7 @@ export class GuiController {
     return new LocalWorkspace(grant.path, callbacks.onLocalAction ?? (() => false), callbacks.onLocalActivity, {
       signal: callbacks.signal,
       onFileChange: callbacks.onFileChange,
+      onTodos: callbacks.onTodos,
       ...(commandsEnabled ? { commandsEnabled, onCommandEvent: callbacks.onCommandEvent } : {}),
       scopedFolder: new GrantedFolderIO(this.grants, botId, grant),
       assertPreviewAccess: assertGrant,
