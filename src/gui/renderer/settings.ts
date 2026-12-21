@@ -179,6 +179,10 @@ export function syncWorkspaceControls(store: RendererStore): void {
     element<HTMLElement>("file-list").textContent = store.state.workspace ? t(store, "folderMissing") : "";
   }
   local.disabled = running || store.navigationPending || !store.state.validWorkspace;
+  // Commands are opt-in per task and only run inside the granted folder.
+  const exec = element<HTMLInputElement>("exec-enabled");
+  if (!local.checked) exec.checked = false;
+  exec.disabled = local.disabled || !local.checked;
   element<HTMLSelectElement>("web-mode").disabled = running;
   element<HTMLInputElement>("toa-enabled").disabled = running;
   element<HTMLSelectElement>("toa-workers").disabled = running || !element<HTMLInputElement>("toa-enabled").checked;

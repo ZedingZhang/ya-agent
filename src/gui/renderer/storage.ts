@@ -88,8 +88,10 @@ async function reloadChatHistory(store: RendererStore, callbacks: StorageCallbac
     if (bot === store.currentBot) {
       await loadBotPage(bot);
       const local = element<HTMLInputElement>("local-enabled").checked;
+      const exec = element<HTMLInputElement>("exec-enabled").checked;
       callbacks.renderBot();
       element<HTMLInputElement>("local-enabled").checked = local;
+      element<HTMLInputElement>("exec-enabled").checked = exec;
     }
   }
   callbacks.renderNavigation();

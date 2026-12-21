@@ -5,6 +5,7 @@ import { MAX_COMMAND_LINES, MAX_COMMAND_OUTPUT_BYTES, runCommand, validateComman
 import { ModelConfig } from "../src/config";
 import { DeepSeekClient, type FetchLike } from "../src/deepseek";
 import { auditLogPath, LocalWorkspace, type LocalAction } from "../src/local";
+import type { ScopedFolderIO } from "../src/local-tools";
 import { runTask } from "../src/service";
 import type { ChatMessage, ToolCall } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
@@ -291,6 +292,35 @@ describe("command execution and verification", () => {
     }, undefined, { commandsEnabled: true });
     await expect(workspace.run({ command: "echo check", cwd: "sub" })).rejects.toThrow(/inside|changed/u);
     expect(workspace.commandResults).toEqual([]);
+  });
+
+  it("checks a desktop grant's command directory through the folder worker before and after approval", async () => {
+    mkdirSync(join(root, "sub"));
+    const checked: string[] = [];
+    let resolvesTo = "sub";
+    const grant = (refuse = false) => ({
+      list: async (path: string, _signal?: AbortSignal, onResolved?: (path: string) => void) => {
+        checked.push(path);
+        if (refuse) throw new Error("Path must remain inside the authorized workspace.");
+        onResolved?.(resolvesTo);
+        return "{}";
+      },
+    }) as unknown as ScopedFolderIO;
+    const printCwd = `"${process.execPath}" -e "console.log(process.cwd())"`;
+    const workspace = new LocalWorkspace(root, () => true, undefined, { commandsEnabled: true, scopedFolder: grant() });
+    const result = JSON.parse(await workspace.run({ command: printCwd, cwd: "sub" }));
+    expect(result).toMatchObject({ status: "success", cwd: "sub" });
+    expect(result.stdout.trim()).toBe(join(root, "sub"));
+    expect(checked).toEqual(["sub", "sub"]);
+
+    const moved = new LocalWorkspace(root, () => { resolvesTo = "elsewhere"; return true; }, undefined, { commandsEnabled: true, scopedFolder: grant() });
+    await expect(moved.run({ command: printCwd, cwd: "sub" })).rejects.toThrow("changed while awaiting approval");
+    expect(moved.commandResults).toEqual([]);
+
+    const confirm = vi.fn(() => true);
+    const refused = new LocalWorkspace(root, confirm, undefined, { commandsEnabled: true, scopedFolder: grant(true) });
+    await expect(refused.run({ command: printCwd, cwd: "sub" })).rejects.toThrow("inside the authorized workspace");
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it("cancels pending approval without spawning or making a subsequent file change", async () => {

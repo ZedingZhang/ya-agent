@@ -69,7 +69,7 @@ export function validateTaskOptions(value: unknown): RendererTaskOptions {
   const imageDetail = value.imageDetail ?? "auto";
   if (!isImageDetail(imageDetail)) throw new Error("Invalid image detail.");
   if (value.exec !== undefined && typeof value.exec !== "boolean") throw new Error("Invalid command execution setting.");
-  if (value.exec) throw new Error("Shell commands are unavailable for folder-scoped bots.");
+  if (value.exec && !value.local) throw new Error("Shell commands require local tools.");
   const history = value.history === undefined ? [] : value.history;
   if (!Array.isArray(history)) throw new Error("Invalid conversation history.");
   const messages = history.map((message): ConversationMessage => {
@@ -90,6 +90,7 @@ export function validateTaskOptions(value: unknown): RendererTaskOptions {
     toaWorkers: workers,
     stream: Boolean(value.stream),
     local: Boolean(value.local),
+    ...(value.exec ? { exec: true } : {}),
     folderGrantVersion: typeof value.folderGrantVersion === "string" ? value.folderGrantVersion : undefined,
     imageIds,
     imageDetail,

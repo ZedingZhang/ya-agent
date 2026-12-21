@@ -411,7 +411,7 @@ describe("GUI pending action lifecycle", () => {
 
   it("validates execution opt-in at the IPC boundary", async () => {
     await expect(mocks.handlers.get("task:run")!(event, { ...options, exec: "true" })).rejects.toThrow("Invalid command");
-    await expect(mocks.handlers.get("task:run")!(event, { ...options, local: false, exec: true })).rejects.toThrow("unavailable");
+    await expect(mocks.handlers.get("task:run")!(event, { ...options, local: false, exec: true })).rejects.toThrow("require local tools");
     expect(mocks.run).not.toHaveBeenCalled();
   });
 

@@ -256,7 +256,9 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     const cwdInput = arguments_.cwd ?? ".";
     const cwd = this.resolveInput(cwdInput);
     const outcome = await this.runAudited("run", () => [cwd], async () => {
-      if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`Not a directory: ${cwd}`);
+      // The CLI checks synchronously, so approval is requested in the same turn as before.
+      const checked = this.commandDirectory(cwd);
+      const directory = typeof checked === "string" ? checked : await checked;
       const lineCount = command.split("\n").length;
       const action: LocalAction = {
         operation: "run", paths: [cwd],
@@ -266,11 +268,13 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         return { approved: false as const };
       }
       // Approval may take minutes; resolve the original path again before spawning.
-      if (this.resolveInput(cwdInput) !== cwd || this.resolveInput(cwd) !== cwd || !statSync(cwd).isDirectory()) {
+      const current = this.resolveInput(cwdInput) === cwd
+        ? await Promise.resolve().then(() => this.commandDirectory(cwd)).catch(() => undefined) : undefined;
+      if (current !== directory) {
         throw new Error("Command directory changed while awaiting approval. Request approval again.");
       }
       const result = await runCommand({
-        command, cwd, displayCwd: this.relativePath(cwd), timeoutSeconds: timeout,
+        command, cwd: directory, displayCwd: this.relativePath(cwd), timeoutSeconds: timeout,
         signal: this.options.signal, onEvent: this.options.onCommandEvent,
       });
       this.commandResults.push(result);
@@ -292,6 +296,20 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
           warning: auditWarning,
         }
       : result);
+  }
+
+  /** The directory a command starts in. A desktop grant checks it through the folder worker, like every file operation. */
+  private commandDirectory(cwd: string): string | Promise<string> {
+    const scoped = this.options.scopedFolder;
+    if (!scoped) {
+      if (this.resolveInput(cwd) !== cwd || !existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`Not a directory: ${cwd}`);
+      return cwd;
+    }
+    let resolved = cwd;
+    return scoped.list(this.scopedPath(cwd), this.options.signal, (path) => { resolved = join(this.root, path); }).then(() => {
+      this.options.assertAccess?.();
+      return resolved;
+    });
   }
 
   private operationSignal(signal?: AbortSignal): AbortSignal | undefined {

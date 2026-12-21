@@ -51,7 +51,9 @@ describe("GUI main IPC validators (without Electron mocks)", () => {
     expect(validateTaskOptions({ ...ordinary, mcpServer: "notes" }).mcpServer).toBe("notes");
     expect(() => validateTaskOptions({ ...ordinary, mcpServer: { command: "node" } })).toThrow("Invalid MCP server name.");
     expect(() => validateTaskOptions({ task: "hi", webMode: "off", toaWorkers: 1, exec: true }))
-      .toThrow("Shell commands are unavailable for folder-scoped bots.");
+      .toThrow("Shell commands require local tools.");
+    expect(validateTaskOptions({ ...ordinary, local: true, exec: true })).toMatchObject({ local: true, exec: true });
+    expect(validateTaskOptions({ ...ordinary, local: true, exec: false })).not.toHaveProperty("exec");
     expect(() => validateTaskOptions({ task: "hi", webMode: "off", toaWorkers: 3 }))
       .toThrow("ToA workers must be 1 or 2.");
 
