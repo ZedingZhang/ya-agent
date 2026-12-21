@@ -415,7 +415,7 @@ export async function verifyToaProgress(runtime: DesktopRuntime, window: Browser
     const payload = JSON.parse(String(init?.body));
     if (payload.tools?.length) throw new Error("Web Off exposed tools to a ToA request.");
     const system = String(payload.messages[0]?.content);
-    const content = system.includes("skeptical reviewer") ? "" : system.includes("root coordinator") ? "Partial synthesis[ICM_GAP]" : "Evidence report";
+    const content = system.includes("skeptical reviewer") ? "" : system.includes("root coordinator") ? "Partial synthesis" : "Evidence report";
     return Response.json({ choices: [{ message: { content } }] });
   };
   runtime.controller = new GuiController((apiKey, task, config, options) => runTask(apiKey, task, config, {
@@ -458,52 +458,6 @@ export async function verifyToaProgress(runtime: DesktopRuntime, window: Browser
       }
     })()`);
   } finally { runtime.controller = previous; }
-}
-
-export async function verifyIcmHistory(runtime: DesktopRuntime, window: BrowserWindow): Promise<void> {
-  const originalController = runtime.controller;
-  let requests = 0;
-  const fetcher: FetchLike = async (_input, init) => {
-    requests += 1;
-    const payload = JSON.parse(String(init?.body)) as { messages: ChatMessage[]; stream: boolean };
-    const supplement = String(payload.messages[0]?.content).includes("prior draft identifies");
-    const content = supplement ? "Evidence [icm_gap] and [ICM_GAP]." : "Draft [ICM_GAP] and [icm_gap].";
-    return new Response(payload.stream
-      ? `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`
-      : JSON.stringify({ choices: [{ message: { role: "assistant", content } }] }));
-  };
-  runtime.controller = new GuiController((apiKey, task, config, options = {}) => runTask(apiKey, task, config, {
-    ...options, clientFactory: (key, signal) => new DeepSeekClient(key, fetcher, undefined, signal),
-  }));
-  runtime.controller.setSessionApiKey("smoke-only-key");
-  let fixture: { id: string; originalId: string; clean: boolean } | undefined;
-  try {
-    fixture = await window.webContents.executeJavaScript(`(async () => {
-      const originalId = currentBot.id;
-      state = await bridge.state();
-      const session = createBot(); await selectBot(session);
-      document.querySelector('#local-enabled').checked = false;
-      document.querySelector('#toa-enabled').checked = false;
-      document.querySelector('#web-mode').value = 'auto'; syncWorkspaceControls();
-      document.querySelector('#task-input').value = 'Check answer cleanup'; await runTask();
-      const answer = currentBot.turns.at(-1).answer;
-      return { id: session.id, originalId, clean: answer.includes('Evidence supplement:') && !answer.toLowerCase().includes('[icm_gap]') };
-    })()`) as typeof fixture;
-    if (!fixture?.clean || requests !== 2) throw new Error("ICM result cleanup or single follow-up failed in the GUI.");
-    await window.loadFile(runtime.rendererFile);
-    await verifyRenderer(window);
-    const restored = await window.webContents.executeJavaScript(`currentBot.id === ${JSON.stringify(fixture.id)}
-      && !JSON.stringify(currentBot.turns).toLowerCase().includes('[icm_gap]')
-      && !document.querySelector('#timeline').textContent.toLowerCase().includes('[icm_gap]')`) as boolean;
-    if (!restored) throw new Error("ICM markers leaked into saved GUI history.");
-  } finally {
-    runtime.controller = originalController;
-    if (fixture) await window.webContents.executeJavaScript(`(async () => {
-      bots = bots.filter((session) => session.id !== ${JSON.stringify(fixture.id)});
-      state = await bridge.state();
-      await selectBot(bots.find((session) => session.id === ${JSON.stringify(fixture.originalId)}));
-    })()`);
-  }
 }
 
 export async function verifyConversationContext(runtime: DesktopRuntime, window: BrowserWindow): Promise<void> {
