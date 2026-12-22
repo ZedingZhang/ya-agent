@@ -143,7 +143,7 @@ export async function runTask(
     options.onTaskCreated?.(structuredClone(record));
     options.signal?.throwIfAborted();
     const client = options.clientFactory?.(apiKey, options.signal) ?? new DeepSeekClient(apiKey, undefined, undefined, options.signal);
-    const webSearch: ToolHandler = options.webSearch ?? ((arguments_, signal) => search(arguments_, undefined, undefined, signal ?? options.signal));
+    const webSearch: ToolHandler = options.webSearch ?? ((arguments_, signal) => search(arguments_, undefined, undefined, signal ?? options.signal, apiKey));
     // The desktop compacts its SQLite transcript in the main process. Direct callers can supply a full history.
     const dialogue = history as ConversationMessage[];
     const context = options.botProfile ? {
