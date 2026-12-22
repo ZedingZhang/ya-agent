@@ -270,7 +270,7 @@ function subagents(
   signal?: AbortSignal,
   onProgress?: (progress: SubagentProgress) => void,
 ): ToolHandler {
-  const run: ToolHandler = async ({ description, prompt }, active = signal) => {
+  return async ({ description, prompt }, active = signal) => {
     if (typeof prompt !== "string" || !prompt.trim()) throw new Error("A non-empty prompt is required.");
     const report = (status: SubagentProgress["status"]): void =>
       onProgress?.({ description: typeof description === "string" && description.trim() ? description.trim().slice(0, 120) : "subagent", status });
@@ -293,7 +293,6 @@ function subagents(
       throw error;
     }
   };
-  return Object.assign(run, { parallel: true });
 }
 
 export async function singleAgent(
