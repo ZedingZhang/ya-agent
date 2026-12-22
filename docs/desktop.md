@@ -26,6 +26,8 @@ Review the matching count and estimated size, then choose **Delete selected reco
 
 Each bot keeps its full transcript locally across restarts. Its model history draws on user requests and completed replies. A request that failed before receiving an answer is still eligible, so you can sign in and ask Ya to continue. To resend an earlier image, select it again.
 
+While the app is running, a bot's later turns also see its earlier tool calls and their results, including those of a turn that failed or that you stopped. This record stays in memory and is never saved. After a restart, past about 600,000 characters, or when you delete one of these turns, the model gets the saved requests and replies instead. Changing or revoking the bot's folder access also clears its record.
+
 Short histories are sent verbatim. Past dialogue has a 32 KiB budget measured in UTF-8 text plus a per-message allowance. Once the history exceeds it, up to 24 KiB goes to recent turns. Ya also keeps an excerpt of the opening exchange and looks up older tasks by the words in your request. Rare terms carry more weight and ties favor newer matches. Excerpts stay in chronological order, and `[…]` marks cuts within a message.
 
 An explicit follow-up such as “continue” or “继续” belongs to the preceding task. If an estimate changes in that follow-up, asking about the project later can retrieve both the original exchange and its latest completed reply. A new substantive request starts its own task. The model and the Activity panel use the same task topic to look up approved Octop cards.

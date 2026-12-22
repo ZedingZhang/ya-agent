@@ -196,9 +196,14 @@ export class BotHistoryStore {
       .all(id, before).flatMap((row) => JSON.parse(String(row.changes)));
   }
 
-  context(id: string, task: string) {
+  /** Leaves out the turns in `kept`, provided they still are the bot's latest saved turns; `live` tells whether they are. */
+  context(id: string, task: string, kept: string[] = []) {
     // Keep the recent window and all subsequent lookups on the same snapshot during cleanup or edits.
-    return this.transaction(() => readBotContext(this.db, id, task), "read");
+    return this.transaction(() => {
+      const latest = this.db.prepare("SELECT seq, turn_id FROM turns WHERE bot_id = ? ORDER BY seq DESC LIMIT ?").all(id, kept.length).reverse();
+      const live = latest.length === kept.length && latest.every((row, index) => row.turn_id === kept[index]);
+      return { ...readBotContext(this.db, id, task, live && kept.length ? Number(latest[0]!.seq) : undefined), live };
+    }, "read");
   }
 
   recallQuery(id: string, task: string): string {

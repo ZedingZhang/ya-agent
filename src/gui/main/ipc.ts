@@ -9,6 +9,7 @@ import type { ApprovalDecision } from "../../local-tools";
 import { DuplicateMemoryError, MemoryLimitError, type MemoryKind } from "../../memory";
 import { FolderAccessChangedError } from "../folder-grants";
 import { installApplicationMenu } from "../menu";
+import type { ChatMessage } from "../../types";
 import type { SelectedImage, TaskEvent, TaskTransportEvent } from "../shared";
 import { DesktopRuntime, LOCAL_ACTION_TIMEOUT_MS } from "./runtime";
 import { restoreBotIds, validateSettings, validateTaskOptions, validateWorkspaceModelSelection, validBotId } from "./validators";
@@ -198,8 +199,10 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
     let botContext;
     if (options.botProfile && options.sessionId && isRecord(raw) && raw.history === undefined) {
       runtime.controller.assertActiveBot(options.sessionId);
-      botContext = runtime.botHistory.context(options.sessionId, options.task);
+      botContext = runtime.liveTurns.context(runtime.botHistory, options.sessionId, options.task, runtime.controller.folderState().folderGrantVersion);
     }
+    const transcript: ChatMessage[] = [];
+    let started = false;
     ++runtime.folderSelectionRevision;
     runtime.taskRunning = true;
     const taskController = new AbortController();
@@ -220,7 +223,7 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
         && (!taskController.signal.aborted || committed)) runtime.sendTaskEvent(value);
     };
     try {
-      runtime.activeTaskPromise = runtime.controller.run({ ...options, ...botContext }, {
+      runtime.activeTaskPromise = runtime.controller.run({ ...options, ...botContext, transcript }, {
         signal: taskController.signal,
         loadImages: () => {
           if (options.imageIds.length && !isVisionModel(runtime.controller.config.model)) {
@@ -234,6 +237,7 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
           return imageContentPartsFromFiles(files, options.imageDetail);
         },
         onStarted: () => {
+          started = true;
           for (const id of options.imageIds) runtime.selectedImages.delete(id);
           send({ type: "started" });
         },
@@ -271,6 +275,10 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
       if (error instanceof FolderAccessChangedError) return { folderAccessChanged: error.access };
       throw error;
     } finally {
+      // The renderer saves every started turn. One that failed early still holds the user's request.
+      if (started && botContext && options.sessionId && options.turnId) {
+        runtime.liveTurns.add(options.sessionId, options.turnId, transcript.length ? transcript : [{ role: "user", content: options.task }]);
+      }
       runtime.activeTaskPromise = undefined;
       runtime.activeTaskController = undefined;
       runtime.rejectPendingActions(new Error("Task ended."));

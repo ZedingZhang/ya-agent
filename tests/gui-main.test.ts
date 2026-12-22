@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -13,10 +15,11 @@ const mocks = vi.hoisted(() => ({
   accountCredential: vi.fn(),
   cards: vi.fn(),
   saveWorkspaceModelSelection: vi.fn(),
+  userData: "",
 }));
 
 vi.mock("electron", () => ({
-  app: { whenReady: () => Promise.resolve(), on: vi.fn(), exit: vi.fn(), setName: vi.fn() },
+  app: { whenReady: () => Promise.resolve(), on: vi.fn(), exit: vi.fn(), setName: vi.fn(), getPath: () => mocks.userData },
   Menu: { buildFromTemplate: vi.fn((template) => template), setApplicationMenu: vi.fn() },
   BrowserWindow: class extends EventEmitter {
     webContents = Object.assign(new EventEmitter(), {
@@ -52,6 +55,7 @@ vi.mock("../src/gui/controller", () => ({
       this.config = { ...this.config, ...(selection.field === "model" ? { model: selection.model! } : { reasoningEffort: selection.reasoningEffort! }) };
     }
 
+    assertActiveBot() {}
     auditLogs() { return []; }
     auditLogTotalBytes() { return 0; }
     folderState() { return { workspace: undefined, validWorkspace: undefined }; }
@@ -436,6 +440,34 @@ describe("GUI pending action lifecycle", () => {
     mocks.run.mockResolvedValue("done");
     await expect(mocks.handlers.get("task:run")!(event, { ...options, history })).rejects.toThrow("Invalid conversation history");
     expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("gives a bot's next turn the tool calls of its earlier turns, also after a failure", async () => {
+    mocks.userData = mkdtempSync(join(tmpdir(), "ya-gui-main-"));
+    try {
+      const profile = { id: "writer", title: "Writer", instructions: "", draft: "", updatedAt: 1, activities: [] };
+      const run = (turnId: string, task: string, added: unknown[], error?: Error) => {
+        mocks.run.mockImplementationOnce(async (value, callbacks) => {
+          callbacks.onStarted();
+          const turn = { turnId, task, answer: "", status: "running", images: [], commands: [], changes: [] };
+          mocks.listeners.get("bot-history:save")!(event, { activeId: "writer", sidebarCollapsed: false, bots: [{ profile, turns: [turn] }] });
+          value.transcript.push(...added);
+          if (error) throw error;
+          return "done";
+        });
+        return mocks.handlers.get("task:run")!(event, { task, webMode: "off", sessionId: "writer", turnId, botProfile: { name: "Writer", instructions: "" } });
+      };
+      mocks.handlers.get("bot-history:import")!(event, null);
+      const read = [{ role: "user", content: "Read a.txt" }, { role: "tool", tool_call_id: "1", content: "contents" }];
+      await expect(run("t1", "Read a.txt", read, new Error("Connection lost"))).rejects.toThrow("Connection lost");
+      await expect(run("t2", "Go on", [], new Error("No API key"))).rejects.toThrow("No API key");
+      await run("t3", "Continue", []);
+      expect(mocks.run.mock.calls[2]![0]).toMatchObject({ history: [], recentTurns: [...read, { role: "user", content: "Go on" }] });
+    } finally {
+      const { app } = await import("electron");
+      vi.mocked(app.on).mock.calls.filter(([name]) => String(name) === "will-quit").forEach(([, close]) => (close as () => void)());
+      rmSync(mocks.userData, { recursive: true, force: true });
+    }
   });
 
   it("forwards only a named bot's bounded profile at the IPC boundary", async () => {

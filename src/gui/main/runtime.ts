@@ -14,6 +14,7 @@ import { GuiController } from "../controller";
 import type { ApprovalDecision } from "../../local-tools";
 import type { AppState, CommittedOutcome, TaskEvent } from "../shared";
 import { BotHistoryStore } from "./bot-history";
+import { LiveTurns } from "./live-turns";
 import { assertTrustedSender, isTrustedRendererUrl } from "./validators";
 
 export const LOCAL_ACTION_TIMEOUT_MS = 120_000;
@@ -48,6 +49,7 @@ export class DesktopRuntime {
   readonly pendingOutcomes = new Map<string, CommittedOutcome>();
   readonly pendingActions = new Map<string, PendingActionEntry>();
   readonly selectedImages = new Map<string, ImageFileInfo>();
+  readonly liveTurns = new LiveTurns();
 
   controller: GuiController;
   mainWindow?: BrowserWindow;
