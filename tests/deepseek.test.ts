@@ -10,7 +10,7 @@ import {
   elideOldToolResults,
   type FetchLike,
 } from "../src/deepseek";
-import type { ChatMessage, ToolCall, ToolHandler, ToolArguments } from "../src/types";
+import type { ChatMessage, ToolCall, ToolDefinition, ToolHandler, ToolArguments } from "../src/types";
 
 function jsonResponse(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
@@ -352,6 +352,18 @@ describe("DeepSeek client", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(sleep).not.toHaveBeenCalled();
     expect(output).not.toHaveBeenCalled();
+  });
+
+  it("quotes earlier replies without reasoning when thinking runs with tools", () => {
+    const client = new DeepSeekClient("test-key");
+    const reasoned: ChatMessage = { role: "assistant", content: "8", reasoning_content: "7 + 1" };
+    const history: ChatMessage[] = [{ role: "user", content: "Remember 7" }, { role: "assistant", content: "Noted" }, { role: "user", content: "Add 1" }, reasoned];
+    const tools: ToolDefinition[] = [{ type: "function", function: { name: "check", description: "", parameters: { type: "object", properties: {} } } }];
+    const sent = (thinkingEnabled: boolean, withTools: boolean) =>
+      client.payload(history, new ModelConfig({ thinkingEnabled }), 100, withTools ? tools : undefined, false).messages;
+    expect(sent(true, true)).toEqual([history[0], { role: "user", content: "[Your earlier reply]\nNoted" }, history[2], reasoned]);
+    expect(sent(false, true)).toEqual(history);
+    expect(sent(true, false)).toEqual(history);
   });
 
   it.each(["low", "high", "max"] as const)("sends explicit thinking settings with %s effort", async (reasoningEffort) => {

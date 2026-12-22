@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { VERSION } from "../src/version";
-import { parseSearchResults, search, type FetchLike } from "../src/web";
+import { parseSearchResults, search, SEARCH_API_URL, type FetchLike } from "../src/web";
 
 describe("web search", () => {
   it("parses DuckDuckGo result links and redirect targets", () => {
@@ -70,6 +70,35 @@ describe("web search", () => {
     const fetcher = vi.fn<FetchLike>(async () => new Response("Please complete the following challenge", { status: 202 }));
     expect(JSON.parse(await search({ query: "test" }, fetcher))).toEqual({ error: expect.stringContaining("human check") });
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses DeepSeek's search API with an API key", async () => {
+    const result = { title: "Release", url: "https://example.com/", date: "2026-12-14T00:00:00+00:00", snippet: "Short", summary: "Long summary", rerank_score: 2, content: "" };
+    const fetcher = vi.fn<FetchLike>(async () => Response.json({ results: [result, { ...result, date: null, summary: "" }] }));
+    expect(JSON.parse(await search({ query: " Ya agent " }, fetcher, undefined, undefined, "test-key"))).toEqual([
+      { title: "Release", url: "https://example.com/", date: "2026-12-14T00:00:00+00:00", summary: "Long summary" },
+      { title: "Release", url: "https://example.com/", summary: "Short" },
+    ]);
+    const [url, init] = fetcher.mock.calls[0]!;
+    expect(url).toBe(SEARCH_API_URL);
+    expect(init).toMatchObject({ method: "POST", redirect: "error" });
+    expect(new Headers(init!.headers).get("authorization")).toBe("Bearer test-key");
+    expect(JSON.parse(String(init!.body))).toEqual({ query: "Ya agent", count: 5 });
+  });
+
+  it.each([[402, 1], [401, 1], [429, 3], [500, 3]])("handles HTTP %i from the search API with %i request(s)", async (status, requests) => {
+    const fetcher = vi.fn<FetchLike>(async () => new Response("{}", { status }));
+    const outcome = await search({ query: "test" }, fetcher, async () => undefined, undefined, "test-key").catch((error: Error) => error.message);
+    expect(outcome).toContain(`HTTP ${status}`);
+    expect(outcome).not.toContain("test-key");
+    expect(fetcher).toHaveBeenCalledTimes(requests);
+  });
+
+  it("does not send an account token to a search service", async () => {
+    const fetcher = vi.fn<FetchLike>(async () => new Response(""));
+    await search({ query: "test" }, fetcher, undefined, undefined, { token: "account-token" } as Parameters<typeof search>[4]);
+    expect(String(fetcher.mock.calls[0]![0])).toContain("duckduckgo.com");
+    expect(JSON.stringify(fetcher.mock.calls[0]![1])).not.toContain("account-token");
   });
 
   it("requires a non-empty query", async () => {

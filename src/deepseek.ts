@@ -154,6 +154,15 @@ function closeToolCalls(messages: ChatMessage[]): void {
   }
 }
 
+/**
+ * With thinking on and tools available, DeepSeek answers 400 when an earlier reply comes back without its reasoning.
+ * Saved conversations keep only the text of a reply, so the model gets such replies quoted by the user instead.
+ */
+function quoteRepliesWithoutReasoning(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((message) => message.role === "assistant" && !message.reasoning_content && !message.tool_calls?.length
+    ? { role: "user", content: `[Your earlier reply]\n${typeof message.content === "string" ? message.content : ""}` } : message);
+}
+
 function withTruncationNotice(reply: ModelReply): ModelReply {
   return reply.truncated ? { ...reply, content: `${reply.content}${TRUNCATED_ANSWER_NOTICE}` } : reply;
 }
@@ -193,7 +202,7 @@ export class DeepSeekClient {
     assertImageInputSupported(config.model, validateImageMessages(messages));
     const payload: DeepSeekPayload = {
       model: config.model,
-      messages,
+      messages: config.thinkingEnabled && tools?.length ? quoteRepliesWithoutReasoning(messages) : messages,
       thinking: { type: config.thinkingEnabled ? "enabled" : "disabled" },
       stream,
       max_tokens: maxTokens,
