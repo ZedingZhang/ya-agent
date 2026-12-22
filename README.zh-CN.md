@@ -135,6 +135,7 @@ ya history clear tasks --older-than 30 --dry-run  # 预览 30 天以前的已结
 | 具名 Bot 与本地对话记录 | 支持 | 单次任务调用（共享任务记录） |
 | 目录范围内的文件工具与 diff 确认 | 支持（按 Bot 目录授权） | 支持（`--local`，可选 `--approve`） |
 | 已批准的 Shell 命令执行（`local_run`） | — | 支持（`--local --exec`，可选 `--approve-commands`） |
+| 计划模式与撤销文件变更 | 支持 | 支持（`--plan`，`ya chat` 中的 `/undo`） |
 | DeepSeek 平台账号登录与视觉输入 | 支持 | 支持 |
 | 网页检索、子代理与思考强度控制 | 支持 | 支持 |
 | Octop Memory 记忆审查与清理 | 支持 | 支持（`ya memory ...`） |

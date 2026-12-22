@@ -5,6 +5,7 @@ import { textRevision } from "../src/edits";
 import { FolderGrants } from "../src/gui/folder-grants";
 import { GrantedFolderIO } from "../src/gui/folder-io";
 import { auditLogPath, LocalWorkspace, type LocalAction } from "../src/local";
+import type { UndoStep } from "../src/local-tools";
 import { tempHome, type TempHome } from "./helpers";
 
 describe("desktop folder mutations", () => {
@@ -80,6 +81,49 @@ describe("desktop folder mutations", () => {
     expect(events.map(({ operation, status }) => [operation, status])).toEqual([
       ["mkdir", "success"], ["edit", "success"], ["move", "success"], ["move", "success"],
     ]);
+  });
+
+  it("undoes every kind of change in the granted folder, newest first", async () => {
+    const undoSteps: UndoStep[] = [];
+    const grant = grants.read("bot")!;
+    workspace = new LocalWorkspace(root, confirm, undefined, { scopedFolder: new GrantedFolderIO(grants, "bot", grant), undoSteps });
+    await workspace.edit(edit);
+    await workspace.mkdir({ path: "archive" });
+    await workspace.write({ path: join("archive", "new.txt"), content: "new" });
+    await workspace.move({ source: note, destination: join("archive", "note.txt") });
+    expect(await workspace.undo(undoSteps)).toEqual([
+      `Moved back: ${join("archive", "note.txt")} -> ${note}`, `Removed: ${join("archive", "new.txt")}`, "Removed: archive", `Restored: ${note}`,
+    ]);
+    expect(readFileSync(join(root, note), "utf8")).toBe("draft");
+    expect(existsSync(join(root, "archive"))).toBe(false);
+  });
+
+  it("keeps files that changed after Ya wrote them, and refuses to undo without the grant", async () => {
+    const undoSteps: UndoStep[] = [];
+    const grant = grants.read("bot")!;
+    workspace = new LocalWorkspace(root, confirm, undefined, { scopedFolder: new GrantedFolderIO(grants, "bot", grant), undoSteps });
+    await workspace.edit(edit);
+    await workspace.write({ path: "new.txt", content: "new" });
+    writeFileSync(join(root, note), "mine");
+    writeFileSync(join(root, "new.txt"), "mine too");
+    expect(await workspace.undo(undoSteps)).toEqual([expect.stringContaining("Not undone: new.txt"), expect.stringContaining(`Not undone: ${note}`)]);
+    expect(readFileSync(join(root, note), "utf8")).toBe("mine");
+    expect(readFileSync(join(root, "new.txt"), "utf8")).toBe("mine too");
+    writeFileSync(join(root, "new.txt"), "new");
+    grants.revoke("bot");
+    expect(await workspace.undo(undoSteps.slice(1))).toEqual([expect.stringContaining("Not undone: new.txt")]);
+    expect(existsSync(join(root, "new.txt"))).toBe(true);
+  });
+
+  it("undoes a file that a hook reformatted", async () => {
+    const undoSteps: UndoStep[] = [];
+    workspace = new LocalWorkspace(root, confirm, undefined, { scopedFolder: new GrantedFolderIO(grants, "bot", grants.read("bot")!), undoSteps });
+    const finish = workspace.undoCheckpoint();
+    await workspace.edit(edit);
+    writeFileSync(join(root, note), "formatted");
+    await finish();
+    expect(await workspace.undo(undoSteps)).toEqual([`Restored: ${note}`]);
+    expect(readFileSync(join(root, note), "utf8")).toBe("draft");
   });
 
   it("preserves a destination that appeared while a move was awaiting approval", async () => {

@@ -202,7 +202,7 @@ button.send-button { display: grid; width: 30px; min-height: 30px; flex: 0 0 aut
 .changes-button { position: relative; }
 .changes-count { position: absolute; top: 1px; right: 0; min-width: 14px; padding: 0 4px; color: #fff; background: var(--accent); border-radius: 7px; font-size: 9px; font-weight: 600; line-height: 14px; }
 .changes-panel { display: flex; min-height: 0; flex: 1; flex-direction: column; }
-.changes-panel > .panel-heading:empty { display: none; }
+.changes-panel > .panel-heading > button { flex: 0 0 auto; }
 .change-list { min-height: 0; flex: 1; padding: 6px 14px 18px; overflow: auto; scrollbar-width: thin; }
 .todo-plan { margin: 8px 0; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; font-size: 12px; }
 .todo-plan-title { margin-bottom: 4px; color: var(--text-secondary); font-weight: 600; }

@@ -72,9 +72,12 @@ export interface RendererTaskOptions {
   local: boolean;
   folderGrantVersion?: string;
   exec?: boolean;
+  plan?: boolean;
   imageIds: string[];
   imageDetail: ImageDetail;
 }
+
+export type UndoOutcome = "none" | "cancelled" | { undone: number; failed: number };
 
 export interface SelectedImage {
   id: string;
@@ -113,6 +116,8 @@ export interface YaBridge {
   state(): Promise<AppState>;
   chooseWorkspace(botId: string): Promise<FolderAccess | undefined>;
   revokeFolder(botId: string): Promise<FolderAccess>;
+  /** Asks the user, then undoes the bot's last file changes. Resolves to "none" or "cancelled" when nothing was undone. */
+  undoChanges(botId: string): Promise<UndoOutcome>;
   selectBot(botId: string): Promise<FolderAccess>;
   restoreBotIds(ids: string[]): Promise<string[]>;
   botIndex(): Promise<BotIndex | undefined>;

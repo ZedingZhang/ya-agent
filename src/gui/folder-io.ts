@@ -1,5 +1,5 @@
 import { fork } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolve, sep } from "node:path";
 import { dataHome } from "../config";
 import { readImageUrl } from "../images";
@@ -16,7 +16,8 @@ type Operation =
   | { kind: "write"; path: string; content: string }
   | { kind: "mkdir"; path: string }
   | { kind: "edit"; path: string; expectedRevision: string; edits: unknown }
-  | { kind: "move"; path: string; destination: string };
+  | { kind: "move"; path: string; destination: string }
+  | { kind: "remove"; path: string; content?: string };
 
 interface FolderRequest {
   botId: string;
@@ -103,6 +104,10 @@ export class GrantedFolderIO implements ScopedFolderIO {
     });
     return result === "moved";
   }
+
+  async remove(path: string, content?: string): Promise<boolean> {
+    return await runWorker(this.request({ kind: "remove", path, content })) === "removed";
+  }
 }
 
 async function runWorker(request: FolderRequest, signal?: AbortSignal, confirm?: ConfirmWorker, onResolved?: (path: string) => void): Promise<string> {
@@ -152,7 +157,7 @@ async function runWorker(request: FolderRequest, signal?: AbortSignal, confirm?:
   });
 }
 
-type Mutation = Extract<Operation, { kind: "write" | "mkdir" | "edit" | "move" }>;
+type Mutation = Extract<Operation, { kind: "write" | "mkdir" | "edit" | "move" | "remove" }>;
 
 function checkSubmittedPath(path: string): void {
   if (!path || (parse(path).root && !isAbsolute(path)) || normalize(path).split(sep).includes("..")) {
@@ -210,6 +215,17 @@ async function mutate(operation: Mutation, root: string, resolvePhysical: (submi
       check();
       mkdirSync(name);
       return "created";
+    }
+    case "remove": {
+      // Only undo asks for this: the user confirmed it, and the entry must still be what Ya created.
+      if (path !== normalize(operation.path)) return "changed";
+      if (operation.content === undefined) rmdirSync(name);
+      else if (readRegularText(name) !== operation.content) return "changed";
+      else {
+        check();
+        rmSync(name);
+      }
+      return "removed";
     }
   }
 }
@@ -284,7 +300,7 @@ async function execute(request: FolderRequest, confirm?: ConfirmWorker): Promise
     };
 
     checkAccess();
-    if (operation.kind === "write" || operation.kind === "edit" || operation.kind === "mkdir" || operation.kind === "move") {
+    if (operation.kind === "write" || operation.kind === "edit" || operation.kind === "mkdir" || operation.kind === "move" || operation.kind === "remove") {
       if (!confirm) throw new Error("File approval is required.");
       return { value: await mutate(operation, root, resolvePhysical, identityExecutable, verifyCwd, checkAccess, confirm) };
     }

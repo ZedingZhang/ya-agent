@@ -3,7 +3,7 @@ import { MAX_EDITS } from "./edits";
 import { MAX_READ_LINES, MAX_SEARCH_RESULTS } from "./local-files";
 import type { FileChange } from "./file-diff";
 import type { TodoItem } from "./todos";
-import type { ToolDefinition } from "./types";
+import type { ChatMessage, ToolDefinition } from "./types";
 
 export interface LocalAction {
   operation: "mkdir" | "write" | "edit" | "move" | "run";
@@ -46,6 +46,8 @@ export interface ScopedFolderIO {
   mkdir(path: string, confirm: (path: string) => Promise<boolean>, signal?: AbortSignal): Promise<boolean>;
   edit(path: string, revision: string, edits: unknown, confirm: ConfirmEdit, signal?: AbortSignal): Promise<EditResult>;
   move(source: string, destination: string, confirm: (source: string, destination: string) => Promise<boolean>, signal?: AbortSignal): Promise<boolean>;
+  /** Removes a file that still has this content, or an empty folder without `content`. */
+  remove(path: string, content?: string): Promise<boolean>;
 }
 
 /** One applied file change, with what is needed to take it back. A move goes from `source` to `path`. */
@@ -75,8 +77,13 @@ export interface LocalWorkspaceOptions<Scope extends ScopedFolderIO | undefined 
   taskApprovals?: Set<string>;
   /** Revision of each file as the model last saw it; a chat passes one map to all its turns. */
   revisions?: Map<string, string>;
-  /** Collects the applied file changes for undo(). Not available for a desktop folder. */
+  /** Collects the applied file changes for undo(). */
   undoSteps?: UndoStep[];
+}
+
+/** Tells the model, in its history, that the user undid its last file changes. */
+export function undoNotice(report: string[]): ChatMessage {
+  return { role: "user", content: `[Ya: the user undid your last file changes. Read these files again before you rely on their content.]\n${report.join("\n")}` };
 }
 
 function tool(

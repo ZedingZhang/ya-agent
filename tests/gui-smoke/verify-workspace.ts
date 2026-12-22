@@ -245,10 +245,18 @@ export async function verifyBotNavigation(runtime: DesktopRuntime, window: Brows
       while (navigationPending && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
       if (navigationPending || !state.validWorkspace || document.querySelector('#revoke-folder').hidden) return false;
       const exec = document.querySelector('#exec-enabled');
+      const plan = document.querySelector('#plan-enabled');
+      const placeholder = input.placeholder;
+      exec.checked = true;
+      plan.click();
+      if (!plan.checked || exec.checked || !exec.disabled || input.placeholder === placeholder) return false;
+      plan.click();
+      if (exec.disabled || input.placeholder !== placeholder) return false;
+      if (await bridge.undoChanges(reviewer.id) !== 'none' || document.querySelector('#undo-changes').disabled) return false;
       exec.checked = true;
       await updateFolderAccess(true);
       if (state.workspace || !document.querySelector('#revoke-folder').hidden || !document.querySelector('#local-enabled').disabled) return false;
-      if (exec.checked || !exec.disabled) return false;
+      if (exec.checked || !exec.disabled || !plan.disabled || !document.querySelector('#undo-changes').disabled) return false;
       await updateFolderAccess(false);
       return currentBot === reviewer && bots.length === count && state.validWorkspace
         && state.validWorkspace === (await bridge.selectBot(reviewer.id)).validWorkspace && input.value === reviewer.draft;

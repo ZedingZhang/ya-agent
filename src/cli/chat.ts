@@ -3,6 +3,7 @@ import { runAskCommand, type ChatSession } from "./ask";
 import { write } from "./io";
 import type { AskOptions, CliIo, CliRuntime } from "./types";
 import { LocalWorkspace } from "../local";
+import { undoNotice } from "../local-tools";
 import { escapeTerminalControls } from "../terminal";
 
 /** Takes back the file changes of the last turn that made any, and tells the model. */
@@ -14,9 +15,9 @@ async function undoLastTurn(session: ChatSession, io: CliIo): Promise<void> {
     return;
   }
   const workspace = new LocalWorkspace(session.directory, () => false, undefined, { revisions: session.revisions });
-  const report = (await workspace.undo(steps)).join("\n");
-  write(io.stderr, `${escapeTerminalControls(report)}\nChanges made by shell commands are not undone.\n`);
-  session.transcript?.push({ role: "user", content: `[Ya: the user ran /undo on your last file changes. Read these files again before you rely on their content.]\n${report}` });
+  const report = await workspace.undo(steps);
+  write(io.stderr, `${escapeTerminalControls(report.join("\n"))}\nChanges made by shell commands are not undone.\n`);
+  session.transcript?.push(undoNotice(report));
 }
 
 /** Multi-turn chat in a terminal. Each turn runs like `ya ask` with every earlier turn as history. */

@@ -77,7 +77,7 @@ async function runHook(command: string, cwd: string, event: Record<string, unkno
  * A failing "before" hook blocks the call. A failing "after" hook adds its output to the result.
  * `onCall` runs before the tool; what it returns runs after the last hook.
  */
-export function withHooks(handlers: Record<string, ToolHandler>, hooks: Hooks, cwd: string, onCall?: () => (() => void) | undefined): Record<string, ToolHandler> {
+export function withHooks(handlers: Record<string, ToolHandler>, hooks: Hooks, cwd: string, onCall?: () => (() => Promise<void>) | undefined): Record<string, ToolHandler> {
   return Object.fromEntries(Object.entries(handlers).map(([tool, handler]) => {
     const [before, after] = [hooks.before, hooks.after].map((list) => list.filter(({ tools }) => !tools || tools.includes(tool))) as [Hook[], Hook[]];
     if (!before.length && !after.length) return [tool, handler];
@@ -95,7 +95,7 @@ export function withHooks(handlers: Record<string, ToolHandler>, hooks: Hooks, c
           if (problem !== undefined) problems.push(problem);
         }
       } finally {
-        finish?.();
+        await finish?.();
       }
       return [result, ...problems.map((problem) => `[The call finished, then a hook the user configured reported: ${problem}]`)].join("\n");
     };

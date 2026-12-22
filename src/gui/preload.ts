@@ -23,6 +23,7 @@ const bridge: YaBridge = {
   state: () => ipcRenderer.invoke("state:get"),
   chooseWorkspace: (botId) => ipcRenderer.invoke("workspace:choose", botId),
   revokeFolder: (botId) => ipcRenderer.invoke("workspace:revoke", botId),
+  undoChanges: (botId) => ipcRenderer.invoke("workspace:undo", botId),
   selectBot: (botId) => ipcRenderer.invoke("bot:select", botId),
   restoreBotIds: (ids) => ipcRenderer.invoke("bot:restore-ids", ids),
   botIndex: () => ipcRenderer.invoke("bot-history:index"),
