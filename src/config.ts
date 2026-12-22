@@ -40,31 +40,23 @@ export interface ModelConfigValues {
   model: ModelId;
   thinkingEnabled: boolean;
   reasoningEffort: ReasoningEffort;
-  toaTokenBudget: number;
-  toaTimeout: number;
 }
 
 interface StoredModelConfig {
   model: ModelId;
   thinking_enabled: boolean;
   reasoning_effort: ReasoningEffort;
-  toa_token_budget: number;
-  toa_timeout: number;
 }
 
 export class ModelConfig implements ModelConfigValues {
   model: ModelId;
   thinkingEnabled: boolean;
   reasoningEffort: ReasoningEffort;
-  toaTokenBudget: number;
-  toaTimeout: number;
 
   constructor(values: Partial<ModelConfigValues> = {}) {
     this.model = values.model ?? VALID_MODELS.flash;
     this.thinkingEnabled = values.thinkingEnabled ?? false;
     this.reasoningEffort = values.reasoningEffort ?? "high";
-    this.toaTokenBudget = values.toaTokenBudget ?? 8_000;
-    this.toaTimeout = values.toaTimeout ?? 90;
   }
 
   validate(): void {
@@ -74,12 +66,6 @@ export class ModelConfig implements ModelConfigValues {
     if (!isReasoningEffort(this.reasoningEffort)) {
       throw new Error("reasoning effort must be 'low', 'high', or 'max'.");
     }
-    if (!Number.isInteger(this.toaTokenBudget) || this.toaTokenBudget < 1_000 || this.toaTokenBudget > 16_000) {
-      throw new Error("ToA token budget must be between 1000 and 16000.");
-    }
-    if (!Number.isInteger(this.toaTimeout) || this.toaTimeout < 30 || this.toaTimeout > 180) {
-      throw new Error("ToA timeout must be between 30 and 180 seconds.");
-    }
   }
 
   toJSON(): StoredModelConfig {
@@ -87,8 +73,6 @@ export class ModelConfig implements ModelConfigValues {
       model: this.model,
       thinking_enabled: this.thinkingEnabled,
       reasoning_effort: this.reasoningEffort,
-      toa_token_budget: this.toaTokenBudget,
-      toa_timeout: this.toaTimeout,
     };
   }
 
@@ -98,14 +82,10 @@ export class ModelConfig implements ModelConfigValues {
     }
     const thinking = value.thinking_enabled ?? value.thinkingEnabled;
     const effort = value.reasoning_effort ?? value.reasoningEffort;
-    const budget = value.toa_token_budget ?? value.toaTokenBudget;
-    const timeout = value.toa_timeout ?? value.toaTimeout;
     const config = new ModelConfig({
       model: readModel(value.model),
       thinkingEnabled: typeof thinking === "boolean" ? thinking : false,
       reasoningEffort: typeof effort === "string" ? (effort as ReasoningEffort) : "high",
-      toaTokenBudget: typeof budget === "number" ? budget : 8_000,
-      toaTimeout: typeof timeout === "number" ? timeout : 90,
     });
     config.validate();
     return config;

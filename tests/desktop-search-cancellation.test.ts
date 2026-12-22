@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelConfig } from "../src/config";
-import { DeepSeekClient, type FetchLike } from "../src/deepseek";
+import type { FetchLike } from "../src/deepseek";
 import type { TaskRunner } from "../src/gui/controller";
 import { createDesktopController } from "../src/gui/main/runtime";
-import { toaAgent } from "../src/orchestrator";
 import { runTask } from "../src/service";
 import type { ToolHandler } from "../src/types";
 
@@ -22,42 +21,22 @@ async function desktopSearch(fetcher: FetchLike, signal?: AbortSignal): Promise<
 describe("desktop search cancellation", () => {
   afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); });
 
-  it.each(["fetch", "backoff"])("stops a worker during search %s without stopping synthesis", async (stage) => {
+  it.each(["fetch", "backoff"])("stops one search during %s without cancelling the task", async (stage) => {
     vi.useFakeTimers();
     const parent = new AbortController();
-    const observed: AbortSignal[] = [];
-    const searchFetcher = vi.fn<FetchLike>(async (_url, init) => {
-      const signal = init!.signal!;
-      observed.push(signal);
-      if (stage === "backoff") return new Response("busy", { status: 503 });
-      return new Promise<Response>((_resolve, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      });
-    });
-    const webSearch = await desktopSearch(searchFetcher, parent.signal);
-    const model = vi.fn<FetchLike>(async (_url, init) => {
-      const system = String(JSON.parse(String(init?.body)).messages[0]?.content);
-      if (system.includes("strongest available evidence")) {
-        await new Promise((resolve) => setTimeout(resolve, 29_900));
-        return Response.json({ choices: [{ message: { content: "", tool_calls: [
-          { id: "search", type: "function", function: { name: "web_search", arguments: '{"query":"evidence"}' } },
-        ] } }] });
-      }
-      if (system.includes("skeptical reviewer")) {
-        return Response.json({ choices: [{ message: { content: "risk report" } }] });
-      }
-      return Response.json({ choices: [{ message: { content: "partial synthesis" } }] });
-    });
-    const running = toaAgent(new DeepSeekClient("key", model), "Compare options", new ModelConfig({ toaTimeout: 30 }), 2, webSearch, [], [], parent.signal);
-    await vi.advanceTimersByTimeAsync(29_900);
-    expect(searchFetcher).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(100);
-    expect(await running).toMatchObject({ content: "partial synthesis", partial: true,
-      workers: expect.arrayContaining([{ role: "risk", status: "completed" }, { role: "evidence", status: "timed_out" }]) });
+    const search = new AbortController();
+    const fetcher = vi.fn<FetchLike>(async (_url, init) => stage === "backoff" ? new Response("busy", { status: 503 })
+      : new Promise<Response>((_resolve, reject) => {
+        init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
+      }));
+    const webSearch = await desktopSearch(fetcher, parent.signal);
+    const rejected = expect(webSearch({ query: "test" }, search.signal)).rejects.toThrow("Stop search");
+    await vi.advanceTimersByTimeAsync(0);
+    search.abort(new Error("Stop search"));
+    await rejected;
     expect(parent.signal.aborted).toBe(false);
-    if (stage === "fetch") expect(observed[0]!.aborted).toBe(true);
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(searchFetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it.each([false, true])("cancels with the task signal (combined per-call signal: %s)", async (combined) => {

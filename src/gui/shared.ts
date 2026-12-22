@@ -7,15 +7,13 @@ import type { MemoryCard, MemoryKind, MemoryMatch, MemoryStatus } from "../memor
 import type { RunResult } from "../orchestrator";
 import type { TodoItem } from "../todos";
 import type { BotIndex, BotPage, ConversationTurn, HistoryUpdate } from "./transcript";
-import type { BotProfile, ConversationMessage, ImageDetail, ToaProgress, WebMode } from "../types";
+import type { BotProfile, ConversationMessage, ImageDetail, SubagentProgress, WebMode } from "../types";
 import type { Language } from "./controller";
 
 export interface SerializedConfig {
   model: ModelId;
   thinkingEnabled: boolean;
   reasoningEffort: ReasoningEffort;
-  toaTokenBudget: number;
-  toaTimeout: number;
 }
 
 export interface AppState {
@@ -58,8 +56,6 @@ export interface SettingsUpdate {
   language: Language;
   stream: boolean;
   thinkingEnabled: boolean;
-  toaTokenBudget: number;
-  toaTimeout: number;
   apiKey?: string;
   keyStorage?: "session" | "keychain";
 }
@@ -72,8 +68,6 @@ export interface RendererTaskOptions {
   history?: ConversationMessage[];
   webMode: WebMode;
   mcpServers?: string[];
-  toa: boolean;
-  toaWorkers: 1 | 2;
   stream: boolean;
   local: boolean;
   folderGrantVersion?: string;
@@ -103,7 +97,7 @@ export type ApprovalAction = Omit<LocalAction, "operation"> & { operation: Local
 export type TaskEvent =
   | { type: "started" }
   | { type: "content"; content: string }
-  | { type: "toa-progress"; progress: ToaProgress }
+  | { type: "subagent"; progress: SubagentProgress }
   | { type: "todos"; todos: TodoItem[] }
   | FileOutcome
   | { type: "command"; event: CommandEvent }

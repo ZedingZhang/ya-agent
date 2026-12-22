@@ -108,7 +108,7 @@ describe("CLI", () => {
     expect(capture.stdout.output).not.toContain("Group decisions by owner.");
   });
 
-  it("requires MCP approval independently of ToA consent and records only the server names", async () => {
+  it("requires MCP approval and records only the server names", async () => {
     const fixture = { command: process.execPath, args: [resolve("tests/mcp-server-fixture.cjs")] };
     writeFileSync(join(home.path, "mcp.json"), JSON.stringify({ mcpServers: { demo: fixture, notes: fixture } }));
     const client = fakeClient();
@@ -119,7 +119,7 @@ describe("CLI", () => {
     client.runWithTools = invoke;
     for (const approve of [false, true]) {
       const capture = fakeIo();
-      const flags = approve ? ["--approve-mcp"] : ["--yes"];
+      const flags = approve ? ["--approve-mcp"] : [];
       expect(await main(["ask", "Use the configured tool", "--mcp", "demo", "--mcp", "notes", "--mcp", "demo", "--web", "off", ...flags], context(capture.io, client))).toBe(0);
       expect(JSON.parse(capture.stdout.output)).toMatchObject({ isError: !approve });
     }
@@ -304,73 +304,24 @@ describe("CLI", () => {
     expect(capture.stderr.output).toContain("ya auth deepseek");
   });
 
-  it("enforces mutually exclusive local and ToA options", async () => {
+  it("requires --local for workspace options", async () => {
     const capture = fakeIo();
-    expect(await main(["ask", "test", "--local", "--toa"], context(capture.io))).toBe(2);
     expect(await main(["ask", "test", "--approve"], context(capture.io))).toBe(2);
     expect(await main(["ask", "test", "--workspace", home.path], context(capture.io))).toBe(2);
   });
 
-  it("requires explicit ToA permission in a non-interactive shell", async () => {
-    const capture = fakeIo(false);
-    expect(await main(["ask", "test", "--toa", "--no-feedback"], context(capture.io))).toBe(2);
-    expect(capture.stderr.output).toContain("interactive confirmation or --yes");
-  });
-
-  it.each(["n", "", "no"])("cancels a declined ToA preflight (%j) without creating a client or sending a request", async (answer) => {
-    const capture = fakeIo(true, [answer]);
-    const createClient = vi.fn(() => fakeClient());
-    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected network request"));
-    try {
-      expect(await main(["ask", "Research this decision", "--toa", "--web", "on", "--image", "file-api-PREFLIGHT"], {
-        io: capture.io, runtime: { loadApiKey: () => "key", createClient },
-      })).toBe(0);
-      expect(createClient).not.toHaveBeenCalled();
-      expect(fetch).not.toHaveBeenCalled();
-      expect(capture.stdout.output).toContain("ToA cancelled; nothing was sent.");
-      expect(capture.stdout.output).not.toContain("result]");
-      expect(capture.prompts).toEqual(["Start ToA for this task? [y/N] "]);
-    } finally { fetch.mockRestore(); }
-  });
-
-  it("runs ToA after accepting its preflight", async () => {
-    const capture = fakeIo(true, ["yes"]);
-    const client = fakeClient("Confirmed ToA answer");
-    const run = vi.spyOn(client, "runWithTools");
-    expect(await main(["ask", "Evaluate this decision", "--toa", "--no-feedback"], context(capture.io, client))).toBe(0);
-    expect(run).toHaveBeenCalledTimes(3);
-    expect(capture.stdout.output).toContain("[Ya toa result]");
-    expect(capture.stdout.output).toContain("Confirmed ToA answer");
-  });
-
-  it.each([
-    ["Compare options", "off", false], ["Explain recursion", "auto", true],
-    ["Compare options", "auto", true], ["Explain recursion", "on", true],
-  ] as const)("runs ToA for '%s' with --web %s and keeps progress on stderr", async (task, web, useWeb) => {
+  it("keeps subagent progress on stderr", async () => {
     const capture = fakeIo(false);
     const client = fakeClient();
-    const run = vi.spyOn(client, "runWithTools").mockImplementation(async (messages) => {
-      if (String(messages[0]?.content).includes("skeptical reviewer")) throw new Error("private provider error");
+    client.runWithTools = async (messages, _config, _tokens, _tools, handlers) => {
+      if (String(messages[0]?.content).includes("read-only subagent")) return modelReply("report");
+      await handlers!.task!({ description: "Compare\u001b[31m options", prompt: "Compare the options" });
       return modelReply("## Decision");
-    });
-    expect(await main(["ask", task, "--toa", "--yes", "--web", web], context(capture.io, client))).toBe(0);
-    expect(run).toHaveBeenCalledTimes(3);
-    for (const [, , , tools, handlers] of run.mock.calls) {
-      expect(Boolean(tools?.some((tool) => tool.function.name === "web_search"))).toBe(useWeb);
-      expect(Boolean(handlers?.web_search)).toBe(useWeb);
-    }
+    };
+    expect(await main(["ask", "Decide"], context(capture.io, client))).toBe(0);
     expect(capture.stdout.output).toBe("## Decision\n");
-    expect(capture.stderr.output).toContain(`web search: ${web}`);
-    expect(capture.stderr.output).toContain("[ToA] evidence running · risk running");
-    expect(capture.stderr.output).toContain("risk failed");
-    expect(capture.stderr.output).toContain("Synthesizing worker reports");
-    expect(capture.stderr.output).not.toContain("private provider error");
-  });
-
-  it("rejects a third ToA worker at parse time", async () => {
-    const capture = fakeIo();
-    expect(await main(["ask", "test", "--toa-workers", "3"], context(capture.io))).not.toBe(0);
-    expect(capture.stderr.output).toMatch(/allowed choices/iu);
+    expect(capture.stderr.output).toMatch(/\[Subagent\] Compare.* options: running\n\[Subagent\] Compare.* options: completed\n/u);
+    expect(capture.stderr.output).not.toContain("\u001b");
   });
 
   it("renders Markdown for a TTY and preserves it for redirected output", async () => {
@@ -394,7 +345,7 @@ describe("CLI", () => {
 
     expect(capture.prompts).toEqual([]);
     expect(capture.stdout.output).toBe("## Title\n\n**bold**\n");
-    expect(capture.stderr.output).toContain("[Ya single result]");
+    expect(capture.stderr.output).toContain("[Ya result]");
   });
 
   it("sends local images as vision content blocks with the selected detail", async () => {
@@ -474,7 +425,7 @@ describe("CLI", () => {
   it("streams simple TTY answers", async () => {
     const capture = fakeIo(true);
     expect(await main(["ask", "explain a concept", "--no-feedback"], context(capture.io))).toBe(0);
-    expect(capture.stdout.output).toContain("[Ya single result]");
+    expect(capture.stdout.output).toContain("[Ya result]");
     expect(capture.stdout.output).toContain("Title");
     expect(capture.stdout.output).not.toContain("## Title");
   });
@@ -516,7 +467,7 @@ describe("CLI", () => {
     expect(capture.stderr.output).toContain(error);
   });
 
-  it.each([false, true])("keeps command authorization separate from --approve and --yes (approve commands: %s)", async (approved) => {
+  it.each([false, true])("keeps command authorization separate from --approve (approve commands: %s)", async (approved) => {
     const capture = fakeIo();
     writeFileSync(join(home.path, "check.cjs"), 'require("node:fs").writeFileSync("checked.txt", "yes"); console.log("check passed");');
     let check: Record<string, unknown> = {};
@@ -527,7 +478,7 @@ describe("CLI", () => {
         return modelReply("Checked");
       },
     } as unknown as DeepSeekClient;
-    const flags = ["--local", "--exec", "--workspace", home.path, "--approve", "--yes", "--web", "off", "--no-feedback"];
+    const flags = ["--local", "--exec", "--workspace", home.path, "--approve", "--web", "off", "--no-feedback"];
     if (approved) flags.push("--approve-commands");
     expect(await main(["ask", "Run a check", ...flags], context(capture.io, client))).toBe(0);
     expect(check.status).toBe(approved ? "success" : "denied");

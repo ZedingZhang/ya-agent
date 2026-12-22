@@ -22,12 +22,12 @@ import {
   memoryReview,
   memorySetStatus,
 } from "./cli/admin";
-import { collectFeedback, localConfirm, resolveConfig, runAskCommand, toaConfirm } from "./cli/ask";
+import { collectFeedback, localConfirm, resolveConfig, runAskCommand } from "./cli/ask";
 import { runChatCommand } from "./cli/chat";
 import { collectValue, makeIo, write } from "./cli/io";
 import { makeRuntime, type AskOptions, type CliContext, type CliIo, type CliRuntime, type HistoryClearOptions } from "./cli/types";
 
-export { collectFeedback, localConfirm, resolveConfig, toaConfirm };
+export { collectFeedback, localConfirm, resolveConfig };
 export type { CliContext, CliIo };
 
 export function createProgram(io: CliIo, runtime: CliRuntime): Command {
@@ -49,11 +49,6 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
     .addOption(new Option("--model <model>").choices(["flash", "pro"]))
     .addOption(new Option("--thinking <state>").choices(["on", "off"]))
     .addOption(new Option("--reasoning-effort <effort>").choices([...REASONING_EFFORTS]))
-    .option("--toa", "Use Tree of Agents", false)
-    .option("--yes", "Authorize this ToA run in a non-interactive shell", false)
-    .addOption(new Option("--toa-workers <count>").choices(["1", "2"]).default("2"))
-    .option("--toa-token-budget <tokens>")
-    .option("--toa-timeout <seconds>")
     .option("--no-feedback", "Do not ask to create a memory candidate")
     .addOption(new Option("--format <format>").choices(["auto", "terminal", "markdown"]).default("auto"))
     .addOption(new Option("--web <mode>").choices(["auto", "on", "off"]).default("auto"))

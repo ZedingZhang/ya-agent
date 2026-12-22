@@ -15,8 +15,8 @@ import {
   verifyConversationContext,
   verifyReloadDuringTask,
   verifyStorageManagement,
+  verifySubagentProgress,
   verifyTaskHistory,
-  verifyToaProgress,
 } from "./verify-tasks";
 import {
   captureGuiPage,
@@ -60,7 +60,7 @@ app.whenReady().then(async () => {
   await verifyApprovalLifecycle(runtime, window);
   await verifyApprovalAccessibility(runtime, window);
   await verifyConversationContext(runtime, window);
-  await verifyToaProgress(runtime, window);
+  await verifySubagentProgress(runtime, window);
   await verifyReloadDuringTask(runtime, window);
   await verifyResponsiveLayout(runtime, window);
   await verifySettingsExperience(runtime, window);

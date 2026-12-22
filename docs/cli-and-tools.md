@@ -23,7 +23,7 @@ ya chat --local --exec   # interactive; type /new to start over, /exit or Ctrl+D
 ```
 
 - Each `ya ask` that reaches an answer, or stops after the model has started working, saves its turn as the conversation for the current directory (the `--workspace` root with `--local`). Without `-c/--continue`, a new conversation replaces the previous one. With it, earlier turns are sent as history.
-- `ya chat` takes the same options as `ya ask` and needs an interactive terminal. Every message runs as one `ya ask --continue` turn, so local tools, approvals, web, MCP and ToA work the same way. Ctrl+C cancels the running turn; at the message prompt it quits. `ya chat -c` resumes the saved conversation. The post-answer memory feedback prompt is skipped in chat.
+- `ya chat` takes the same options as `ya ask` and needs an interactive terminal. Every message runs as one `ya ask --continue` turn, so local tools, approvals, web, MCP and subagents work the same way. Ctrl+C cancels the running turn; at the message prompt it quits. `ya chat -c` resumes the saved conversation. The post-answer memory feedback prompt is skipped in chat.
 - Within one `ya chat` session, later turns also see earlier tool calls and their results, including those of a turn that failed or that you cancelled with Ctrl+C, so “continue” picks up where it stopped. This record stays in memory. Past about 600,000 characters, Ya first removes old tool results and then replaces the oldest turns with their compacted text.
 - The saved file holds only the text of your messages and Ya’s answers, not tool output or images. `ya ask -c` and the first turn of `ya chat -c` start from that text, compacted to about 32 KiB as for desktop bots. The file keeps at most the last 200 turns.
 - Conversations are stored as `<YA_HOME>/cli-conversations/<hash of the directory>.json` with owner-only permissions. `/new` in `ya chat` deletes the current one; delete the folder to remove all of them.
@@ -37,7 +37,7 @@ ya ask --format markdown "Create a concise table" > answer.md
 
 - When Markdown output is redirected, the result banner goes to `stderr`.
 - The post-task feedback prompt appears only when both `stdin` and `stdout` are interactive terminals (disable explicitly with `--no-feedback`).
-- Answers stream by default in an interactive terminal, including while the model uses web search, MCP or local workspace tools. Text it writes before a tool call stays visible and is printed before that tool's approval prompt or output; the answer starts a new paragraph. ToA, pipes, and Markdown output remain buffered. Use `--stream off` to disable streaming.
+- Answers stream by default in an interactive terminal, including while the model uses web search, MCP or local workspace tools. Text it writes before a tool call stays visible and is printed before that tool's approval prompt or output; the answer starts a new paragraph. Pipes and Markdown output remain buffered. Use `--stream off` to disable streaming.
 - **Web search and page reading:** unless `--web off`, the model gets `web_search` for result titles and links and `web_fetch` to read a page. With the default `--web auto` it decides for itself whether a request needs them; `--web on` also requires at least one search; `--web off` removes both tools. `web_fetch` returns the page title and readable text, preferring the `<main>` or `<article>` element, at most 40,000 characters per call; the model passes `nextOffset` to read further. It follows up to 5 redirects, reads at most 2 MiB, gives up after 20 seconds, and accepts only text content (HTML, plain text, JSON, XML). It refuses local and private network addresses (loopback, private ranges, link-local, cloud metadata) for the URL and every redirect, checked on the address actually connected to. It does not use system proxy settings.
 - **Task plan:** every local workspace task (`--local`) also gives the model `todo_write`. For multi-step work it sends its whole checklist (at most 30 steps, each `pending`, `in_progress` or `completed`, at most one in progress), and each update is printed to `stderr` as `[Plan done/total]` followed by the steps, so the answer on `stdout` stays clean. The tool only records the plan; it reads and changes nothing and needs no approval. The list is not saved after the task.
 
@@ -59,7 +59,7 @@ ya config set reasoning-effort max
 ```
 
 - **Thinking & reasoning effort:** supports `low`, `high`, and `max` in the CLI, desktop, and saved configuration. Ya defaults to thinking off, with `high` selected when thinking is enabled. Override per request with `ya ask --thinking on --reasoning-effort low "..."`. API-key requests send `reasoning_effort`, while platform-account requests send `output_config.effort`, following DeepSeek's [thinking-mode guide](https://api-docs.deepseek.com/guides/thinking_mode/).
-- **Request timeouts:** API attempts allow up to 90 seconds for the initial response. Non-streaming attempts have a 90-second total deadline. After a streaming response starts, its 90-second idle timeout resets as data or heartbeats arrive, so an active answer can continue beyond 90 seconds. These limits apply to both API keys and platform accounts and are independent of the ToA worker timeout. Stop or `Ctrl+C` cancels the request; a failed stream is not retried after visible text has been delivered.
+- **Request timeouts:** API attempts allow up to 90 seconds for the initial response. Non-streaming attempts have a 90-second total deadline. After a streaming response starts, its 90-second idle timeout resets as data or heartbeats arrive, so an active answer can continue beyond 90 seconds. These limits apply to both API keys and platform accounts. Stop or `Ctrl+C` cancels the request; a failed stream is not retried after visible text has been delivered.
 - **Configuration storage and migration:** stored at `~/.ya/config.json` (set `YA_HOME` to choose another state directory) and compatible with earlier Python releases. Older model names (`deepseek-v4-flash`, `deepseek-v4-flash-vision-exp`, the `vision` alias, and the `deepseek-v4.1-flash` and `deepseek-v4-pro-0813` names this project briefly shipped) are normalized to the current API IDs when loaded. DeepSeek also continues to accept the two older Flash API IDs and routes them to `DeepSeek-V4.1-Flash-1017`.
 
 ## Agent skills
@@ -86,7 +86,7 @@ ya ask --local --workspace . '$meeting-notes Summarize notes/planning.md'
 
 For a shared project workflow, commit `.agents/skills/<name>/SKILL.md` at the workspace root. The CLI discovers project skills with `--local`. A desktop bot discovers them through its folder grant when folder tools are active for the task. Personal skills are available to all bots and take precedence when names match.
 
-Start a request with `$<name>` and a space to load that skill directly. For other requests, Ya gives the model the available names, scopes and short descriptions. The model can call `load_skill` to read the instructions it needs. Turns with automatic skill selection buffer the answer. Explicit skill requests can stream when other tools are off. In Tree of Agents, the coordinator can use personal skills during synthesis.
+Start a request with `$<name>` and a space to load that skill directly. For other requests, Ya gives the model the available names, scopes and short descriptions. The model can call `load_skill` to read the instructions it needs. Turns with automatic skill selection buffer the answer. Explicit skill requests can stream when other tools are off. Subagents do not get skills.
 
 Use a lowercase name of up to 64 letters, digits and single internal hyphens matching the directory name. Supply a YAML description of up to 1,024 characters and a nonempty Markdown body. Ya considers up to 32 immediate skill directories per location and skips invalid files and files over 32 KiB. Each new task picks up changes. A workspace skill can reference nearby files relative to its directory through the bot’s existing workspace tools. Applying a skill uses the task’s existing permissions and approval prompts.
 
@@ -120,7 +120,7 @@ ya ask --mcp notes --mcp issues "Compare the checklist with open issues"
 
 A task can connect up to 8 servers: repeat `--mcp` for each one. They start together, and if any of them fails to start, the others are closed and the task stops before calling the model. Together they can offer at most 128 tools. In the desktop app, reopen Ya after editing the configuration, then tick the servers under **Task options**. The selection clears when the turn starts or you switch bots. A server uses its own filesystem and network permissions, independently of a bot's folder grant. Only configure programs and endpoints you trust. Ya’s built-in workspace tools treat files named `mcp.json` as sensitive.
 
-Ya shows the server, tool name and arguments for each approval. Answer `a` to allow later calls of that same tool without asking for the rest of the task. In scripts, add `--approve-mcp` to authorize calls to the selected servers for that task. Tool results, including server-reported errors, return to the model. Ya includes text and structured data, omits binary blocks, and truncates long results. In Tree of Agents, the root coordinator can call MCP tools during synthesis. The connection closes when the task ends or is cancelled.
+Ya shows the server, tool name and arguments for each approval. Answer `a` to allow later calls of that same tool without asking for the rest of the task. In scripts, add `--approve-mcp` to authorize calls to the selected servers for that task. Tool results, including server-reported errors, return to the model. Ya includes text and structured data, omits binary blocks, and truncates long results. Subagents cannot call MCP tools. The connection closes when the task ends or is cancelled.
 
 ## Vision input
 
@@ -141,29 +141,18 @@ ya ask --image file-api-EXISTING_ID "Read this uploaded image"
   - `file-api-*` IDs are unaffected by `--image-detail`.
 - **Validation and format rules:** local files are verified by their actual file signature (magic bytes)—not their filename extension—and converted to canonical data URLs only after validation. Supported formats are **JPEG, PNG, GIF, and WebP**. Image content is allowed only with `deepseek-flash` and is placed only in the user message, as required by DeepSeek's [vision guide](https://api-docs.deepseek.com/guides/vision/) and [chat-completions schema](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/).
 - **Size and count limits:** enforces DeepSeek's limit of 600 images and 8,192 characters per external URL. A single local or data-URL image may contain at most 32 MiB; Ya conservatively caps all inline image bytes at 32 MiB total so base64 expansion and the prompt stay below the API's 48 MiB request-body limit. A `file-api-*` value must refer to an image already uploaded through DeepSeek's Files API (Ya does not upload it).
-- **Multi-request billing note:** in ToA mode, every attached image is sent to each worker and again to the root synthesis. Every tool-call round also resends the request context. The preflight shows this explicitly because DeepSeek bills image tokens on each request.
+- **Multi-request billing note:** every tool-call round resends the request context, and DeepSeek bills image tokens on each request. Subagents do not receive attached images.
 
-## Tree of Agents (ToA)
+## Subagents
 
-After the preflight, an evidence researcher and an optional risk reviewer work in parallel. They share the task's conversation, images, and one asynchronous lookup of approved relevant memory with the coordinator. The coordinator sees which roles returned evidence and synthesizes the available reports.
+When web tools or a local workspace are available, the model also gets a `task` tool. It hands a self-contained question, such as "find every caller of this function", to a subagent that works in its own context and returns only a report. This keeps long searches out of the main conversation. The model decides when to use it, so no flag or confirmation is needed.
 
-```sh
-ya ask --toa --toa-workers 2 "Evaluate this strategic decision"
-ya ask --toa --web off "Review the assumptions in this proposal"
-```
+- **Read-only:** a subagent can list, read and search workspace files, and use the web tools unless `--web off`. It cannot write, edit, move, run commands, call MCP tools or skills, or start further subagents. Before editing a file that a subagent read, the main agent must read it itself.
+- **Context:** a subagent sees the prompt written for it and the workspace's `AGENTS.md`. It does not see the conversation, long-term memory or attached images.
+- **Limits:** up to 4 subagents run at the same time, each for at most 30 tool rounds. Subagents use the same model and thinking settings as the task.
+- **Progress and cost:** progress appears on `stderr` as `[Subagent] <description>: <status>`, and in the desktop status line. Reported token usage includes completed subagents. If one fails, the main agent gets the error and can continue. Stopping the task stops its subagents.
 
-Non-interactive shells require explicit authorization for that invocation:
-
-```sh
-ya ask --toa --yes "Evaluate this strategic decision"
-```
-
-- `--local` and `--toa` cannot be combined.
-- Optional flags: `--toa-workers <1|2>` (default `2`), `--toa-token-budget <tokens>` (`1000–16000`, default `8000`), and `--toa-timeout <seconds>` (`30–180`, default `90`).
-- Workers and the coordinator inherit `--web`. With `auto`, they search when they judge it useful. With `off`, they get no web tools.
-- The CLI reports worker progress on stderr. The desktop shows the same progress in the current turn. A timeout or failure leaves the other worker running. The coordinator can still answer with the available evidence, and the desktop saves the missing role and its status with a partial answer.
-- **Cancellation:** declining the ToA preflight cancels the task, sends no API or web-search requests, and exits with code `0` (a normal user cancellation).
-- **Budget accounting:** the completion-token budget covers every tool round across the workers and the root synthesis. Each allocation reserves tokens for a final answer and caps subsequent requests at its remaining allowance. When a response omits usage, Ya conservatively charges its requested allowance. Reported usage totals all provider-reported rounds, including completed rounds of a worker that later times out.
+Subagents replace Tree of Agents: `--toa`, `--toa-workers`, `--toa-token-budget`, `--toa-timeout` and the `ya ask --yes` flag no longer exist. Saved settings and task records that contain Tree of Agents fields still load.
 
 ## Local workspace tools (`--local`)
 
@@ -229,7 +218,7 @@ ya ask --local --exec --approve --approve-commands --no-feedback "Fix the bug an
   - Commands containing terminal control characters are rejected before approval (LF and tab are allowed).
   - Commands are limited to **8,192 characters** and **50 lines**, and consecutive blank or whitespace-only lines are refused. On Windows a command must be **one line** (join steps with `&&`), because `cmd.exe /c` runs only the first line.
   - CLI approvals show the complete, unchanged command with its line count, and escape terminal control characters inside file paths and diffs visibly.
-  - `--approve-commands` approves all commands for that non-interactive invocation. `--approve` and `--yes` do **not** approve commands; interactive terminals prompt for every command. Answer `a` to run that exact command in the same directory again later in the task without asking, even with another timeout.
+  - `--approve-commands` approves all commands for that non-interactive invocation. `--approve` does **not** approve commands; interactive terminals prompt for every command. Answer `a` to run that exact command in the same directory again later in the task without asking, even with another timeout.
   - Answer `p`, when offered, to always allow commands that start with the shown words, such as `npm test` or `npm run build`, in this workspace. Anything may follow them except shell operators, redirections, variables and substitutions; such commands still ask. Ya offers no rule for flags like `node -e` or for programs such as `rm`, `sudo`, `curl` and shells. Rules also apply in non-interactive shells. They are stored in `<YA_HOME>/command-rules.json`, never in the workspace, so a cloned repository cannot bring its own; delete an entry there to revoke it. An allowed `npm test` runs whatever the project defines, including changes Ya made.
   - With `--exec`, the model also gets the branch and up to 50 changed files from `git status` at the start of each request. This runs without approval, with file-system monitors disabled, and is skipped in a repository that configures its own Git filters.
   - Library callers can pass `signal` to `runTask` to cancel local tools and pending approvals without configuring a second signal on `LocalWorkspace`.

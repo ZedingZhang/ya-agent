@@ -12,12 +12,13 @@ import { abortable, delay as waitDelay } from "./cancellation";
 import { clearAccountCredential, type DeepSeekCredential } from "./credentials";
 import { ACCOUNT_API_URL, messagesPayload, messagesReply } from "./messages";
 import { isRecord } from "./guards";
-import { CompletionBudget, sumUsage } from "./tokens";
+import { sumUsage } from "./tokens";
 
 export const API_URL = "https://api.deepseek.com/chat/completions";
 export const MAX_TOOL_CALL_ROUNDS = 6;
 export const MAX_CODING_TOOL_CALL_ROUNDS = 60;
 export const MAX_TOOL_ROUNDS_LIMIT = 500;
+export const MAX_PARALLEL_TOOL_CALLS = 4;
 export const MAX_REQUEST_ATTEMPTS = 3;
 /** Tool results kept verbatim in one tool loop before the oldest are elided. */
 export const MAX_TOOL_RESULT_CHARS = 400_000;
@@ -483,21 +484,20 @@ export class DeepSeekClient {
     toolHandlers: Record<string, ToolHandler> = {},
     maxRounds = MAX_TOOL_CALL_ROUNDS,
     signal?: AbortSignal,
-    budget?: CompletionBudget,
     onContent?: (content: string, round: number) => void,
     transcript?: ChatMessage[],
   ): Promise<ModelReply> {
     if (signal) {
       const combined = this.signal ? AbortSignal.any([this.signal, signal]) : signal;
       return new DeepSeekClient(this.apiKey, this.fetcher, this.sleep, combined)
-        .runWithTools(messages, config, maxTokens, tools, toolHandlers, maxRounds, undefined, budget, onContent, transcript);
+        .runWithTools(messages, config, maxTokens, tools, toolHandlers, maxRounds, undefined, onContent, transcript);
     }
     if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_TOOL_ROUNDS_LIMIT) {
       throw new Error(`Tool rounds must be an integer from 1 to ${MAX_TOOL_ROUNDS_LIMIT}.`);
     }
     const transientMessages = [...messages];
     try {
-      const reply = await this.toolLoop(transientMessages, config, maxTokens, tools, toolHandlers, maxRounds, budget, onContent);
+      const reply = await this.toolLoop(transientMessages, config, maxTokens, tools, toolHandlers, maxRounds, onContent);
       transientMessages.push(reply.assistantMessage);
       return withTruncationNotice(reply);
     } finally {
@@ -505,6 +505,26 @@ export class DeepSeekClient {
       const added = transientMessages.slice(messages.length);
       closeToolCalls(added);
       transcript?.push(...added);
+    }
+  }
+
+  private async runTool(call: ToolCall, toolHandlers: Record<string, ToolHandler>): Promise<string> {
+    this.signal?.throwIfAborted();
+    const handler = toolHandlers[call.function.name];
+    if (!handler) return JSON.stringify({ error: `Tool '${call.function.name}' is not available.` });
+    try {
+      const parsed = JSON.parse(call.function.arguments || "{}") as unknown;
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw new Error("Tool arguments must be a JSON object.");
+      }
+      const result = await (this.signal
+        ? handler(parsed as ToolArguments, this.signal)
+        : handler(parsed as ToolArguments));
+      this.signal?.throwIfAborted();
+      return result;
+    } catch (error) {
+      this.signal?.throwIfAborted();
+      return JSON.stringify({ error: error instanceof Error ? error.message : String(error) });
     }
   }
 
@@ -516,22 +536,16 @@ export class DeepSeekClient {
     tools: ToolDefinition[] | undefined,
     toolHandlers: Record<string, ToolHandler>,
     maxRounds: number,
-    budget?: CompletionBudget,
     onContent?: (content: string, round: number) => void,
   ): Promise<ModelReply> {
     let usage: TokenUsage = {};
-    const record = (reply: ModelReply, requested: number): ModelReply => {
-      budget?.record(reply.usage, requested);
+    const record = (reply: ModelReply): ModelReply => {
       usage = sumUsage(usage, reply.usage);
       return { ...reply, usage };
     };
-    const finalReserve = budget ? Math.max(1, Math.min(512, Math.floor(budget.limit / 4))) : 0;
     for (let round = 0; round <= maxRounds; round += 1) {
-      if (budget && tools?.length && budget.remaining <= finalReserve) break;
-      const allowance = budget ? Math.min(maxTokens, budget.remaining - (tools?.length ? finalReserve : 0)) : maxTokens;
-      if (allowance < 1) throw new DeepSeekError("Completion token budget exhausted before a final answer.");
       elideOldToolResults(transientMessages);
-      const reply = record(await this.streamTurn(transientMessages, config, allowance, tools, onContent && ((text) => onContent(text, round))), allowance);
+      const reply = record(await this.streamTurn(transientMessages, config, maxTokens, tools, onContent && ((text) => onContent(text, round))));
       if (reply.toolCalls.length === 0) return reply;
       if (round === maxRounds) break;
       if (reply.truncated) {
@@ -540,40 +554,23 @@ export class DeepSeekClient {
         continue;
       }
       transientMessages.push(reply.assistantMessage);
-      for (const call of reply.toolCalls) {
-        this.signal?.throwIfAborted();
-        let result: string;
-        const handler = toolHandlers[call.function.name];
-        if (!handler) {
-          result = JSON.stringify({ error: `Tool '${call.function.name}' is not available.` });
-        } else {
-          try {
-            const parsed = JSON.parse(call.function.arguments || "{}") as unknown;
-            if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-              throw new Error("Tool arguments must be a JSON object.");
-            }
-            result = await (this.signal
-              ? handler(parsed as ToolArguments, this.signal)
-              : handler(parsed as ToolArguments));
-            this.signal?.throwIfAborted();
-          } catch (error) {
-            this.signal?.throwIfAborted();
-            result = JSON.stringify({ error: error instanceof Error ? error.message : String(error) });
-          }
-        }
-        transientMessages.push({ role: "tool", tool_call_id: call.id, content: result });
+      const pending = [...reply.toolCalls];
+      const parallel = (call?: ToolCall): boolean => Boolean(call && toolHandlers[call.function.name]?.parallel);
+      while (pending.length) {
+        const batch = [pending.shift()!];
+        while (parallel(batch[0]) && parallel(pending[0]) && batch.length < MAX_PARALLEL_TOOL_CALLS) batch.push(pending.shift()!);
+        const results = await Promise.all(batch.map((call) => this.runTool(call, toolHandlers)));
+        batch.forEach((call, index) => transientMessages.push({ role: "tool", tool_call_id: call.id, content: results[index]! }));
       }
     }
     transientMessages.push({
       role: "user",
       content: "The tool-call budget is exhausted. Return the best final answer to the original request now without using any tools. Be concise and state uncertainty when needed.",
     });
-    const allowance = budget ? Math.min(maxTokens, budget.remaining) : maxTokens;
-    if (allowance < 1) throw new DeepSeekError("Completion token budget exhausted before a final answer.");
     elideOldToolResults(transientMessages);
     // Keep the tools the history refers to; the Messages API rejects tool blocks without them.
     const final = onContent && ((text: string): void => onContent(text, maxRounds + 1));
-    const reply = record(await this.streamTurn(transientMessages, config, allowance, tools, final, "none"), allowance);
+    const reply = record(await this.streamTurn(transientMessages, config, maxTokens, tools, final, "none"));
     if (reply.toolCalls.length === 0) return reply;
     throw new DeepSeekError(`Tool-call limit (${maxRounds} rounds) reached before a final answer.`);
   }

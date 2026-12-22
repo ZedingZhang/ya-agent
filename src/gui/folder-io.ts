@@ -1,12 +1,11 @@
 import { fork } from "node:child_process";
-import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolve, sep } from "node:path";
 import { dataHome } from "../config";
-import { applyTextEdits, textRevision } from "../edits";
-import { isSensitive, listDirectory, MAX_TEXT_BYTES, openRegularFile, readOpenedText, readRegularText, searchFiles } from "../local-files";
+import { isSensitive, listDirectory, readRegularText, searchFiles } from "../local-files";
 import type { ConfirmEdit, EditResult, ScopedFolderIO } from "../local-tools";
 import { folderPathResolver } from "./scoped-path";
-import { publishEdit } from "../publish-edit";
+import { editText, writeText } from "../publish-edit";
 import { moveInGrantedFolder, publishNewFile } from "./folder-move";
 import { FOLDER_CHECK_TIMEOUT_MS, FolderGrants, folderIdentityExecutable, nativeIdentity, type FolderGrant } from "./folder-grants";
 
@@ -148,77 +147,6 @@ async function runWorker(request: FolderRequest, signal?: AbortSignal, confirm?:
   });
 }
 
-// The worker holds the actual parent directory as its cwd across the approval.
-// Keep the original file open without truncating it until the user approves.
-export async function writeInDirectory(name: string, content: string, identityExecutable: string, check: () => void,
-  confirm: (previous?: string) => Promise<boolean>): Promise<string> {
-  let fd = lstatSync(name, { throwIfNoEntry: false }) ? openRegularFile(name, constants.O_RDWR) : undefined;
-  try {
-    const original = fd === undefined ? undefined : fstatSync(fd, { bigint: true });
-    const previous = fd === undefined ? undefined : readOpenedText(fd);
-    check();
-    if (!await confirm(previous)) return "denied";
-    const checkUnchanged = (): void => {
-      check();
-      const current = lstatSync(name, { bigint: true, throwIfNoEntry: false });
-      if (!original) {
-        if (current) throw new Error("File changed during approval. Read again before writing.");
-        return;
-      }
-      if (current && current.nlink > 1n) {
-        throw new Error("Use local_edit to replace a hard-linked file without altering its other links.");
-      }
-      if (fd === undefined || !current?.isFile() || !original.ino || current.dev !== original.dev || current.ino !== original.ino
-          || current.mode !== original.mode || current.uid !== original.uid || current.gid !== original.gid
-          || readOpenedText(fd) !== previous) {
-        throw new Error("File changed during approval. Read again before writing.");
-      }
-    };
-    checkUnchanged();
-    const metadata = original && { uid: Number(original.uid), gid: Number(original.gid), mode: Number(original.mode) };
-    publishEdit(name, content, metadata, () => {
-      checkUnchanged();
-      if (process.platform === "win32" && fd !== undefined) { closeSync(fd); fd = undefined; }
-    }, original ? undefined : (stage, dest) => publishNewFile(identityExecutable, stage, dest));
-    return "written";
-  } finally { if (fd !== undefined) closeSync(fd); }
-}
-
-async function editInDirectory(name: string, operation: Extract<Operation, { kind: "edit" }>, check: () => void, confirm: (previous: string, edit: EditPreview) => Promise<boolean>): Promise<string> {
-  const fd = openRegularFile(name);
-  let closed = false;
-  try {
-    const original = fstatSync(fd, { bigint: true });
-    const metadata = { uid: Number(original.uid), gid: Number(original.gid), mode: Number(original.mode) };
-    const previous = readOpenedText(fd);
-    if (textRevision(previous) !== operation.expectedRevision) throw new Error("File revision changed. Read again before editing.");
-    try { accessSync(name, constants.W_OK); }
-    catch { throw new Error(`Read-only files cannot be edited: ${name}. Ask the user to change its permissions.`); }
-    const edit = applyTextEdits(previous, operation.edits, MAX_TEXT_BYTES);
-    const checkUnchanged = (): void => {
-      const current = lstatSync(name, { bigint: true, throwIfNoEntry: false });
-      if (!original.ino || !current?.isFile() || current.dev !== original.dev || current.ino !== original.ino ||
-          current.mode !== original.mode || current.uid !== original.uid || current.gid !== original.gid || readOpenedText(fd) !== previous) {
-        throw new Error("File changed during approval. Read again before editing.");
-      }
-      check();
-    };
-    checkUnchanged();
-    if (!await confirm(previous, edit)) return "denied";
-    checkUnchanged();
-    publishEdit(name, edit.content, metadata, () => {
-      checkUnchanged();
-      // Windows requires the destination handle to close before replacing it.
-      // Its parent stays pinned as the worker's cwd through the rename.
-      if (process.platform === "win32") {
-        closeSync(fd);
-        closed = true;
-      }
-    });
-    return "edited";
-  } finally { if (!closed) closeSync(fd); }
-}
-
 type Mutation = Extract<Operation, { kind: "write" | "mkdir" | "edit" | "move" }>;
 
 function checkSubmittedPath(path: string): void {
@@ -251,6 +179,7 @@ async function mutate(operation: Mutation, root: string, resolvePhysical: (submi
     };
     return await moveInGrantedFolder(identityExecutable, path, destination, check, () => confirm([path, destination])) ? "moved" : "denied";
   }
+  // Hold the actual parent directory as the cwd across the approval.
   process.chdir(directory);
   const check = (): void => {
     if (resolvePath(operation.path) !== path) throw new Error("File path changed during approval.");
@@ -260,8 +189,16 @@ async function mutate(operation: Mutation, root: string, resolvePhysical: (submi
   check();
   const name = basename(path);
   switch (operation.kind) {
-    case "write": return writeInDirectory(name, operation.content, identityExecutable, check, (previous) => confirm([path], previous));
-    case "edit": return editInDirectory(name, operation, check, (previous, edit) => confirm([path], previous, edit));
+    case "write": {
+      const { approved } = await writeText(name, operation.content, check, (previous) => confirm([path], previous),
+        (stage, destination) => publishNewFile(identityExecutable, stage, destination));
+      return approved ? "written" : "denied";
+    }
+    case "edit": {
+      const { approved } = await editText(name, operation.expectedRevision, operation.edits, check,
+        (previous, content, count) => confirm([path], previous, { content, count }));
+      return approved ? "edited" : "denied";
+    }
     case "mkdir": {
       if (lstatSync(name, { throwIfNoEntry: false })) throw new Error(`Path already exists: ${path}`);
       if (!await confirm([path])) return "denied";

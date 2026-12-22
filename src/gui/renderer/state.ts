@@ -14,8 +14,7 @@ import type {
   StorageItem,
 } from "./types";
 
-export type NumericSettingsField = "toaTokenBudget" | "toaTimeout";
-export type SettingsField = "language" | "thinkingEnabled" | "stream" | NumericSettingsField;
+export type SettingsField = "language" | "thinkingEnabled" | "stream";
 
 export interface RendererStore {
   state: AppState;
@@ -48,7 +47,6 @@ export interface RendererStore {
   lastNonSettingsPage: "workspace" | "memory";
   settingsSaveQueue: Promise<void>;
   settingsSaveRevision: number;
-  numericSettingsDrafts: Set<NumericSettingsField>;
   pendingSettingsEdits: Map<SettingsField, number>;
   settingsFeedbackTimer?: number;
   aboutCopyTimer?: number;
@@ -84,7 +82,6 @@ export function createRendererStore(): RendererStore {
     lastNonSettingsPage: "workspace",
     settingsSaveQueue: Promise.resolve(),
     settingsSaveRevision: 0,
-    numericSettingsDrafts: new Set(),
     pendingSettingsEdits: new Map(),
     highlightedSearchIndex: -1,
     renderedSearchItems: [],

@@ -13,7 +13,7 @@ const TAB_KEYS: Record<SettingsTab, TextKey> = {
 };
 
 const PAGE_KEYWORDS: Array<[SettingsTab, string]> = [
-  ["general", "general interface reasoning toa preferences 常规 界面 推理"],
+  ["general", "general interface reasoning preferences 常规 界面 推理"],
   ["providers", "account api key deepseek login auth credentials 账号 密钥 开放平台 登录"],
   ["storage", "storage history cleanup delete conversations tasks audit 存储 管理 清理 历史"],
   ["shortcuts", "shortcuts keybinds keyboard hotkeys 快捷键 键盘"],
@@ -24,8 +24,6 @@ const SETTING_SPECS: Array<[id: string, tab: SettingsTab, target: string | undef
   ["setting.language", "general", "language", "language", "language locale english chinese zh-cn menu 语言 英文 中文 菜单"],
   ["setting.stream", "general", "stream", "stream", "stream streaming answers simple chat replies 流式 输出 简单回答"],
   ["setting.thinking", "general", "thinking", "thinking", "thinking reasoning extended deepseek 思考 推理"],
-  ["setting.budget", "general", "budget", "budget", "toa token budget limit workers 预算 限制 工作"],
-  ["setting.timeout", "general", "timeout", "timeout", "toa timeout seconds duration abort 超时 秒"],
   ["setting.account", "providers", "account", "deepseekAccount", "deepseek platform account oauth login sign in out 开放平台 账号 登录 退出"],
   ["setting.api-key", "providers", "api-key", "apiKey", "api key secret token deepseek_api_key password 密钥"],
   ["setting.keychain", "providers", "keychain", "keychain", "macos keychain key storage persist restart 钥匙串 保存", true],

@@ -115,7 +115,7 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
     if (task === "smoke-mcp") {
       if (!options.mcp || options.mcp.servers.join(",") !== "notes") throw new Error("Missing MCP selection.");
       const approved = await options.mcp.confirm("notes", "lookup", { topic: "release" });
-      return { content: approved ? "Approved" : "Declined", mode: "single", usage: {} };
+      return { content: approved ? "Approved" : "Declined", usage: {} };
     }
     if (task === "smoke-error") throw new Error("Expected smoke failure");
     if (task === "smoke-stream" || task === "smoke-stream-characters") {
@@ -132,7 +132,7 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
       if (!delivered) throw new Error("The live streaming chunk did not reach the running conversation.");
       const rest = markdown.slice(firstChunk.length);
       for (const chunk of task === "smoke-stream" ? [rest] : rest) options.onContent?.(chunk);
-      return { content: markdown, mode: "single", usage: {} };
+      return { content: markdown, usage: {} };
     }
     if (options.localWorkspace) {
       await options.localWorkspace.write({ path: "smoke.txt", content: "Approved smoke task" });
@@ -141,7 +141,7 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
         if (!result.results.some((hit: { path: string }) => hit.path === "smoke.txt")) throw new Error("Granted folder search failed.");
       }
     }
-    return { content: "A streamed reply.", mode: "single", usage: {} };
+    return { content: "A streamed reply.", usage: {} };
   });
   runtime.controller.setSessionApiKey("smoke-only-key");
   const originalPicker = dialog.showOpenDialog;
@@ -410,14 +410,17 @@ export async function verifyApprovalAccessibility(runtime: DesktopRuntime, windo
   }
 }
 
-export async function verifyToaProgress(runtime: DesktopRuntime, window: BrowserWindow): Promise<void> {
+export async function verifySubagentProgress(runtime: DesktopRuntime, window: BrowserWindow): Promise<void> {
   const previous = runtime.controller;
+  let delegated = false;
   const fetcher: FetchLike = async (_input, init) => {
     const payload = JSON.parse(String(init?.body));
-    if (payload.tools?.length) throw new Error("Web Off exposed tools to a ToA request.");
-    const system = String(payload.messages[0]?.content);
-    const content = system.includes("skeptical reviewer") ? "" : system.includes("root coordinator") ? "Partial synthesis" : "Evidence report";
-    return Response.json({ choices: [{ message: { content } }] });
+    if (String(payload.messages[0]?.content).includes("read-only subagent")) return Response.json({ choices: [{ message: { content: "Evidence report" } }] });
+    if (delegated) return Response.json({ choices: [{ message: { content: "Combined answer" } }] });
+    delegated = true;
+    return Response.json({ choices: [{ message: { content: "", tool_calls: [
+      { id: "one", type: "function", function: { name: "task", arguments: JSON.stringify({ description: "Gather evidence", prompt: "Find evidence" }) } },
+    ] } }] });
   };
   runtime.controller = new GuiController((apiKey, task, config, options) => runTask(apiKey, task, config, {
     ...options, clientFactory: (key, signal) => new DeepSeekClient(key, fetcher, undefined, signal),
@@ -426,35 +429,27 @@ export async function verifyToaProgress(runtime: DesktopRuntime, window: Browser
   try {
     await window.webContents.executeJavaScript(`(async () => {
       const original = currentBot;
-      const confirm = window.confirm;
       const web = element('web-mode').value;
       const bot = createBot();
       await selectBot(bot);
       const seen = [];
       const unsubscribe = bridge.onTaskEvent((event) => {
-        if (event.type === 'toa-progress') seen.push(activeAnswer?.textContent);
+        if (event.type === 'subagent') seen.push(element('app-status').textContent);
       });
       try {
-        window.confirm = () => true;
         element('local-enabled').checked = false;
-        element('toa-enabled').checked = true;
-        element('toa-workers').value = '2';
-        element('web-mode').value = 'off';
+        element('web-mode').value = 'auto';
         element('task-input').value = 'Compare options';
         await runTask();
-        if (!seen.some((text) => text?.includes(t('evidenceWorker')) && text.includes(t('working')))
-          || !seen.some((text) => text?.includes(t('synthesizing')))) throw new Error('Missing live ToA progress.');
-        const saved = (await bridge.botPage(bot.id)).turns.at(-1);
-        if (!saved.partial || saved.answer !== 'Partial synthesis' || saved.workers[1]?.status !== 'failed') {
-          throw new Error('The saved ToA turn lost its worker outcome.');
+        for (const status of ['working', 'done']) {
+          if (!seen.some((text) => text.includes(t('subagent')) && text.includes('Gather evidence') && text.includes(t(status)))) {
+            throw new Error('Missing live subagent progress: ' + JSON.stringify(seen));
+          }
         }
-        bot.turns = [saved];
-        renderBot();
-        const warning = element('timeline').querySelector('.warning')?.textContent;
-        if (!warning?.includes(t('riskWorker')) || !warning.includes(t('failed'))) throw new Error('Missing saved risk warning.');
+        if ((await bridge.botPage(bot.id)).turns.at(-1).answer !== 'Combined answer') throw new Error('The answer after a subagent was not saved.');
       } finally {
-        unsubscribe(); window.confirm = confirm;
-        element('toa-enabled').checked = false; element('web-mode').value = web;
+        unsubscribe();
+        element('web-mode').value = web;
         await selectBot(original);
       }
     })()`);
@@ -514,7 +509,6 @@ export async function verifyConversationContext(runtime: DesktopRuntime, window:
       }
       document.querySelector('#local-enabled').checked = false;
       document.querySelector('#web-mode').value = 'off';
-      document.querySelector('#toa-enabled').checked = false;
       syncWorkspaceControls();
       document.querySelector('#task-input').value = '新建一个 md 文件，内容是 Ya 的介绍';
       await runTask();
@@ -650,7 +644,7 @@ export async function verifyReloadDuringTask(runtime: DesktopRuntime, window: Br
           finished();
         }
       }
-      return { content: "Reply after reload", mode: "single", usage: {} };
+      return { content: "Reply after reload", usage: {} };
     }
   }();
   runtime.controller.setSessionApiKey("smoke-only-key");

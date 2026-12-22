@@ -18,7 +18,7 @@ import type { RunResult } from "../orchestrator";
 import { runTask } from "../service";
 import { escapeTerminalControls, formatOutput, StreamingMarkdownRenderer } from "../terminal";
 import { formatTodos, type TodoItem } from "../todos";
-import type { ChatMessage, ConversationMessage, ToaProgress } from "../types";
+import type { ChatMessage, ConversationMessage } from "../types";
 import { allowCommand, commandPrefix, commandRulesPath, isCommandAllowed } from "./command-rules";
 import { conversationDirectory, extendTranscript, loadConversation, saveConversation } from "./conversation";
 import { parseInteger, write } from "./io";
@@ -29,8 +29,6 @@ export function resolveConfig(options: AskOptions): ModelConfig {
   if (options.model) config.model = modelId(options.model);
   if (options.thinking) config.thinkingEnabled = options.thinking === "on";
   if (options.reasoningEffort) config.reasoningEffort = options.reasoningEffort;
-  if (options.toaTokenBudget !== undefined) config.toaTokenBudget = parseInteger(options.toaTokenBudget, "ToA token budget");
-  if (options.toaTimeout !== undefined) config.toaTimeout = parseInteger(options.toaTimeout, "ToA timeout");
   if (!config.thinkingEnabled && options.reasoningEffort) throw new Error("--reasoning-effort requires --thinking on.");
   config.validate();
   return config;
@@ -47,30 +45,6 @@ async function confirmAction(io: CliIo, question: string, signal?: AbortSignal, 
   return ["a", "all", "always"].includes(answer) ? "task" : ["y", "yes"].includes(answer) || alsoYes(answer);
 }
 
-export async function toaConfirm(options: AskOptions, config: ModelConfig, io: CliIo, signal?: AbortSignal): Promise<boolean> {
-  const out = io.stdout.isTTY ? io.stdout : io.stderr;
-  write(out, [
-    "\nToA preflight",
-    `  model: ${config.model}`,
-    `  thinking: ${config.thinkingEnabled ? "on" : "off"} (${config.reasoningEffort})`,
-    `  workers: ${options.toaWorkers} (${options.toaWorkers === "1" ? "evidence" : "evidence and risk"})`,
-    `  web search: ${options.web}`,
-    `  completion token budget: ${config.toaTokenBudget}`,
-    `  timeout per worker: ${config.toaTimeout}s`,
-    ...(options.image.length > 0 ? [`  images: ${options.image.length} (re-sent to every worker and the root synthesis)`] : []),
-    "",
-  ].join("\n"));
-  if (options.yes) return true;
-  if (!io.stdin.isTTY) throw new Error("--toa requires interactive confirmation or --yes in a non-interactive shell.");
-  return confirmYesNo(io, "Start ToA for this task? [y/N] ", signal);
-}
-
-function showToaProgress({ phase, workers }: ToaProgress, io: CliIo): void {
-  const detail = phase === "workers"
-    ? workers.map(({ role, status }) => `${role} ${status.replace("_", " ")}`).join(" · ")
-    : "Synthesizing worker reports";
-  write(io.stderr, `[ToA] ${detail}\n`);
-}
 
 export async function collectFeedback(result: RunResult, disabled: boolean, io: CliIo, signal?: AbortSignal): Promise<void> {
   void result;
@@ -185,7 +159,6 @@ export interface ChatSession {
 }
 
 export async function runAskCommand(task: string, options: AskOptions, io: CliIo, runtime: CliRuntime, session?: ChatSession): Promise<void> {
-  if (options.local && options.toa) throw new Error("--local and --toa cannot be used together.");
   if (options.approveMcp && !options.mcp.length) throw new Error("--approve-mcp requires --mcp <server>.");
   if (options.workspace && !options.local) throw new Error("--workspace requires --local.");
   if (options.approve && !options.local) throw new Error("--approve requires --local.");
@@ -207,8 +180,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     const turns: ConversationMessage[] = [...history, { role: "user", content: task }, { role: "assistant", content: answer }];
     if (session) {
       session.history = turns;
-      // Tree of Agents reports no transcript; its answer is what later turns can build on.
-      session.transcript = extendTranscript(earlier, transcript.length ? transcript : turns.slice(-2), turns);
+      session.transcript = extendTranscript(earlier, transcript, turns);
     }
     try {
       saveConversation(directory, turns);
@@ -222,13 +194,8 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
   const interrupt = (): void => cancellation.abort(new Error("Task cancelled by the user."));
   process.once("SIGINT", interrupt);
   try {
-    if (options.toa && !(await toaConfirm(options, config, io, cancellation.signal))) {
-      write(io.stdout.isTTY ? io.stdout : io.stderr, "ToA cancelled; nothing was sent.\n");
-      return;
-    }
     const stdoutIsTty = Boolean(io.stdout.isTTY);
     const canStream = options.stream === "auto"
-      && !options.toa
       && options.format !== "markdown"
       && stdoutIsTty;
     const renderer = canStream ? new StreamingMarkdownRenderer(!("NO_COLOR" in process.env)) : undefined;
@@ -256,16 +223,17 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
           onTodos: (todos) => { flushStream(); showTodos(todos, io); } },
       )
       : undefined;
-    if (renderer) write(io.stdout, "\n[Ya single result]\n\n");
+    if (renderer) write(io.stdout, "\n[Ya result]\n\n");
 
     const result = await runTask(apiKey, task, config, {
       history: earlier,
       transcript,
       maxToolRounds,
       webMode: options.web,
-      toa: options.toa,
-      toaWorkers: Number(options.toaWorkers),
-      onToaProgress: (progress) => showToaProgress(progress, io),
+      onSubagent: ({ description, status }) => {
+        flushStream();
+        write(io.stderr, `[Subagent] ${escapeTerminalControls(description)}: ${status}\n`);
+      },
       onContent: emit,
       localWorkspace: workspace,
       mcp: options.mcp.length ? {
@@ -295,10 +263,9 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       if (tail) write(io.stdout, `${tail}\n`);
     } else {
       const bannerStream = stdoutIsTty || options.format === "terminal" ? io.stdout : io.stderr;
-      write(bannerStream, `\n[Ya ${result.mode} result]\n\n`);
+      write(bannerStream, "\n[Ya result]\n\n");
       write(io.stdout, `${formatOutput(result.content, options.format, stdoutIsTty)}\n`);
     }
-    if (result.partial) write(io.stderr, "\n[Some ToA worker results were unavailable; the synthesis may be incomplete.]\n");
     saveTurn(result.content);
     await collectFeedback(result, !options.feedback, io, cancellation.signal);
   } finally {

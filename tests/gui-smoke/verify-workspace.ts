@@ -449,7 +449,7 @@ export async function verifyUnavailableHistory(runtime: DesktopRuntime, window: 
   runtime.controller = new GuiController(async (_key, _task, _config, options) => {
     if (options?.localWorkspace || options?.images?.length !== 1) throw new Error("Expected ordinary chat with the attached image.");
     chatCalls++;
-    return { content: "Ordinary chat reply", mode: "single", usage: {} };
+    return { content: "Ordinary chat reply", usage: {} };
   });
   runtime.controller.activeBotId = fixture.archivedId;
   runtime.controller.setSessionApiKey("smoke-only-key");
@@ -545,7 +545,7 @@ export async function verifyPendingFolderChat(runtime: DesktopRuntime, window: B
   const original = runtime.controller;
   runtime.controller = new GuiController(async (_key, _task, _config, options) => {
     if (options?.localWorkspace) throw new Error("Expected an ordinary chat.");
-    return { content: "Reply while folder is pending", mode: "single", usage: {} };
+    return { content: "Reply while folder is pending", usage: {} };
   });
   runtime.controller.setSessionApiKey("smoke-only-key");
   const { originalId, slowId } = await window.webContents.executeJavaScript(`(async () => {

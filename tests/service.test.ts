@@ -96,7 +96,7 @@ describe("conversation context in model requests", () => {
   beforeEach(() => { home = tempHome(); });
   afterEach(() => home.cleanup());
 
-  it.each(["buffered", "streaming", "local", "toa"])("includes prior turns in %s requests", async (mode) => {
+  it.each(["buffered", "streaming", "local"])("includes prior turns in %s requests", async (mode) => {
     const requests: Array<{ messages: ChatMessage[]; stream: boolean }> = [];
     const fetcher: FetchLike = async (_input, init) => {
       const payload = JSON.parse(String(init?.body));
@@ -111,21 +111,19 @@ describe("conversation context in model requests", () => {
       webMode: "off",
       onContent: mode === "streaming" ? (chunk) => chunks.push(chunk) : undefined,
       localWorkspace: mode === "local" ? new LocalWorkspace(home.path, () => false) : undefined,
-      toa: mode === "toa",
       clientFactory: (key) => new DeepSeekClient(key, fetcher),
     });
     expect(result.content).toBe("继续创建 ya.md。");
-    expect(requests).toHaveLength(mode === "toa" ? 3 : 1);
+    expect(requests).toHaveLength(1);
     for (const request of requests) {
       expect(request.messages[0]?.role).toBe("system");
       expect(request.messages.slice(1, 1 + history.length)).toEqual(history);
       expect(request.messages.at(-1)).toEqual({ role: "user", content: "继续" });
-      if (mode === "toa") expect(request).not.toHaveProperty("tools");
     }
     if (mode === "streaming") expect(chunks).toEqual(["继续创建 ya.md。"]);
   });
 
-  it("sends the same compact bot history to ToA workers and synthesis", async () => {
+  it("sends compact bot history between the profile and the task", async () => {
     const requests: ChatMessage[][] = [];
     const fetcher: FetchLike = async (_input, init) => {
       requests.push(JSON.parse(String(init?.body)).messages);
@@ -136,18 +134,16 @@ describe("conversation context in model requests", () => {
     const task = "Review the chart";
     await runTask("test-key", task, new ModelConfig(), {
       botProfile, history: [{ role: "user", content: "Archive the findings" }, { role: "assistant", content: "Earlier work. ".repeat(6_000) }, ...history],
-      toa: true, images: [...images], clientFactory: (key) => new DeepSeekClient(key, fetcher),
+      images: [...images], clientFactory: (key) => new DeepSeekClient(key, fetcher),
     });
-    expect(requests).toHaveLength(3);
-    const sharedHistory = requests[0]!.slice(2, -1);
-    expect(Buffer.byteLength(JSON.stringify(sharedHistory))).toBeLessThanOrEqual(BOT_HISTORY_BYTES);
-    expect(sharedHistory.slice(-history.length)).toEqual(history);
-    for (const [index, messages] of requests.entries()) {
-      expect(messages[0]?.role).toBe("system");
-      expect(messages[1]).toEqual({ role: "user", content: `Bot profile: ${JSON.stringify(botProfile)}` });
-      expect(messages.slice(2, index < 2 ? -1 : -2)).toEqual(sharedHistory);
-      expect(messages.at(-1)).toEqual({ role: "user", content: [{ type: "text", text: task }, ...images] });
-    }
+    expect(requests).toHaveLength(1);
+    const messages = requests[0]!;
+    const sent = messages.slice(2, -1);
+    expect(Buffer.byteLength(JSON.stringify(sent))).toBeLessThanOrEqual(BOT_HISTORY_BYTES);
+    expect(sent.slice(-history.length)).toEqual(history);
+    expect(messages[0]?.role).toBe("system");
+    expect(messages[1]).toEqual({ role: "user", content: `Bot profile: ${JSON.stringify(botProfile)}` });
+    expect(messages.at(-1)).toEqual({ role: "user", content: [{ type: "text", text: task }, ...images] });
   });
 
   it("does not carry another request's history into a run without history", async () => {
@@ -249,8 +245,6 @@ describe("durable task identity and lifecycle records", () => {
       model: "deepseek-v4-pro",
       thinkingEnabled: true,
       reasoningEffort: "max",
-      toaTokenBudget: 10_000,
-      toaTimeout: 120,
     });
     let createdSnapshot: TaskRecord | undefined;
     let inFlightSnapshot: TaskRecord | undefined;
@@ -282,10 +276,6 @@ describe("durable task identity and lifecycle records", () => {
         thinkingEnabled: true,
         reasoningEffort: "max",
         webMode: "on",
-        toa: false,
-        toaWorkers: 2,
-        toaTokenBudget: 10_000,
-        toaTimeout: 120,
         local: true,
         commandsEnabled: true,
         stream: false,
@@ -311,8 +301,6 @@ describe("durable task identity and lifecycle records", () => {
       updatedAt: completed!.updatedAt,
       endedAt: completed!.endedAt,
       completedAt: completed!.completedAt,
-      mode: "single",
-      partial: false,
     });
     expect(Date.parse(completed!.updatedAt)).toBeGreaterThanOrEqual(Date.parse(createdSnapshot!.createdAt));
     expect(completed!.endedAt).toBe(completed!.updatedAt);
@@ -389,8 +377,6 @@ describe("durable task identity and lifecycle records", () => {
         model: "deepseek-v4-pro",
         thinkingEnabled: true,
         reasoningEffort: "low",
-        toaTokenBudget: 12_000,
-        toaTimeout: 150,
       }),
       options: {
         webMode: "off",
@@ -403,8 +389,6 @@ describe("durable task identity and lifecycle records", () => {
     });
     firstProcessStore.transition(completed.id, "completed", {
       expectedRevision: 1,
-      mode: "single",
-      partial: false,
     });
 
     const active = firstProcessStore.create({
@@ -433,10 +417,6 @@ describe("durable task identity and lifecycle records", () => {
         thinkingEnabled: true,
         reasoningEffort: "low",
         webMode: "off",
-        toa: false,
-        toaWorkers: 2,
-        toaTokenBudget: 12_000,
-        toaTimeout: 150,
         local: true,
         commandsEnabled: true,
         stream: false,
@@ -449,8 +429,6 @@ describe("durable task identity and lifecycle records", () => {
       updatedAt: restoredCompleted!.updatedAt,
       endedAt: restoredCompleted!.endedAt,
       completedAt: restoredCompleted!.completedAt,
-      mode: "single",
-      partial: false,
     });
 
     expect(restoredInterrupted).toEqual({
@@ -472,6 +450,19 @@ describe("durable task identity and lifecycle records", () => {
     expect(thirdStore.list({ status: "interrupted" })).toEqual([restoredInterrupted]);
     expect(thirdStore.list({ workspace: linkedWorkspace }).map((item) => item.id)).toEqual([completed.id, active.id]);
     expect(thirdStore.list({ sessionId: "session-1" }).map((item) => item.id)).toEqual([completed.id]);
+  });
+
+  it("reads records that an earlier version wrote for Tree of Agents tasks", () => {
+    const store = new TaskStore();
+    const { id } = store.create({ objective: "Compare options" });
+    store.transition(id, "completed");
+    const file = JSON.parse(readFileSync(store.path, "utf8"));
+    Object.assign(file.tasks[0], { mode: "toa", partial: true });
+    Object.assign(file.tasks[0].options, { toa: true, toa_workers: 2, toa_token_budget: 8_000, toa_timeout: 90 });
+    writeFileSync(store.path, JSON.stringify(file));
+    const record = new TaskStore().get(id);
+    expect(record).toMatchObject({ objective: "Compare options", status: "completed" });
+    expect(JSON.stringify(record)).not.toMatch(/toa|partial/u);
   });
 
   it("retains both accepted creates and their terminal updates across independent processes", async () => {
@@ -562,7 +553,7 @@ describe("durable task identity and lifecycle records", () => {
       const [result] = await Promise.all([reply, release]);
 
       expect(result).toMatchObject({ content: "Buffered answer", providerCalls: 1 });
-      expect(observer.get(task!.id)).toMatchObject({ status: "completed", revision: 2, mode: "single" });
+      expect(observer.get(task!.id)).toMatchObject({ status: "completed", revision: 2 });
       const next = await cli.send({ action: "buffered", objective: "Next question" }, "pending");
       expect(await cli.send({ action: "release-reply" })).toMatchObject({ content: "Buffered answer", providerCalls: 1 });
       expect(observer.get(next.task!.id)).toMatchObject({ objective: "Next question", status: "completed", revision: 2 });
@@ -645,7 +636,7 @@ describe("durable task identity and lifecycle records", () => {
             workspace: process.argv[2],
             options: { local: true, commandsEnabled: true, webMode: "off" },
           });
-          store.transition(completed.id, "completed", { expectedRevision: 1, mode: "single" });
+          store.transition(completed.id, "completed", { expectedRevision: 1 });
           const running = store.create({
             objective: "Verify build in child process",
             sessionId: "session-child-2",
@@ -700,7 +691,7 @@ describe("durable task identity and lifecycle records", () => {
       const created = store.create({ objective: `Task ending in ${terminalStatus}` });
       const settled = store.transition(created.id, terminalStatus, {
         expectedRevision: 1,
-        ...(terminalStatus === "completed" ? { mode: "single" as const } : { error: `Ended as ${terminalStatus}` }),
+        ...(terminalStatus === "completed" ? {} : { error: `Ended as ${terminalStatus}` }),
       });
       expect(settled.status).toBe(terminalStatus);
       expect(settled.revision).toBe(2);
@@ -753,7 +744,7 @@ describe("durable task identity and lifecycle records", () => {
 
     // Recovery after the write fault clears can still complete the original record cleanly.
     shouldFailWrite = false;
-    const completed = store.transition(first.id, "completed", { expectedRevision: 1, mode: "single" });
+    const completed = store.transition(first.id, "completed", { expectedRevision: 1 });
     expect(completed).toMatchObject({ id: first.id, status: "completed", revision: 2 });
 
     // A write failure when creating a subsequent task also leaves the completed record intact.
@@ -810,7 +801,6 @@ describe("durable task identity and lifecycle records", () => {
       id: capturedId,
       status: "completed",
       revision: 2,
-      mode: "single",
     });
   });
 
@@ -896,7 +886,6 @@ describe("durable task identity and lifecycle records", () => {
       expect(store.get(secondResult.taskId!)).toMatchObject({ status: "completed", revision: 2 });
       const settled = store.get(createdId);
       expect(settled).toMatchObject({ status, revision: 2 });
-      if (status === "completed") expect(settled).toMatchObject({ mode: "single", partial: false });
       if (status === "failed") {
         expect(settled?.error).toBe("Provider failed using [redacted]");
         expect(readFileSync(store.path, "utf8")).not.toContain(apiKey);

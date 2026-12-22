@@ -21,10 +21,10 @@ vi.mock("electron", () => ({
 describe("GUI task event delivery", () => {
   let bridge: YaBridge;
   const options: RendererTaskOptions = {
-    task: "Update notes", webMode: "off", toa: false, toaWorkers: 1, stream: false,
+    task: "Update notes", webMode: "off", stream: false,
     local: true, imageIds: [], imageDetail: "auto",
   };
-  const result = { content: "Updated notes.", mode: "single", usage: {} };
+  const result = { content: "Updated notes.", usage: {} };
   const emit = (value: TaskTransportEvent): void => {
     for (const listener of mocks.listeners) listener({}, value);
   };

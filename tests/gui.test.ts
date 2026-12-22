@@ -101,7 +101,7 @@ describe("GUI controller", () => {
     const directory = join(folder, ".agents", "skills", "notes");
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, "SKILL.md"), "---\nname: notes\ndescription: Organize notes.\n---\nList decisions first.");
-    const runner = vi.fn<TaskRunner>(async () => ({ content: "", mode: "single", usage: {} }));
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", usage: {} }));
     const controller = new GuiController(runner);
     controller.activeBotId = "first";
     controller.setSessionApiKey("key");
@@ -121,7 +121,7 @@ describe("GUI controller", () => {
   });
 
   it("routes an external tool approval to the active task and leaves the next turn unconnected", async () => {
-    const runner = vi.fn<TaskRunner>(async () => ({ content: "", mode: "single", usage: {} }));
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", usage: {} }));
     const controller = new GuiController(runner);
     controller.setSessionApiKey("key");
     const onLocalAction = vi.fn(() => false);
@@ -342,7 +342,7 @@ describe("GUI controller", () => {
   it("requires a new grant when another directory takes the same path", async () => {
     const folder = join(home.path, "notes");
     mkdirSync(folder);
-    const runner = vi.fn<TaskRunner>(async () => ({ content: "", mode: "single", usage: {} }));
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", usage: {} }));
     const controller = new GuiController(runner);
     controller.setSessionApiKey("key");
     controller.activeBotId = "reviewer";
@@ -367,7 +367,7 @@ describe("GUI controller", () => {
     const second = join(home.path, "second");
     mkdirSync(first);
     mkdirSync(second);
-    const runner = vi.fn<TaskRunner>(async () => ({ content: "", mode: "single", usage: {} }));
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", usage: {} }));
     const controller = new GuiController(runner);
     controller.activeBotId = "bot";
     controller.setSessionApiKey("key");
@@ -449,7 +449,7 @@ describe("GUI controller", () => {
     const folder = join(home.path, "notes");
     mkdirSync(folder);
     writeFileSync(join(folder, "notes.txt"), "needle");
-    const runner = vi.fn<TaskRunner>(async () => ({ content: "", mode: "single", usage: {} }));
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", usage: {} }));
     const controller = new GuiController(runner);
     controller.activeBotId = "bot";
     controller.setSessionApiKey("key");
@@ -469,7 +469,7 @@ describe("GUI controller", () => {
     const folder = join(home.path, "notes");
     mkdirSync(folder);
     writeFileSync(join(folder, "one.txt"), "needle");
-    const runner = vi.fn<TaskRunner>(async () => ({ content: "", mode: "single", usage: {} }));
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", usage: {} }));
     const controller = new GuiController(runner);
     controller.activeBotId = "bot";
     controller.setSessionApiKey("key");
@@ -714,7 +714,7 @@ describe("GUI controller", () => {
   });
 
   it("keeps folder grants private when the user selects the Ya data directory", async () => {
-    const runner = vi.fn<TaskRunner>(async () => ({ content: "", mode: "single", usage: {} }));
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", usage: {} }));
     const controller = new GuiController(runner);
     controller.setSessionApiKey("key");
     controller.activeBotId = "bot";
@@ -739,7 +739,7 @@ describe("GUI controller", () => {
     let usedCredential: unknown;
     const controller = new GuiController(async (credential) => {
       usedCredential = credential;
-      return { content: "Account answer", mode: "single", usage: {} };
+      return { content: "Account answer", usage: {} };
     });
     controller.setSessionApiKey("session-key");
     saveAccountCredential(account);
@@ -752,13 +752,11 @@ describe("GUI controller", () => {
 
   it.each(["low", "high", "max"] as const)("persists %s workspace reasoning effort without changing settings-owned values", (reasoningEffort) => {
     const controller = new GuiController();
-    controller.saveModelConfig(new ModelConfig({ thinkingEnabled: true, toaTokenBudget: 6_000, toaTimeout: 120 }));
+    controller.saveModelConfig(new ModelConfig({ thinkingEnabled: true }));
     controller.saveWorkspaceModelSelection({ field: "reasoningEffort", reasoningEffort });
     expect(loadConfig()).toEqual(new ModelConfig({
       reasoningEffort,
       thinkingEnabled: true,
-      toaTokenBudget: 6_000,
-      toaTimeout: 120,
     }));
   });
 
@@ -768,8 +766,6 @@ describe("GUI controller", () => {
       model: "deepseek-flash",
       thinkingEnabled: true,
       reasoningEffort: "max",
-      toaTokenBudget: 12_000,
-      toaTimeout: 150,
     });
     saveConfig(cliConfig);
 
@@ -782,7 +778,7 @@ describe("GUI controller", () => {
 
   it("keeps a CLI-chosen model when the open workspace changes only reasoning effort", () => {
     const controller = new GuiController();
-    saveConfig(new ModelConfig({ model: "deepseek-v4-pro", thinkingEnabled: true, toaTokenBudget: 5_000, toaTimeout: 60 }));
+    saveConfig(new ModelConfig({ model: "deepseek-v4-pro", thinkingEnabled: true }));
 
     controller.saveWorkspaceModelSelection({ field: "reasoningEffort", reasoningEffort: "low" });
 
@@ -790,8 +786,6 @@ describe("GUI controller", () => {
       model: "deepseek-v4-pro",
       thinkingEnabled: true,
       reasoningEffort: "low",
-      toaTokenBudget: 5_000,
-      toaTimeout: 60,
     });
     expect(loadConfig()).toEqual(expected);
     expect(controller.config).toEqual(expected);
@@ -811,21 +805,11 @@ describe("GUI controller", () => {
     expect(loadConfig()).toEqual(saved);
   });
 
-  it("streams every task except ToA, including local and MCP tool loops", () => {
-    const controller = new GuiController();
-    expect(controller.canStream({ task: "Explain recursion" })).toBe(true);
-    expect(controller.canStream({ task: "latest news", webMode: "on" })).toBe(true);
-    expect(controller.canStream({ task: "Explain recursion", toa: true })).toBe(false);
-    expect(controller.canStream({ task: "Explain recursion", local: true })).toBe(true);
-    expect(controller.canStream({ task: "Explain recursion", mcpServers: ["notes"] })).toBe(true);
-    expect(controller.canStream({ task: "Explain recursion", stream: false })).toBe(false);
-  });
-
   it("passes callbacks and a confined workspace to the shared task service", async () => {
     const calls: Parameters<TaskRunner>[] = [];
     const runner: TaskRunner = async (...arguments_) => {
       calls.push(arguments_);
-      return { content: "answer", mode: "single", usage: {} };
+      return { content: "answer", usage: {} };
     };
     const workspace = join(home.path, "workspace");
     mkdirSync(workspace);
@@ -865,7 +849,7 @@ describe("GUI controller", () => {
     const second = join(home.path, "second");
     mkdirSync(first);
     mkdirSync(second);
-    const runner = vi.fn<TaskRunner>(async () => ({ content: "", mode: "single", usage: {} }));
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", usage: {} }));
     const loadPath = vi.fn(async () => undefined);
     const controller = new GuiController(runner, loadPath);
     controller.setSessionApiKey("key");
@@ -897,7 +881,7 @@ describe("GUI controller", () => {
     const original = join(home.path, "outside.txt");
     writeFileSync(original, "original");
     linkSync(original, join(folder, "linked.txt"));
-    const runner = vi.fn<TaskRunner>(async () => ({ content: "", mode: "single", usage: {} }));
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", usage: {} }));
     const controller = new GuiController(runner);
     controller.setSessionApiKey("key");
     controller.activeBotId = "bot";
@@ -908,17 +892,17 @@ describe("GUI controller", () => {
     expect(readFileSync(original, "utf8")).toBe("original");
   });
 
-  it("passes a stream callback to single-agent tasks, web search included, but not to ToA", async () => {
+  it("passes a stream callback unless streaming is off", async () => {
     const calls: Parameters<TaskRunner>[] = [];
     const runner: TaskRunner = async (...arguments_) => {
       calls.push(arguments_);
-      return { content: "answer", mode: "single", usage: {} };
+      return { content: "answer", usage: {} };
     };
     const controller = new GuiController(runner);
     controller.setSessionApiKey("key");
     await controller.run({ task: "Explain recursion" }, { onContent: () => undefined });
     await controller.run({ task: "latest news", webMode: "on" }, { onContent: () => undefined });
-    await controller.run({ task: "Compare options", toa: true }, { onContent: () => undefined });
+    await controller.run({ task: "Compare options", stream: false }, { onContent: () => undefined });
     expect(calls[0]![3]!.onContent).toBeTypeOf("function");
     expect(calls[1]![3]!.onContent).toBeTypeOf("function");
     expect(calls[2]![3]!.onContent).toBeUndefined();
@@ -928,7 +912,7 @@ describe("GUI controller", () => {
     const calls: Parameters<TaskRunner>[] = [];
     const runner: TaskRunner = async (...arguments_) => {
       calls.push(arguments_);
-      return { content: "answer", mode: "single", usage: {} };
+      return { content: "answer", usage: {} };
     };
     const images: UserImageContentPart[] = [{
       type: "image_url",
@@ -945,7 +929,7 @@ describe("GUI controller", () => {
     const calls: Parameters<TaskRunner>[] = [];
     const controller = new GuiController(async (...arguments_) => {
       calls.push(arguments_);
-      return { content: "Creating ya.md", mode: "single", usage: {} };
+      return { content: "Creating ya.md", usage: {} };
     });
     const key = vi.spyOn(controller, "apiKey").mockReturnValue(undefined);
     await expect(controller.run({ task: "Create ya.md" })).rejects.toThrow("Sign in to DeepSeek or add an API key");
@@ -960,16 +944,15 @@ describe("GUI controller", () => {
     expect(calls[1]?.[3]?.history).toBeUndefined();
   });
 
-  it("rejects local plus ToA and missing local workspaces", async () => {
-    const controller = new GuiController(async () => ({ content: "", mode: "single", usage: {} }));
+  it("rejects missing local workspaces", async () => {
+    const controller = new GuiController(async () => ({ content: "", usage: {} }));
     controller.setSessionApiKey("key");
-    await expect(controller.run({ task: "test", toa: true, local: true })).rejects.toThrow(/cannot be used/u);
     controller.activeBotId = "bot";
     await expect(controller.run({ task: "test", sessionId: "bot", local: true })).rejects.toThrow(/Folder access has changed/u);
   });
 
   it("uses only the active workspace even if a task supplies an arbitrary path", async () => {
-    const runner = vi.fn<TaskRunner>(async () => ({ content: "", mode: "single", usage: {} }));
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", usage: {} }));
     const controller = new GuiController(runner);
     controller.setSessionApiKey("key");
     const selected = join(home.path, "selected");

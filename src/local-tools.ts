@@ -52,6 +52,8 @@ export interface LocalWorkspaceOptions<Scope extends ScopedFolderIO | undefined 
   assertPreviewAccess?: () => void;
   searchFolder?: (relativeDirectory: string, query: string, regex: boolean) => string;
   commandsEnabled?: boolean;
+  /** Offers only the tools that list, read and search. */
+  readOnly?: boolean;
   signal?: AbortSignal;
   onCommandEvent?: (event: CommandEvent) => void;
   onFileChange?: (change: FileChange) => void;

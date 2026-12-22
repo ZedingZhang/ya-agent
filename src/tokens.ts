@@ -21,24 +21,3 @@ export function sumUsage(...usages: TokenUsage[]): TokenUsage {
   }
   return Object.fromEntries(totals);
 }
-
-/** One allocation of the total ToA budget, shared by every request in its tool loop. */
-export class CompletionBudget {
-  remaining: number;
-  usage: TokenUsage = {};
-
-  constructor(readonly limit: number) {
-    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Completion budget must be a positive integer.");
-    this.remaining = limit;
-  }
-
-  record(usage: TokenUsage, requested: number): void {
-    this.usage = sumUsage(this.usage, usage);
-    const reported = usage.completion_tokens ?? usage.output_tokens;
-    // Missing usage must not make the limit unenforceable. Reserve the entire
-    // request allowance conservatively, without inventing reported usage.
-    const charged = typeof reported === "number" && Number.isSafeInteger(reported) && reported >= 0
-      ? reported : requested;
-    this.remaining = Math.max(0, this.remaining - charged);
-  }
-}

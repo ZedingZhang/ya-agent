@@ -100,8 +100,6 @@ export async function verifySettingsExperience(runtime: DesktopRuntime, window: 
     model: runtime.controller.config.model,
     reasoningEffort: runtime.controller.config.reasoningEffort,
     thinkingEnabled: runtime.controller.config.thinkingEnabled,
-    toaTokenBudget: runtime.controller.config.toaTokenBudget,
-    toaTimeout: runtime.controller.config.toaTimeout,
   });
   const originalLanguage = runtime.controller.language;
   const originalStream = runtime.controller.stream;
@@ -149,38 +147,9 @@ export async function verifySettingsExperience(runtime: DesktopRuntime, window: 
       await settingsSaveQueue;
       if ((await bridge.state()).config.thinkingEnabled !== !initialThinking) return 'autosave-thinking';
 
-      element('setting-budget').value = '500';
-      element('setting-budget').dispatchEvent(new Event('change'));
-      await settingsSaveQueue;
-      if (element('setting-budget').getAttribute('aria-invalid') !== 'true'
-        || element('setting-budget-error').hidden
-        || (await bridge.state()).config.toaTokenBudget === 500) return 'invalid-budget';
-
       element('setting-stream').click();
       await settingsSaveQueue;
-      if ((await bridge.state()).stream !== initialStream || element('setting-budget').getAttribute('aria-invalid') !== 'true') {
-        return 'unrelated-save-with-invalid-budget';
-      }
-
-      element('setting-budget').value = '6000';
-      element('setting-budget').dispatchEvent(new Event('input'));
-      element('setting-budget').dispatchEvent(new Event('change'));
-      await settingsSaveQueue;
-      if (element('setting-budget').getAttribute('aria-invalid') !== 'false'
-        || !element('setting-budget-error').hidden
-        || (await bridge.state()).config.toaTokenBudget !== 6000) return 'valid-budget';
-
-      element('setting-timeout').value = '999';
-      element('setting-timeout').dispatchEvent(new Event('change'));
-      await settingsSaveQueue;
-      if (element('setting-timeout').getAttribute('aria-invalid') !== 'true' || element('setting-timeout-error').hidden) {
-        return 'invalid-timeout';
-      }
-      element('setting-timeout').value = '120';
-      element('setting-timeout').dispatchEvent(new Event('input'));
-      element('setting-timeout').dispatchEvent(new Event('change'));
-      await settingsSaveQueue;
-      if ((await bridge.state()).config.toaTimeout !== 120) return 'valid-timeout';
+      if ((await bridge.state()).stream !== initialStream) return 'autosave-stream-back';
 
       selectSettingsTab('providers');
       const keyInput = element('setting-api-key');
@@ -204,14 +173,14 @@ export async function verifySettingsExperience(runtime: DesktopRuntime, window: 
       if (keyInput.value !== '' || !saveBtn.disabled || !(await bridge.state()).hasApiKey) return 'explicit-key-save';
 
       const search = element('settings-search');
-      search.value = '超时';
+      search.value = '流式';
       search.dispatchEvent(new Event('input'));
-      if (element('settings-search-results').hidden || !element('settings-search-results').textContent.includes('ToA')) {
+      if (element('settings-search-results').hidden || !element('settings-search-results').textContent.includes('流式输出回答')) {
         return 'search-zh';
       }
       search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       if (activeSettingsTab !== 'general'
-        || document.querySelector('[data-setting-id="timeout"]').getAttribute('data-search-target') !== 'row') {
+        || document.querySelector('[data-setting-id="stream"]').getAttribute('data-search-target') !== 'row') {
         return 'search-reveal';
       }
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));

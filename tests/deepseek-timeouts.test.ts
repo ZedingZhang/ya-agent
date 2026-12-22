@@ -27,7 +27,7 @@ describe.each([
     vi.useRealTimers();
   });
 
-  const config = () => new ModelConfig({ toaTimeout: 30 });
+  const config = () => new ModelConfig();
   const sleep = vi.fn(async () => undefined);
 
   function exchange(headerDelay = 0) {
