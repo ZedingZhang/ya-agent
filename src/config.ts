@@ -18,7 +18,7 @@ export function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === "string" && REASONING_EFFORTS.includes(value as ReasoningEffort);
 }
 
-/** V4.1-Flash-1017 is served as deepseek-flash with native vision; pro is text-only. */
+/** V4.1-Flash-1214 is served as deepseek-flash with native vision; pro is text-only. */
 const VISION_MODELS: readonly ModelId[] = [VALID_MODELS.flash];
 
 /** Names retired by the V4.1 line-up, still resolved so existing configuration keeps loading. */

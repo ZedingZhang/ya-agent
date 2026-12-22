@@ -41,7 +41,7 @@ export async function verifyRenderer(window: BrowserWindow): Promise<void> {
     const workspaceActive = document.querySelector('#page-workspace')?.classList.contains('active') === true;
     const model = document.querySelector('#task-model');
     const reasoning = document.querySelector('#task-reasoning');
-    const visionOption = document.querySelector('#task-model option[value="deepseek-flash"]')?.textContent === 'DeepSeek-V4.1-Flash-1017';
+    const visionOption = document.querySelector('#task-model option[value="deepseek-flash"]')?.textContent === 'DeepSeek-V4.1-Flash-1214';
     const imagePicker = document.querySelector('#choose-images') !== null;
     const workspaceControls = model instanceof HTMLSelectElement && !model.disabled && model.value !== ''
       && reasoning instanceof HTMLSelectElement && !reasoning.disabled && reasoning.value !== ''

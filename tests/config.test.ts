@@ -113,7 +113,7 @@ describe("configuration", () => {
     expect(loadConfig).toThrow(/Only deepseek/u);
   });
 
-  it("treats V4.1-Flash-1017 as the vision model and keeps pro text-only", () => {
+  it("treats V4.1-Flash-1214 as the vision model and keeps pro text-only", () => {
     const flash = "deepseek-flash";
     expect(modelId("flash")).toBe(flash);
     expect(modelId("vision")).toBe(flash);
