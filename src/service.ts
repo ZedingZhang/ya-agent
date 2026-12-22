@@ -24,7 +24,7 @@ import {
   type TaskStoreOptions,
   type TransitionTaskInput,
 } from "./tasks";
-import type { BotProfile, ConversationMessage, ToaProgress, ToolHandler, UserImageContentPart, WebMode } from "./types";
+import type { BotProfile, ChatMessage, ConversationMessage, ToaProgress, ToolHandler, UserImageContentPart, WebMode } from "./types";
 import { search } from "./web";
 import type { DeepSeekCredential } from "./credentials";
 
@@ -53,7 +53,12 @@ export type {
 export interface RunTaskOptions {
   sessionId?: string;
   botProfile?: BotProfile;
-  history?: ConversationMessage[];
+  /** Earlier turns. Without a bot profile they can include tool calls and results from `transcript`. */
+  history?: ChatMessage[];
+  /** Receives every message this turn adds, also when the task fails or is cancelled. Not used by Tree of Agents. */
+  transcript?: ChatMessage[];
+  /** Tool rounds before Ya asks for a final answer (default: 60 with a workspace, otherwise 6). */
+  maxToolRounds?: number;
   memoryQuery?: string;
   webMode?: WebMode;
   toa?: boolean;
@@ -150,10 +155,11 @@ export async function runTask(
     const client = options.clientFactory?.(apiKey, options.signal) ?? new DeepSeekClient(apiKey, undefined, undefined, options.signal);
     const webSearch: ToolHandler = options.webSearch ?? ((arguments_, signal) => search(arguments_, undefined, undefined, signal ?? options.signal));
     // The desktop compacts its SQLite transcript in the main process. Direct callers can supply a full history.
+    const dialogue = history as ConversationMessage[];
     const context = options.botProfile ? {
       botProfile: options.botProfile,
-      history: compactBotHistory(history, task),
-      memoryQuery: options.memoryQuery ?? historyRecallQuery(task, history),
+      history: compactBotHistory(dialogue, task),
+      memoryQuery: options.memoryQuery ?? historyRecallQuery(task, dialogue),
     } : history;
     const mcp = mcpServers.length ? await connectMcpServers(mcpServers, options.mcp!.confirm, options.signal, options.mcp!.fetch) : undefined;
     try {
@@ -162,7 +168,8 @@ export async function runTask(
             webMode: options.webMode, onProgress: options.onToaProgress, mcp,
           })
         : await singleAgent(client, task, config, options.webMode ?? "auto", options.onContent,
-            localWorkspace, webSearch, images, context, options.signal, mcp);
+            localWorkspace, webSearch, images, context, options.signal, mcp,
+            { maxToolRounds: options.maxToolRounds, transcript: options.transcript });
     } finally {
       await mcp?.close();
     }

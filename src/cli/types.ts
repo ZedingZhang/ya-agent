@@ -63,6 +63,7 @@ export interface AskOptions {
   image: string[];
   imageDetail: ImageDetail;
   continue?: boolean;
+  maxRounds?: string;
 }
 
 export interface HistoryClearOptions {

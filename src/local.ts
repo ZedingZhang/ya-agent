@@ -46,6 +46,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   readonly onActivity?: LocalActivityObserver;
   readonly commandResults: CommandResult[] = [];
   private readonly taskApprovals: Set<string>;
+  private readonly revisions: Map<string, string>;
 
   constructor(root: string, confirm: LocalConfirmation, onActivity?: LocalActivityObserver, private readonly options: LocalWorkspaceOptions<Scope> = {}) {
     const expanded = resolve(expandHome(root));
@@ -60,6 +61,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     this.confirm = confirm;
     this.onActivity = onActivity;
     this.taskApprovals = options.taskApprovals ?? new Set();
+    this.revisions = options.revisions ?? new Map();
   }
 
   get folderScoped(): boolean { return Boolean(this.options.scopedFolder); }
@@ -72,6 +74,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     return new LocalWorkspace(this.root, this.confirm, this.onActivity, {
       ...this.options,
       taskApprovals: this.taskApprovals,
+      revisions: this.revisions,
       signal: this.options.signal ? AbortSignal.any([this.options.signal, signal]) : signal,
     });
   }
@@ -146,6 +149,13 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     return candidate;
   }
 
+  /** Lets local_edit check for changes since the model last saw a file, without the model repeating its revision. */
+  private remember(content: string, ...paths: string[]): string {
+    const revision = textRevision(content);
+    for (const path of paths) this.revisions.set(path, revision);
+    return revision;
+  }
+
   private scopedPath(path: string): string {
     const rel = this.relativePath(path);
     return resolve(this.root, rel) === path && !outsideWorkspace(rel) ? rel : path;
@@ -187,7 +197,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     this.options.signal?.throwIfAborted();
     this.options.assertAccess?.();
     // The user can extend an approval to the rest of the task: any file change, or the same command in the same directory.
-    const key = action.operation === "run" ? `run\0${action.paths[0]}\0${action.summary}` : "files";
+    const key = action.operation === "run" ? `run\0${action.paths[0]}\0${action.command}` : "files";
     if (this.taskApprovals.has(key)) return true;
     const approved = await abortable(Promise.resolve(this.confirm(action)), this.options.signal);
     this.options.signal?.throwIfAborted();
@@ -270,7 +280,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       const directory = typeof checked === "string" ? checked : await checked;
       const lineCount = command.split("\n").length;
       const action: LocalAction = {
-        operation: "run", paths: [cwd],
+        operation: "run", paths: [cwd], command,
         summary: `Run command (${lineCount} ${lineCount === 1 ? "line" : "lines"}):\n${command}\nDirectory: ${cwd}\nTimeout: ${timeout}s\nRuns with your account permissions and can modify files or access the network.`,
       };
       if (!(await this.confirmed(action))) {
@@ -349,13 +359,14 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   read(arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string>;
   read(arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string> {
     let path = this.resolveInput(arguments_.path);
+    const requested = path;
     if (isSensitive(path)) throw new Error("Reading sensitive files is blocked in local mode.");
     const range = readWindowOptions(arguments_.offset, arguments_.limit);
     const finish = (content: string): string => {
       this.activity("read", [path], "success");
       this.options.assertAccess?.();
       // The revision always covers the whole file, so local_edit works after a partial read.
-      return JSON.stringify({ path: this.relativePath(path), ...readWindow(content, range), revision: textRevision(content) });
+      return JSON.stringify({ path: this.relativePath(path), ...readWindow(content, range), revision: this.remember(content, requested, path) });
     };
     return this.options.scopedFolder
       ? this.options.scopedFolder.read(this.scopedPath(path), this.operationSignal(signal),
@@ -446,6 +457,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
 
   private async applyWrite(arguments_: ToolArguments): Promise<string> {
     let path = this.resolveInput(arguments_.path);
+    const requested = path;
     const content = arguments_.content;
     if (typeof content !== "string") throw new Error("Text content is required.");
     const { approved, previous, cleanupWarning } = await this.runAudited<{
@@ -455,10 +467,10 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     }>("write", () => [path], async () => {
       if (isSensitive(path)) throw new Error("Writing sensitive files is blocked in local mode.");
       if (Buffer.byteLength(content, "utf8") > MAX_TEXT_BYTES) throw new Error("Text content larger than 1 MiB cannot be written.");
-      const confirm = async (prior?: string, resolved?: string): Promise<boolean> => {
+      const confirm = async (prior?: string, resolved?: string, newFolder?: string): Promise<boolean> => {
         if (resolved !== undefined) path = this.approvalPath(resolved);
         const action: LocalAction = prior === undefined
-          ? { operation: "write", paths: [path], summary: `Create text file: ${path}` }
+          ? { operation: "write", paths: [path], summary: `Create text file: ${path}${newFolder ? `\nCreate missing folder: ${newFolder}` : ""}` }
           : { operation: "write", paths: [path], summary: `Replace text file: ${path}`, diff: limitedDiff(path, prior, content) };
         const ok = await this.confirmed(action);
         if (ok && !this.options.scopedFolder && (this.resolveInput(arguments_.path) !== path || this.resolveInput(path) !== path)) {
@@ -470,6 +482,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         ? await this.options.scopedFolder.write(this.scopedPath(path), content, confirm, this.options.signal)
         : await this.writeUnscoped(path, arguments_.path, content, confirm);
     });
+    if (approved) this.remember(content, requested, path);
     const changeId = approved ? this.fileChanged(path, previous, content, "write") : undefined;
     return this.finishMutation(
       "write",
@@ -486,12 +499,15 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     path: string,
     input: unknown,
     content: string,
-    confirm: (previous?: string, resolved?: string) => Promise<boolean>,
+    confirm: (previous?: string, resolved?: string, newFolder?: string) => Promise<boolean>,
   ): Promise<{ approved: boolean; previous?: string; cleanupWarning?: string }> {
     if (existsSync(path) && statSync(path).isDirectory()) throw new Error(`Path is a directory: ${path}`);
-    if (!existsSync(dirname(path)) || !statSync(dirname(path)).isDirectory()) {
-      throw new Error("Parent directory does not exist; create it first.");
-    }
+    const folder = dirname(path);
+    const missing: string[] = [];
+    let parent = folder;
+    for (; !existsSync(parent); parent = dirname(parent)) missing.push(parent);
+    if (!statSync(parent).isDirectory()) throw new Error(`Parent path is not a directory: ${parent}`);
+    if (missing.some(isSensitive)) throw new Error("Creating sensitive directories is blocked in local mode.");
     const existing = lstatSync(path, { throwIfNoEntry: false });
     const identity = existing ? statSync(path, { bigint: true }) : undefined;
     if (identity) {
@@ -508,7 +524,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       }
     }
     const previous = identity ? readText(path) : undefined;
-    const approved = await confirm(previous);
+    const approved = await confirm(previous, undefined, missing[0]);
     if (!approved) return { approved: false, previous };
     const checkUnchanged = (): void => {
       if (this.resolveInput(input) !== path || this.resolveInput(path) !== path) {
@@ -530,6 +546,8 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       }
     };
     checkUnchanged();
+    // publishEdit checks the resolved path again before it writes into a new folder.
+    if (missing.length) mkdirSync(folder, { recursive: true });
     const metadata = identity && { uid: Number(identity.uid), gid: Number(identity.gid), mode: Number(identity.mode) };
     // Preserve exclusive creation for new files so a concurrent writer is never overwritten.
     const { cleanupWarning } = identity
@@ -544,10 +562,11 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
 
   private async applyEdit(arguments_: ToolArguments): Promise<string> {
     let path = this.resolveInput(arguments_.path);
+    const requested = path;
     const { approved, previous, content, count } = await this.runAudited("edit", () => [path], async () => {
-      const revision = arguments_.expected_revision;
+      const revision = arguments_.expected_revision ?? this.revisions.get(requested);
       if (typeof revision !== "string" || !/^[a-f0-9]{64}$/u.test(revision)) {
-        throw new Error("expected_revision must be the revision returned by local_read, local_write or local_edit.");
+        throw new Error("Read the file with local_read before editing it.");
       }
       const confirm: ConfirmEdit = (prior, next, replacements, resolved) => {
         path = this.approvalPath(resolved);
@@ -560,6 +579,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         ? await this.options.scopedFolder.edit(this.scopedPath(path), revision, arguments_.edits, confirm, this.options.signal)
         : await this.editUnscoped(path, arguments_.path, revision, arguments_.edits, confirm);
     });
+    if (approved) this.remember(content, requested, path);
     const changeId = approved ? this.fileChanged(path, previous, content, "edit") : undefined;
     return this.finishMutation("edit", [path], approved,
       { path: this.relativePath(path), applied_edits: count, revision: textRevision(content) }, { replacements: count }, changeId);

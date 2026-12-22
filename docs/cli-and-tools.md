@@ -22,9 +22,10 @@ ya ask -c "Shorten them to five bullets"
 ya chat --local --exec   # interactive; type /new to start over, /exit or Ctrl+D to quit
 ```
 
-- Each successful `ya ask` saves its turn as the conversation for the current directory (the `--workspace` root with `--local`). Without `-c/--continue`, a new conversation replaces the previous one. With it, earlier turns are sent as history.
+- Each `ya ask` that reaches an answer, or stops after the model has started working, saves its turn as the conversation for the current directory (the `--workspace` root with `--local`). Without `-c/--continue`, a new conversation replaces the previous one. With it, earlier turns are sent as history.
 - `ya chat` takes the same options as `ya ask` and needs an interactive terminal. Every message runs as one `ya ask --continue` turn, so local tools, approvals, web, MCP and ToA work the same way. Ctrl+C cancels the running turn; at the message prompt it quits. `ya chat -c` resumes the saved conversation. The post-answer memory feedback prompt is skipped in chat.
-- History is the text of your messages and Ya’s answers, not tool output or images. The most recent turns are compacted to about 32 KiB before sending, as for desktop bots. The file keeps at most the last 200 turns.
+- Within one `ya chat` session, later turns also see earlier tool calls and their results, including those of a turn that failed or that you cancelled with Ctrl+C, so “continue” picks up where it stopped. This record stays in memory. Past about 600,000 characters, Ya first removes old tool results and then replaces the oldest turns with their compacted text.
+- The saved file holds only the text of your messages and Ya’s answers, not tool output or images. `ya ask -c` and the first turn of `ya chat -c` start from that text, compacted to about 32 KiB as for desktop bots. The file keeps at most the last 200 turns.
 - Conversations are stored as `<YA_HOME>/cli-conversations/<hash of the directory>.json` with owner-only permissions. `/new` in `ya chat` deletes the current one; delete the folder to remove all of them.
 
 Interactive terminals render Ya's common Markdown subset. Redirected output preserves raw Markdown for scripts and files:
@@ -177,13 +178,13 @@ The tool set can:
 - list directories;
 - read and search bounded UTF-8 text;
 - create one directory at a time;
-- create or replace text files (`local_write`);
+- create or replace text files (`local_write`), including missing parent folders, which the approval shows;
 - edit existing files with revision-checked, exact replacements (`local_edit`);
 - move or rename files and directories.
 
-The file tools **cannot delete files**. Every change displays an absolute path and requires approval (unified diffs are capped at 200 lines). At the prompt, answer `a` to apply this and every later file change of the same task without asking again. In a non-interactive shell, file changes are denied unless the invocation includes `--approve`.
+The file tools **cannot delete files**. Every change displays an absolute path and requires approval (unified diffs are capped at 200 lines). At the prompt, answer `a` to apply this and every later file change of the same task without asking again. `--approve` applies all file changes of the invocation without asking and still prints each diff. In a non-interactive shell, file changes are denied without it.
 
-**Project instructions:** when a task has workspace tools (`--local` in the CLI, or a desktop folder grant), Ya reads `AGENTS.md` and then `CLAUDE.md` from the workspace root and gives them to the model next to your request. A `CLAUDE.md` identical to `AGENTS.md` is included once. Together they are capped at 32 KiB; the model can read the rest with `local_read`. Files are read through the same grant and sensitive-file rules as other reads. Only the workspace root is checked. The instructions guide conventions, commands and style; they cannot change permissions or approvals.
+**Project instructions:** when a task has workspace tools (`--local` in the CLI, or a desktop folder grant), Ya reads `AGENTS.md` and then `CLAUDE.md` from the workspace root and gives them to the model before the conversation. A `CLAUDE.md` identical to `AGENTS.md` is included once. Together they are capped at 32 KiB; the model can read the rest with `local_read`. Files are read through the same grant and sensitive-file rules as other reads. Only the workspace root is checked. The instructions guide conventions, commands and style; they cannot change permissions or approvals.
 
 ### Confinement, search, and audit logs
 
@@ -202,9 +203,9 @@ ya audit clear --yes  # required in a non-interactive shell
 
 For existing files, Ya prefers `local_edit`:
 
-- `local_read` returns exact content and a SHA-256 `revision`, which the edit submits as `expected_revision` alongside 1–100 `{old_text, new_text}` replacements. `local_write` and `local_edit` also return the new file's revision, so the model can edit a file it just wrote or edited without reading it again.
+- An edit holds 1–100 `{old_text, new_text}` replacements. Ya remembers the SHA-256 `revision` of each file the model read, wrote or edited, and rejects an edit if the file has changed since or was never read. Library callers can still pass `expected_revision` themselves.
 - One `local_read` returns at most **2,000 lines** or **256 KiB**. A partial result adds `startLine`, `endLine`, `totalLines`, and `truncated`; the model reads further with `offset` (first line, from 1) and `limit` (line count). The `revision` always covers the whole file, so an edit can follow a partial read.
-- Each non-empty `old_text` must match **exactly once** in the original file; ambiguous, missing, or overlapping matches reject the whole batch before approval. Use surrounding context for insertion and an empty `new_text` for deletion. No fuzzy matching or newline normalization is performed.
+- Each non-empty `old_text` must match **exactly once** in the original file; ambiguous, missing, or overlapping matches reject the whole batch before approval. Use surrounding context for insertion and an empty `new_text` for deletion. There is no fuzzy matching. The one exception is line endings: in a file that uses CRLF throughout, an edit written with LF is applied as CRLF.
 - Approval shows the resulting diff. After approval, the tool rechecks the path, file identity, permissions, and content before publishing through a same-directory atomic rename. Conflicts require a fresh read and new edits.
 - Read-only files are refused (because rename requires only directory write permission and would otherwise overwrite user-protected files).
 - Untouched content (including BOM and line endings) is preserved, along with ordinary permission bits and, where supported by the platform, owner and group; when Ya cannot restore the owner it refuses rather than transferring ownership to your account. Because publishing replaces the file with a new one, ACLs, extended attributes, and hard links are not carried over, and existing hard links to the old file retain the previous content.
@@ -228,15 +229,17 @@ ya ask --local --exec --approve --approve-commands --no-feedback "Fix the bug an
   - Commands containing terminal control characters are rejected before approval (LF and tab are allowed).
   - Commands are limited to **8,192 characters** and **50 lines**, and consecutive blank or whitespace-only lines are refused. On Windows a command must be **one line** (join steps with `&&`), because `cmd.exe /c` runs only the first line.
   - CLI approvals show the complete, unchanged command with its line count, and escape terminal control characters inside file paths and diffs visibly.
-  - `--approve-commands` approves all commands for that non-interactive invocation. `--approve` and `--yes` do **not** approve commands; interactive terminals prompt for every command. Answer `a` to run that exact command in the same directory again later in the task without asking.
+  - `--approve-commands` approves all commands for that non-interactive invocation. `--approve` and `--yes` do **not** approve commands; interactive terminals prompt for every command. Answer `a` to run that exact command in the same directory again later in the task without asking, even with another timeout.
+  - Answer `p`, when offered, to always allow commands that start with the shown words, such as `npm test` or `npm run build`, in this workspace. Anything may follow them except shell operators, redirections, variables and substitutions; such commands still ask. Ya offers no rule for flags like `node -e` or for programs such as `rm`, `sudo`, `curl` and shells. Rules also apply in non-interactive shells. They are stored in `<YA_HOME>/command-rules.json`, never in the workspace, so a cloned repository cannot bring its own; delete an entry there to revoke it. An allowed `npm test` runs whatever the project defines, including changes Ya made.
+  - With `--exec`, the model also gets the branch and up to 50 changed files from `git status` at the start of each request. This runs without approval, with file-system monitors disabled, and is skipped in a repository that configures its own Git filters.
   - Library callers can pass `signal` to `runTask` to cancel local tools and pending approvals without configuring a second signal on `LocalWorkspace`.
 - **Execution runtime and limits:**
   - Runs via `cmd.exe /d /s /c` on Windows and `/bin/sh -c` on macOS/Linux, inheriting the installed project toolchain with closed `stdin`. Prefer one-shot checks rather than watch modes, interactive programs, or detached background services.
   - Process-tree termination uses OS process controls; if cleanup cannot be confirmed, the result reports an error and bounds output draining instead of hanging.
   - Default timeout is **120 seconds** (the model can request an integer from **1 to 600 seconds**).
   - Each tool result retains the last **64 KiB** of `stdout` and `stderr`, with explicit truncation flags.
-  - Tasks with local workspace tools, in the CLI or a desktop folder grant, allow up to **60 tool rounds** for inspection, repair, and verification (other tasks retain the 6-round limit). Final answers must report the checks performed and any failures, denied commands, or incomplete checks.
-  - Tool rounds stream from DeepSeek, so a long generation is bounded by the 90-second idle timeout rather than a total deadline. Each single-agent turn may produce up to **65,536** output tokens, thinking included. Once tool results in one task exceed about 400,000 characters, the oldest are replaced with a short note and the model reruns the tool if it still needs that output.
+  - Tasks with local workspace tools, in the CLI or a desktop folder grant, allow up to **60 tool rounds** for inspection, repair, and verification (other tasks retain the 6-round limit). Set another limit, up to 500, with `--max-rounds <count>`. Final answers must report the checks performed and any failures, denied commands, or incomplete checks.
+  - Tool rounds stream from DeepSeek, so a long generation is bounded by the 90-second idle timeout rather than a total deadline. Each single-agent turn may produce up to **65,536** output tokens, thinking included. Once tool results exceed about 400,000 characters, the oldest are replaced with a short note until about half of that is left, and the model reruns the tool if it still needs that output.
   - A reply cut off at the output limit is never executed as a tool call; the model is asked to continue in smaller steps. A final answer cut off at the limit ends with a notice that it may be incomplete.
   - When the round limit is reached, Ya asks for a final answer with the tool definitions still attached but `tool_choice: none`, so the request stays valid for the account (Messages API) endpoint while no further tool can run.
 

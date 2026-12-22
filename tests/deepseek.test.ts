@@ -630,20 +630,68 @@ describe("DeepSeek streamed tool loop", () => {
 });
 
 describe("tool result eliding", () => {
-  it("replaces the oldest tool results once their total exceeds the limit", () => {
+  it("replaces the oldest tool results until half the limit is left, and then leaves the prefix alone", () => {
     const messages: ChatMessage[] = [
       { role: "user", content: "x".repeat(500) },
-      { role: "tool", tool_call_id: "1", content: "a".repeat(400) },
-      { role: "tool", tool_call_id: "2", content: "b".repeat(400) },
-      { role: "tool", tool_call_id: "3", content: "c".repeat(400) },
+      { role: "tool", tool_call_id: "1", content: "a".repeat(1_600) },
+      { role: "tool", tool_call_id: "2", content: "b".repeat(1_600) },
+      { role: "tool", tool_call_id: "3", content: "c".repeat(1_600) },
     ];
-    elideOldToolResults(messages, 1_000);
+    elideOldToolResults(messages, 4_000);
     expect(messages[0]!.content).toBe("x".repeat(500));
     expect(JSON.parse(String(messages[1]!.content))).toMatchObject({ elided: true });
-    expect(messages[2]!.content).toBe("b".repeat(400));
-    expect(messages[3]!.content).toBe("c".repeat(400));
+    expect(JSON.parse(String(messages[2]!.content))).toMatchObject({ elided: true });
+    expect(messages[3]!.content).toBe("c".repeat(1_600));
     const once = structuredClone(messages);
-    elideOldToolResults(messages, 1_000);
+    elideOldToolResults(messages, 4_000);
     expect(messages).toEqual(once);
+  });
+
+  it("keeps results the model has not answered yet", () => {
+    const messages: ChatMessage[] = [
+      { role: "tool", tool_call_id: "1", content: "a".repeat(400) },
+      { role: "assistant", content: "" },
+      { role: "tool", tool_call_id: "2", content: "b".repeat(900) },
+      { role: "tool", tool_call_id: "3", content: "c".repeat(900) },
+    ];
+    elideOldToolResults(messages, 1_000);
+    expect(messages.map((message) => String(message.content)[0])).toEqual(["{", undefined, "b", "c"]);
+  });
+});
+
+describe("turn transcript", () => {
+  const call = (id: string): ToolCall => ({ id, type: "function", function: { name: "look", arguments: "{}" } });
+  const calling = (...ids: string[]) => jsonResponse({ choices: [{ message: { role: "assistant", content: "", reasoning_content: "why", tool_calls: ids.map(call) } }] });
+  const task: ChatMessage = { role: "user", content: "task" };
+
+  it("hands over the messages the loop added, reasoning included", async () => {
+    const fetcher = vi.fn<FetchLike>().mockResolvedValueOnce(calling("a"))
+      .mockResolvedValueOnce(jsonResponse({ choices: [{ message: { role: "assistant", content: "done" } }] }));
+    const transcript: ChatMessage[] = [];
+    await new DeepSeekClient("key", fetcher).runWithTools([task], new ModelConfig(), 100, [], { look: () => "found" }, 6, undefined, undefined, undefined, transcript);
+    expect(transcript).toEqual([
+      { role: "assistant", content: "", reasoning_content: "why", tool_calls: [call("a")] },
+      { role: "tool", tool_call_id: "a", content: "found" },
+      { role: "assistant", content: "done" },
+    ]);
+  });
+
+  it("gives every tool call a result when the task is cancelled between calls", async () => {
+    const cancel = new AbortController();
+    const transcript: ChatMessage[] = [];
+    const look = vi.fn().mockReturnValueOnce("found").mockImplementationOnce(() => { cancel.abort(new Error("stop")); return "late"; });
+    // The second round reuses the call ID of the first.
+    const fetcher = vi.fn<FetchLike>().mockResolvedValueOnce(calling("a")).mockResolvedValueOnce(calling("a", "b"));
+    await expect(new DeepSeekClient("key", fetcher)
+      .runWithTools([task], new ModelConfig(), 100, [], { look }, 6, cancel.signal, undefined, undefined, transcript)).rejects.toThrow("stop");
+    expect(transcript.map((message) => message.tool_call_id)).toEqual([undefined, "a", undefined, "a", "b"]);
+    expect(transcript[1]!.content).toBe("found");
+    for (const message of transcript.slice(3)) expect(message.content).toContain("Interrupted");
+  });
+
+  it("sends account-only fields to the Messages API only", async () => {
+    const fetcher = vi.fn<FetchLike>(async () => jsonResponse({ choices: [{ message: { role: "assistant", content: "done" } }] }));
+    await new DeepSeekClient("key", fetcher).runWithTools([{ role: "assistant", content: "hi", account_content: [] }, task], new ModelConfig(), 100);
+    expect(payloadFrom(fetcher.mock.calls[0]![1]).messages).toEqual([{ role: "assistant", content: "hi" }, task]);
   });
 });

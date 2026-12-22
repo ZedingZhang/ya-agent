@@ -7,7 +7,7 @@ import type { AskOptions, CliIo, CliRuntime } from "./types";
 export async function runChatCommand(options: AskOptions, io: CliIo, runtime: CliRuntime): Promise<void> {
   if (!io.stdin.isTTY) throw new Error("ya chat needs an interactive terminal. In scripts, use ya ask --continue.");
   const directory = conversationDirectory(options.workspace);
-  const session: ChatSession = { directory, history: options.continue ? loadConversation(directory) : [] };
+  const session: ChatSession = { directory, history: options.continue ? loadConversation(directory) : [], revisions: new Map() };
   const earlier = session.history.length / 2;
   write(io.stderr, `Ya chat${earlier ? ` · continuing ${earlier} earlier turn${earlier === 1 ? "" : "s"}` : ""}. /new starts over; /exit, Ctrl+D or Ctrl+C at the prompt quits.\n`);
   for (;;) {
@@ -22,6 +22,7 @@ export async function runChatCommand(options: AskOptions, io: CliIo, runtime: Cl
     if (task === "/exit" || task === "/quit") break;
     if (task === "/new") {
       session.history = [];
+      session.transcript = undefined;
       saveConversation(directory, []);
       write(io.stderr, "Started a new conversation.\n");
       continue;

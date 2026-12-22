@@ -17,12 +17,13 @@ import { CompletionBudget, sumUsage } from "./tokens";
 export const API_URL = "https://api.deepseek.com/chat/completions";
 export const MAX_TOOL_CALL_ROUNDS = 6;
 export const MAX_CODING_TOOL_CALL_ROUNDS = 60;
-export const MAX_TOOL_ROUNDS_LIMIT = 100;
+export const MAX_TOOL_ROUNDS_LIMIT = 500;
 export const MAX_REQUEST_ATTEMPTS = 3;
 /** Tool results kept verbatim in one tool loop before the oldest are elided. */
 export const MAX_TOOL_RESULT_CHARS = 400_000;
 export const TRUNCATED_ANSWER_NOTICE = "\n\n[Ya: this answer reached the output token limit and may be incomplete.]";
 const TRUNCATED_TOOL_CALL_MESSAGE = "Your previous reply reached the output token limit before its tool calls were complete, so it was discarded and no tool ran. Continue with smaller steps, for example several small local_edit replacements instead of one large write.";
+const INTERRUPTED_TOOL_RESULT = JSON.stringify({ error: "Interrupted before a result arrived. The outcome is unknown; check it before repeating the call." });
 const ELIDED_TOOL_RESULT = JSON.stringify({ elided: true, note: "This earlier tool result was removed to keep the context small. Run the tool again if you still need it." });
 
 const REQUEST_TIMEOUT_MS = 90_000;
@@ -119,15 +120,32 @@ function replyFromBody(body: unknown): ModelReply {
   };
 }
 
-/** Keep the newest tool results and replace the oldest once their total size exceeds the limit. */
+/**
+ * Once tool results exceed the limit, replace the oldest until half the limit is left. Every replacement changes
+ * the prompt prefix and so misses the provider's cache; clearing half at once makes that rare. Results the model
+ * has not answered yet always stay.
+ */
 export function elideOldToolResults(messages: ChatMessage[], limit = MAX_TOOL_RESULT_CHARS): void {
   const size = (message: ChatMessage): number => typeof message.content === "string" ? message.content.length : 0;
   let total = messages.reduce((sum, message) => sum + (message.role === "tool" ? size(message) : 0), 0);
-  for (let index = 0; index < messages.length && total > limit; index += 1) {
+  if (total <= limit) return;
+  const answered = messages.findLastIndex((message) => message.role === "assistant");
+  const end = messages.at(-1)?.role === "tool" && answered >= 0 ? answered : messages.length;
+  for (let index = 0; index < end && total > limit / 2; index += 1) {
     const message = messages[index]!;
     if (message.role !== "tool" || message.content === ELIDED_TOOL_RESULT) continue;
     total -= size(message) - ELIDED_TOOL_RESULT.length;
     messages[index] = { ...message, content: ELIDED_TOOL_RESULT };
+  }
+}
+
+/** Every tool call needs a result before the conversation can continue, also after an interruption. */
+function closeToolCalls(messages: ChatMessage[]): void {
+  const last = messages.findLastIndex((message) => message.role === "assistant");
+  // Look only after the last reply: a provider may reuse call IDs between rounds.
+  const answered = new Set(messages.slice(last + 1).map((message) => message.tool_call_id));
+  for (const call of messages[last]?.tool_calls ?? []) {
+    if (!answered.has(call.id)) messages.push({ role: "tool", tool_call_id: call.id, content: INTERRUPTED_TOOL_RESULT });
   }
 }
 
@@ -184,7 +202,9 @@ export class DeepSeekClient {
   private async requestOnce(payload: DeepSeekPayload, signal: AbortSignal): Promise<Response> {
     const account = typeof this.apiKey !== "string";
     // Invalid request content is a caller error, not a retryable network failure.
-    const body = JSON.stringify(account ? messagesPayload(payload) : payload);
+    // A chat can hold turns from before the user signed out of an account; only the Messages API knows account_content.
+    const body = account ? JSON.stringify(messagesPayload(payload))
+      : JSON.stringify({ ...payload, messages: payload.messages.map(({ account_content: _, ...message }) => message) });
     return readNetwork(() => abortable(this.fetcher(account ? ACCOUNT_API_URL : API_URL, {
       method: "POST",
       redirect: "error",
@@ -465,16 +485,40 @@ export class DeepSeekClient {
     signal?: AbortSignal,
     budget?: CompletionBudget,
     onContent?: (content: string, round: number) => void,
+    transcript?: ChatMessage[],
   ): Promise<ModelReply> {
     if (signal) {
       const combined = this.signal ? AbortSignal.any([this.signal, signal]) : signal;
       return new DeepSeekClient(this.apiKey, this.fetcher, this.sleep, combined)
-        .runWithTools(messages, config, maxTokens, tools, toolHandlers, maxRounds, undefined, budget, onContent);
+        .runWithTools(messages, config, maxTokens, tools, toolHandlers, maxRounds, undefined, budget, onContent, transcript);
     }
     if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_TOOL_ROUNDS_LIMIT) {
       throw new Error(`Tool rounds must be an integer from 1 to ${MAX_TOOL_ROUNDS_LIMIT}.`);
     }
     const transientMessages = [...messages];
+    try {
+      const reply = await this.toolLoop(transientMessages, config, maxTokens, tools, toolHandlers, maxRounds, budget, onContent);
+      transientMessages.push(reply.assistantMessage);
+      return withTruncationNotice(reply);
+    } finally {
+      // A failed or cancelled loop also hands over the work it finished.
+      const added = transientMessages.slice(messages.length);
+      closeToolCalls(added);
+      transcript?.push(...added);
+    }
+  }
+
+  /** Appends to `transientMessages` until the model answers without calling a tool. */
+  private async toolLoop(
+    transientMessages: ChatMessage[],
+    config: ModelConfig,
+    maxTokens: number,
+    tools: ToolDefinition[] | undefined,
+    toolHandlers: Record<string, ToolHandler>,
+    maxRounds: number,
+    budget?: CompletionBudget,
+    onContent?: (content: string, round: number) => void,
+  ): Promise<ModelReply> {
     let usage: TokenUsage = {};
     const record = (reply: ModelReply, requested: number): ModelReply => {
       budget?.record(reply.usage, requested);
@@ -488,7 +532,7 @@ export class DeepSeekClient {
       if (allowance < 1) throw new DeepSeekError("Completion token budget exhausted before a final answer.");
       elideOldToolResults(transientMessages);
       const reply = record(await this.streamTurn(transientMessages, config, allowance, tools, onContent && ((text) => onContent(text, round))), allowance);
-      if (reply.toolCalls.length === 0) return withTruncationNotice(reply);
+      if (reply.toolCalls.length === 0) return reply;
       if (round === maxRounds) break;
       if (reply.truncated) {
         // Incomplete tool arguments must never run; ask for a smaller step instead.
@@ -530,7 +574,7 @@ export class DeepSeekClient {
     // Keep the tools the history refers to; the Messages API rejects tool blocks without them.
     const final = onContent && ((text: string): void => onContent(text, maxRounds + 1));
     const reply = record(await this.streamTurn(transientMessages, config, allowance, tools, final, "none"), allowance);
-    if (reply.toolCalls.length === 0) return withTruncationNotice(reply);
+    if (reply.toolCalls.length === 0) return reply;
     throw new DeepSeekError(`Tool-call limit (${maxRounds} rounds) reached before a final answer.`);
   }
 }

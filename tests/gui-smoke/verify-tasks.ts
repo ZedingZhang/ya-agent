@@ -7,7 +7,7 @@ import { GuiController, LANGUAGES, type GuiRunCallbacks, type GuiTaskOptions, ty
 import { DesktopRuntime } from "../../dist/typescript/gui/main/runtime";
 import { type RunResult } from "../../dist/typescript/orchestrator";
 import { runTask, TaskStore } from "../../dist/typescript/service";
-import type { ChatMessage, ConversationMessage } from "../../dist/typescript/types";
+import type { ChatMessage } from "../../dist/typescript/types";
 import { verifyRenderer } from "./verify-workspace";
 
 export async function verifyStorageManagement(window: BrowserWindow): Promise<void> {
@@ -465,7 +465,7 @@ export async function verifyConversationContext(runtime: DesktopRuntime, window:
   const originalController = runtime.controller;
   const requests: ChatMessage[][] = [];
   const revisit = "Revisit the Sundial estimate";
-  let forwarded: ConversationMessage[] | undefined;
+  let forwarded: ChatMessage[] | undefined;
   const fetcher: FetchLike = async (_input, init) => {
     const payload = JSON.parse(String(init?.body)) as { messages: ChatMessage[]; stream: boolean };
     requests.push(payload.messages);

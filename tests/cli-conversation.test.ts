@@ -1,10 +1,11 @@
-import { existsSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../src/cli";
-import { conversationPath, loadConversation, MAX_SAVED_TURNS, saveConversation } from "../src/cli/conversation";
+import { conversationPath, extendTranscript, loadConversation, MAX_SAVED_TURNS, saveConversation } from "../src/cli/conversation";
 import type { CliIo } from "../src/cli/types";
-import type { DeepSeekClient, ModelReply } from "../src/deepseek";
+import { DeepSeekClient, type FetchLike, type ModelReply } from "../src/deepseek";
 import type { ChatMessage, ConversationMessage } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
 
@@ -107,6 +108,54 @@ describe("CLI conversations", () => {
       { role: "assistant", content: "answer to third" },
       { role: "user", content: "fourth" },
     ]);
+  });
+
+  it("keeps tool calls, results and read files for later chat turns, also after a failed one", async () => {
+    writeFileSync(join(home.path, "notes.txt"), "alpha");
+    const requests: ChatMessage[][] = [];
+    const tool = (name: string, args: unknown) => ({ content: "", tool_calls: [{ id: `call-${requests.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] });
+    const replies: Array<() => object> = [
+      () => tool("local_read", { path: "notes.txt" }),
+      () => { throw new Error("connection lost"); },
+      () => tool("local_edit", { path: "notes.txt", edits: [{ old_text: "alpha", new_text: "beta" }] }),
+      () => ({ content: "Edited." }),
+    ];
+    const fetcher: FetchLike = async (_url, init) => {
+      requests.push((JSON.parse(String(init?.body)) as { messages: ChatMessage[] }).messages);
+      const message = replies.shift()!();
+      return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", ...message } }] }), { headers: { "Content-Type": "application/json" } });
+    };
+    // Give up at once instead of retrying a lost connection.
+    const client = new DeepSeekClient("key", fetcher, async () => { throw new Error("offline"); });
+    const { io, stderr } = terminal(true, ["read it", "continue", "/exit"]);
+    expect(await main(["chat", "--web", "off", "--local", "--approve", "--workspace", home.path], { io, runtime: runtime(client) })).toBe(0);
+    expect(stderr.output).toContain("offline");
+    const second = requests[2]!;
+    expect(second.slice(1).map((message) => message.role)).toEqual(["user", "assistant", "tool", "user"]);
+    expect(second.at(-2)!.content).toContain("alpha");
+    // The next request extends the earlier one, so the provider can reuse its cache.
+    expect(second.slice(0, requests[1]!.length)).toEqual(requests[1]);
+    expect(readFileSync(join(home.path, "notes.txt"), "utf8")).toBe("beta");
+    const saved = loadConversation(home.path);
+    expect(saved.map((message) => message.role)).toEqual(["user", "assistant", "user", "assistant"]);
+    expect(saved[1]!.content).toContain("stopped before a final answer");
+    expect(JSON.stringify(saved)).not.toContain("alpha");
+  });
+
+  it("shortens a long transcript without separating tool results from their calls", () => {
+    const turn = (index: number): ChatMessage[] => [
+      { role: "user", content: `task ${index}` },
+      { role: "assistant", content: "", tool_calls: [{ id: String(index), function: { name: "look", arguments: "x".repeat(300) } }] },
+      { role: "tool", tool_call_id: String(index), content: "found" },
+      { role: "assistant", content: `answer ${index}` },
+    ];
+    const earlier = [0, 1, 2, 3].flatMap(turn);
+    const dialogue: ConversationMessage[] = [{ role: "user", content: "all tasks" }, { role: "assistant", content: "all answers" }];
+    expect(extendTranscript(earlier, turn(4), dialogue)).toEqual([...earlier, ...turn(4)]);
+    const short = extendTranscript(earlier, turn(4), dialogue, 2_000);
+    expect(short.slice(0, 2)).toEqual(dialogue);
+    expect(short[2]!.role).toBe("user");
+    expect(short.slice(2)).toEqual([...earlier, ...turn(4)].slice(2 - short.length));
   });
 
   it("refuses chat without an interactive terminal", async () => {
