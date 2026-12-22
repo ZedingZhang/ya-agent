@@ -1,13 +1,15 @@
 import type {
+  AttachImage,
   ChatMessage,
   TokenUsage,
   ToolArguments,
   ToolCall,
   ToolDefinition,
   ToolHandler,
+  UserImageContentPart,
 } from "./types";
-import { assertImageInputSupported, ModelConfig, type ReasoningEffort } from "./config";
-import { assertImageCount } from "./images";
+import { assertImageInputSupported, isVisionModel, ModelConfig, type ReasoningEffort } from "./config";
+import { assertImageCount, assertInlineImages } from "./images";
 import { abortable, delay as waitDelay } from "./cancellation";
 import { clearAccountCredential, type DeepSeekCredential } from "./credentials";
 import { ACCOUNT_API_URL, messagesPayload, messagesReply } from "./messages";
@@ -502,13 +504,14 @@ export class DeepSeekClient {
       return withTruncationNotice(reply);
     } finally {
       // A failed or cancelled loop also hands over the work it finished.
-      const added = transientMessages.slice(messages.length);
+      // Images a tool showed the model are not sent again with every later turn.
+      const added = transientMessages.slice(messages.length).filter((message) => message.role !== "user" || !Array.isArray(message.content));
       closeToolCalls(added);
       transcript?.push(...added);
     }
   }
 
-  private async runTool(call: ToolCall, toolHandlers: Record<string, ToolHandler>): Promise<string> {
+  private async runTool(call: ToolCall, toolHandlers: Record<string, ToolHandler>, attach?: AttachImage): Promise<string> {
     this.signal?.throwIfAborted();
     const handler = toolHandlers[call.function.name];
     if (!handler) return JSON.stringify({ error: `Tool '${call.function.name}' is not available.` });
@@ -517,9 +520,7 @@ export class DeepSeekClient {
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
         throw new Error("Tool arguments must be a JSON object.");
       }
-      const result = await (this.signal
-        ? handler(parsed as ToolArguments, this.signal)
-        : handler(parsed as ToolArguments));
+      const result = await handler(parsed as ToolArguments, this.signal, attach);
       this.signal?.throwIfAborted();
       return result;
     } catch (error) {
@@ -554,14 +555,21 @@ export class DeepSeekClient {
         continue;
       }
       transientMessages.push(reply.assistantMessage);
+      const images: UserImageContentPart[] = [];
+      const attach = isVisionModel(config.model) ? (image: UserImageContentPart): void => {
+        assertInlineImages([...transientMessages, { role: "user", content: [...images, image] }]);
+        images.push(image);
+      } : undefined;
       const pending = [...reply.toolCalls];
       const parallel = (call?: ToolCall): boolean => Boolean(call && toolHandlers[call.function.name]?.parallel);
       while (pending.length) {
         const batch = [pending.shift()!];
         while (parallel(batch[0]) && parallel(pending[0]) && batch.length < MAX_PARALLEL_TOOL_CALLS) batch.push(pending.shift()!);
-        const results = await Promise.all(batch.map((call) => this.runTool(call, toolHandlers)));
+        const results = await Promise.all(batch.map((call) => this.runTool(call, toolHandlers, attach)));
         batch.forEach((call, index) => transientMessages.push({ role: "tool", tool_call_id: call.id, content: results[index]! }));
       }
+      // DeepSeek accepts images only in user messages.
+      if (images.length) transientMessages.push({ role: "user", content: [{ type: "text", text: "Images from the tool calls above, in order:" }, ...images] });
     }
     transientMessages.push({
       role: "user",

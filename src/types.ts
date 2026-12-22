@@ -62,8 +62,10 @@ export interface ToolDefinition {
 }
 
 export type ToolArguments = Record<string, unknown>;
+/** Shows the model an image after the tool results. Missing when the model cannot see images. */
+export type AttachImage = (image: UserImageContentPart) => void;
 export interface ToolHandler {
-  (arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string>;
+  (arguments_: ToolArguments, signal?: AbortSignal, attach?: AttachImage): string | Promise<string>;
   /** Adjacent calls in one reply may run at the same time. */
   parallel?: boolean;
 }
@@ -73,7 +75,7 @@ export interface TokenUsage {
 }
 
 export type WebMode = "auto" | "on" | "off";
-export type OutputFormat = "auto" | "terminal" | "markdown";
+export type OutputFormat = "auto" | "terminal" | "markdown" | "json";
 
 export interface SubagentProgress {
   description: string;

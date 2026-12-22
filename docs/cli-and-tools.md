@@ -19,7 +19,7 @@ ya ask --image ./chart.png "Explain this chart"
 ```sh
 ya ask "Draft release notes from CHANGELOG.md"
 ya ask -c "Shorten them to five bullets"
-ya chat --local --exec   # interactive; type /new to start over, /exit or Ctrl+D to quit
+ya chat --local --exec   # interactive; /new starts over, /undo, /plan, /exit or Ctrl+D quits
 ```
 
 - Each `ya ask` that reaches an answer, or stops after the model has started working, saves its turn as the conversation for the current directory (the `--workspace` root with `--local`). Without `-c/--continue`, a new conversation replaces the previous one. With it, earlier turns are sent as history.
@@ -28,12 +28,19 @@ ya chat --local --exec   # interactive; type /new to start over, /exit or Ctrl+D
 - The saved file holds only the text of your messages and Ya’s answers, not tool output or images. `ya ask -c` and the first turn of `ya chat -c` start from that text, compacted to about 32 KiB as for desktop bots. The file keeps at most the last 200 turns.
 - Conversations are stored as `<YA_HOME>/cli-conversations/<hash of the directory>.json` with owner-only permissions. `/new` in `ya chat` deletes the current one; delete the folder to remove all of them.
 
+- `/undo` in `ya chat` takes back the file changes of the last turn that made any, and tells the model; repeat it to go further back. It restores edited files, removes files and folders Ya created, and moves files back. Anything that changed after Ya wrote it is left alone and reported. Changes made by shell commands or MCP tools are not undone, and the record ends with the session.
+- `/plan` in `ya chat --local` turns [plan mode](#plan-mode) on or off.
+
 Interactive terminals render Ya's common Markdown subset. Redirected output preserves raw Markdown for scripts and files:
 
 ```sh
 ya ask --format terminal "Create a concise table"
 ya ask --format markdown "Create a concise table" > answer.md
+ya ask --format json "Create a concise table" > answer.json
 ```
+
+- `--format json` (`ya ask` only) prints one object with `content`, `usage`, `taskId` and, with `--exec`, `commands`. Progress, diffs and errors go to `stderr`, and nothing is streamed. If the task fails, `stdout` stays empty and the exit code is not 0.
+- After each answer, `stderr` shows the task's token usage, including subagents and the share of input read from DeepSeek's cache.
 
 - When Markdown output is redirected, the result banner goes to `stderr`.
 - The post-task feedback prompt appears only when both `stdin` and `stdout` are interactive terminals (disable explicitly with `--no-feedback`).
@@ -142,6 +149,7 @@ ya ask --image file-api-EXISTING_ID "Read this uploaded image"
 - **Validation and format rules:** local files are verified by their actual file signature (magic bytes)—not their filename extension—and converted to canonical data URLs only after validation. Supported formats are **JPEG, PNG, GIF, and WebP**. Image content is allowed only with `deepseek-flash` and is placed only in the user message, as required by DeepSeek's [vision guide](https://api-docs.deepseek.com/guides/vision/) and [chat-completions schema](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/).
 - **Size and count limits:** enforces DeepSeek's limit of 600 images and 8,192 characters per external URL. A single local or data-URL image may contain at most 32 MiB; Ya conservatively caps all inline image bytes at 32 MiB total so base64 expansion and the prompt stay below the API's 48 MiB request-body limit. A `file-api-*` value must refer to an image already uploaded through DeepSeek's Files API (Ya does not upload it).
 - **Multi-request billing note:** every tool-call round resends the request context, and DeepSeek bills image tokens on each request. Subagents do not receive attached images.
+- **Images in the workspace:** with `--local` or a desktop folder grant, `local_read` shows the model a JPEG, PNG, GIF or WebP file of up to 32 MiB, such as a screenshot. The same model, count and total size limits apply. Later chat turns do not send the image again; the model reads it again if needed.
 
 ## Subagents
 
@@ -173,13 +181,39 @@ The tool set can:
 
 The file tools **cannot delete files**. Every change displays an absolute path and requires approval (unified diffs are capped at 200 lines). At the prompt, answer `a` to apply this and every later file change of the same task without asking again. `--approve` applies all file changes of the invocation without asking and still prints each diff. In a non-interactive shell, file changes are denied without it.
 
+### Plan mode
+
+```sh
+ya ask --local --plan "How should we add pagination to the user list?"
+```
+
+With `--plan`, the model can list, read and search the workspace, use the web tools and start subagents, but gets no tool that changes files or runs commands, even with `--exec`. It answers with a plan. In `ya chat`, type `/plan` to turn the mode off and then ask Ya to carry the plan out. MCP servers you select stay available, with their usual approvals.
+
+### Hooks
+
+Hooks run your own commands before or after Ya's tool calls, for example to protect files or format code. Put them in `<YA_HOME>/ya-hooks.json`:
+
+```json
+{
+  "before": [{ "tools": ["local_write", "local_edit"], "command": "case \"$YA_FILE\" in */migrations/*) echo 'Do not edit migrations' >&2; exit 1;; esac" }],
+  "after": [{ "tools": ["local_write", "local_edit"], "command": "npx prettier --write --ignore-unknown \"$YA_FILE\"" }]
+}
+```
+
+- `tools` lists tool names, such as `local_run` or an MCP tool's name; without it, a hook applies to every tool. Hooks apply to the CLI, to subagents and to desktop tasks.
+- A `before` hook that fails (exit code other than 0, or no exit within 60 seconds) blocks the call, and the model sees what the hook printed. It runs before any approval prompt. An `after` hook runs when the call returns a result, also if you denied the change; if it fails, its output is added to the result.
+- Each hook gets the call as JSON on `stdin`: `event`, `tool`, `arguments`, `cwd` and, after the call, `result`. `YA_FILE` holds the absolute path when the call has a `path` argument. `local_move` has `source` and `destination` instead, and `local_run` can change any file, so a hook that protects files should check those in the JSON too.
+- Hooks run in the workspace with the same shell and environment as `local_run`, **without approval**. A hook that runs project tools, such as `npx prettier`, runs code from that project.
+- The file is in Ya's home and never read from a workspace, so a cloned repository cannot bring hooks. If it is not valid, tasks stop with an error instead of running without their hooks.
+- If a hook changes a file Ya just wrote, the model must read it again before its next edit.
+
 **Project instructions:** when a task has workspace tools (`--local` in the CLI, or a desktop folder grant), Ya reads `AGENTS.md` and then `CLAUDE.md` from the workspace root and gives them to the model before the conversation. A `CLAUDE.md` identical to `AGENTS.md` is included once. Together they are capped at 32 KiB; the model can read the rest with `local_read`. Files are read through the same grant and sensitive-file rules as other reads. Only the workspace root is checked. The instructions guide conventions, commands and style; they cannot change permissions or approvals.
 
 ### Confinement, search, and audit logs
 
 - Reads remain inside the resolved workspace. Symlink escapes, dangling symlinks, `.git`, `.env`, credentials, private keys, secret stores such as `secrets.json`, `client_secret.yaml` or `.secrets` (matched case-insensitively; source files such as `secrets.ts` stay readable), binary files, invalid UTF-8, and files larger than **1 MiB** are blocked.
 - Writes, edits, and moves reject sensitive paths before approval.
-- Search returns at most **100** filename and text matches. By default the query is a case-insensitive substring. With `regex: true` it is a case-sensitive regular expression run on V8’s linear-time engine, so no pattern can hang the search; that engine does not support lookarounds or backreferences (as with ripgrep’s default engine), and such patterns are rejected with an explanation. Patterns are limited to 500 characters.
+- Search returns at most **100** filename and text matches. By default the query is a case-insensitive substring. With `regex: true` it is a case-sensitive regular expression run on V8’s linear-time engine, so no pattern can hang the search; that engine does not support lookarounds or backreferences (as with ripgrep’s default engine), and such patterns are rejected with an explanation. Patterns are limited to 500 characters. `glob` limits the search to matching files, such as `*.ts`, `src/**/*.test.ts` or `*.{ts,tsx}`; without a query, the matching files are listed.
 - Recursive searches skip paths matched by `.gitignore` files at and below the search root (globs, `**`, anchoring, `dir/` and `!` negation; a `.gitignore` above the search root is not read), plus directories named `node_modules`, `dist`, `.next`, `.venv` and `__pycache__` at any depth. Selecting an ignored or excluded directory explicitly as the search root searches its contents while still applying the rules to its descendants. `.gitignore` matching is linear in the pattern and path length, so a hostile repository cannot stall it.
 - Action audit logs record metadata only—never file content or diffs—and rotate at 1 MiB with three archives. Clear them with:
 
@@ -216,14 +250,14 @@ ya ask --local --exec --approve --approve-commands --no-feedback "Fix the bug an
 
 - **Approval and input safety:** every command approval displays the exact shell command, absolute working directory, and timeout. Press `Ctrl+C` in the CLI to cancel pending approvals, API requests, and the running command's process tree.
   - Commands containing terminal control characters are rejected before approval (LF and tab are allowed).
-  - Commands are limited to **8,192 characters** and **50 lines**, and consecutive blank or whitespace-only lines are refused. On Windows a command must be **one line** (join steps with `&&`), because `cmd.exe /c` runs only the first line.
+  - Commands are limited to **8,192 characters** and **50 lines**, and consecutive blank or whitespace-only lines are refused. On Windows without Git Bash a command must be **one line** (join steps with `&&`), because `cmd.exe /c` runs only the first line.
   - CLI approvals show the complete, unchanged command with its line count, and escape terminal control characters inside file paths and diffs visibly.
   - `--approve-commands` approves all commands for that non-interactive invocation. `--approve` does **not** approve commands; interactive terminals prompt for every command. Answer `a` to run that exact command in the same directory again later in the task without asking, even with another timeout.
   - Answer `p`, when offered, to always allow commands that start with the shown words, such as `npm test` or `npm run build`, in this workspace. Anything may follow them except shell operators, redirections, variables and substitutions; such commands still ask. Ya offers no rule for flags like `node -e` or for programs such as `rm`, `sudo`, `curl` and shells. Rules also apply in non-interactive shells. They are stored in `<YA_HOME>/command-rules.json`, never in the workspace, so a cloned repository cannot bring its own; delete an entry there to revoke it. An allowed `npm test` runs whatever the project defines, including changes Ya made.
   - With `--exec`, the model also gets the branch and up to 50 changed files from `git status` at the start of each request. This runs without approval, with file-system monitors disabled, and is skipped in a repository that configures its own Git filters.
   - Library callers can pass `signal` to `runTask` to cancel local tools and pending approvals without configuring a second signal on `LocalWorkspace`.
 - **Execution runtime and limits:**
-  - Runs via `cmd.exe /d /s /c` on Windows and `/bin/sh -c` on macOS/Linux, inheriting the installed project toolchain with closed `stdin`. Prefer one-shot checks rather than watch modes, interactive programs, or detached background services.
+  - Runs via `/bin/sh -c` on macOS/Linux. On Windows, Ya uses Git Bash when Git for Windows is installed in its usual place or its `cmd` folder is on `PATH`, and `cmd.exe /d /s /c` otherwise; it never uses WSL's `bash.exe`. Git Bash puts its own programs first on `PATH` and rewrites arguments like `/F` as paths, so flags of Windows programs need `//F`. Commands inherit the installed project toolchain, and `stdin` is closed. Prefer one-shot checks rather than watch modes, interactive programs, or detached background services.
   - Process-tree termination uses OS process controls; if cleanup cannot be confirmed, the result reports an error and bounds output draining instead of hanging.
   - Default timeout is **120 seconds** (the model can request an integer from **1 to 600 seconds**).
   - Each tool result retains the last **64 KiB** of `stdout` and `stderr`, with explicit truncation flags.

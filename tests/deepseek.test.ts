@@ -10,7 +10,7 @@ import {
   elideOldToolResults,
   type FetchLike,
 } from "../src/deepseek";
-import type { ChatMessage, ToolCall, ToolHandler } from "../src/types";
+import type { ChatMessage, ToolCall, ToolHandler, ToolArguments } from "../src/types";
 
 function jsonResponse(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
@@ -570,10 +570,10 @@ describe("DeepSeek streamed tool loop", () => {
         )
         : sse({ choices: [{ delta: { content: "Checked" }, finish_reason: "stop" }] });
     });
-    const handler = vi.fn(() => "ok");
+    const handler = vi.fn((_arguments: ToolArguments) => "ok");
     const reply = await new DeepSeekClient("key", fetcher).runWithTools([], new ModelConfig({ thinkingEnabled: true }), 100, [], { check: handler });
     expect(reply.content).toBe("Checked");
-    expect(handler).toHaveBeenCalledWith({ path: "a.ts" });
+    expect(handler.mock.calls[0]?.[0]).toEqual({ path: "a.ts" });
     expect(payloads[0]).toMatchObject({ stream: true, stream_options: { include_usage: true } });
     expect((payloads[1]!.messages as unknown[]).slice(-2)).toEqual([
       { role: "assistant", content: "", reasoning_content: "Need the file.",

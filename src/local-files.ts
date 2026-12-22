@@ -196,6 +196,23 @@ export function isIgnored(rules: IgnoreRule[], path: string, isDirectory: boolea
   return ignored;
 }
 
+/** A search's `glob` follows .gitignore's rules for `*`, `**` and `/`, plus {a,b} alternatives. */
+function globFilter(glob: string): (path: string) => boolean {
+  if (glob.length > MAX_PATTERN_CHARS || /^[!#]|[\r\n]/u.test(glob)) {
+    throw new Error(`glob must be one line of at most ${MAX_PATTERN_CHARS} characters and cannot start with ! or #.`);
+  }
+  let patterns = [glob.replace(/^\.\//u, "")];
+  while (patterns.some((pattern) => /\{[^{}]*\}/u.test(pattern))) {
+    patterns = patterns.flatMap((pattern) => {
+      const group = /\{([^{}]*)\}/u.exec(pattern);
+      return group ? group[1]!.split(",").map((part) => pattern.slice(0, group.index) + part + pattern.slice(group.index + group[0].length)) : [pattern];
+    });
+    if (patterns.length > 100) throw new Error("glob has too many {a,b} alternatives.");
+  }
+  const rules = patterns.flatMap((pattern) => parseGitignore(pattern));
+  return (path) => isIgnored(rules, path.split(sep).join("/"), false);
+}
+
 function readGitignore(directory: string, inWorker: boolean): string {
   try {
     if (inWorker) return readRegularText(".gitignore");
@@ -225,7 +242,7 @@ export function isSensitive(path: string): boolean {
   const parts = path.toLocaleLowerCase("und").split(sep);
   if (parts.includes(".git") || parts.includes(BOT_PERMISSIONS_DIR)) return true;
   if (lowered === ".env" || lowered.startsWith(".env.")) return true;
-  if (["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "credentials.json", "mcp.json", "command-rules.json", ".git-credentials", ".netrc", ".npmrc"].includes(lowered)) return true;
+  if (["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "credentials.json", "mcp.json", "command-rules.json", "ya-hooks.json", ".git-credentials", ".netrc", ".npmrc"].includes(lowered)) return true;
   return [".pem", ".key", ".p12", ".pfx", ".kdbx", ".der", ".token"].includes(extension) || isSecretStore(lowered);
 }
 
@@ -291,15 +308,19 @@ export function readRegularText(name: string): string {
 
 export function searchFiles(
   root: string, query: string, regex: boolean, displayPath: (path: string) => string, checkAccess?: () => void, verifyCwd?: (directory: string) => void,
+  glob?: string,
 ): string {
-  const matches = searchMatcher(query, regex);
+  const matches = query ? searchMatcher(query, regex) : () => true;
+  const included = glob === undefined ? undefined : globFilter(glob);
   const results: Array<Record<string, unknown>> = [];
   for (const path of walkFiles(root, checkAccess, verifyCwd)) {
+    if (included && !included(relative(root, path))) continue;
     const relativePath = displayPath(path);
     if (matches(basename(path))) {
       results.push({ path: relativePath, match: "filename" });
       if (results.length >= MAX_SEARCH_RESULTS) break;
     }
+    if (!query) continue;
     let text: string;
     try {
       text = verifyCwd ? readRegularText(basename(path)) : readText(path);
@@ -320,7 +341,7 @@ export function searchFiles(
   }
   verifyCwd?.(root);
   checkAccess?.();
-  return JSON.stringify({ query, ...(regex ? { regex } : {}), results, limited: results.length >= MAX_SEARCH_RESULTS });
+  return JSON.stringify({ ...(query ? { query } : {}), ...(regex ? { regex } : {}), ...(glob === undefined ? {} : { glob }), results, limited: results.length >= MAX_SEARCH_RESULTS });
 }
 
 function* walkFiles(

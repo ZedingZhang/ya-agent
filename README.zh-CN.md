@@ -94,6 +94,10 @@ ya ask "解释递归"
 ya ask --web on "比较两种方案的最新依据"
 ya ask --format markdown "生成一个简洁表格" > answer.md
 
+# 只出计划不改文件；或输出 JSON 供脚本使用
+ya ask --local --plan "分页功能应该怎么加？"
+ya ask --format json "解释递归" > answer.json
+
 # 视觉输入（deepseek-flash）
 ya ask --image ./chart.png --image-detail high "解读这张图表"
 
