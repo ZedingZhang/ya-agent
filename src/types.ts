@@ -64,11 +64,7 @@ export interface ToolDefinition {
 export type ToolArguments = Record<string, unknown>;
 /** Shows the model an image after the tool results. Missing when the model cannot see images. */
 export type AttachImage = (image: UserImageContentPart) => void;
-export interface ToolHandler {
-  (arguments_: ToolArguments, signal?: AbortSignal, attach?: AttachImage): string | Promise<string>;
-  /** Adjacent calls in one reply may run at the same time. */
-  parallel?: boolean;
-}
+export type ToolHandler = (arguments_: ToolArguments, signal?: AbortSignal, attach?: AttachImage) => string | Promise<string>;
 
 export interface TokenUsage {
   [key: string]: unknown;

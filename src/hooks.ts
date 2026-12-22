@@ -99,6 +99,6 @@ export function withHooks(handlers: Record<string, ToolHandler>, hooks: Hooks, c
       }
       return [result, ...problems.map((problem) => `[The call finished, then a hook the user configured reported: ${problem}]`)].join("\n");
     };
-    return [tool, Object.assign(run, { parallel: handler.parallel })];
+    return [tool, run];
   }));
 }

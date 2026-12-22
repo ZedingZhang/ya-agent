@@ -21,6 +21,8 @@ export const MAX_TOOL_CALL_ROUNDS = 6;
 export const MAX_CODING_TOOL_CALL_ROUNDS = 60;
 export const MAX_TOOL_ROUNDS_LIMIT = 500;
 export const MAX_PARALLEL_TOOL_CALLS = 4;
+/** Tools that only read, so adjacent calls in one reply can run at the same time. */
+const PARALLEL_TOOLS = new Set(["task", "web_search", "web_fetch", "local_list", "local_read", "local_search"]);
 export const MAX_REQUEST_ATTEMPTS = 3;
 /** Tool results kept verbatim in one tool loop before the oldest are elided. */
 export const MAX_TOOL_RESULT_CHARS = 400_000;
@@ -555,20 +557,22 @@ export class DeepSeekClient {
         continue;
       }
       transientMessages.push(reply.assistantMessage);
-      const images: UserImageContentPart[] = [];
-      const attach = isVisionModel(config.model) ? (image: UserImageContentPart): void => {
-        assertInlineImages([...transientMessages, { role: "user", content: [...images, image] }]);
-        images.push(image);
+      // Kept per call, because parallel calls can finish in any order.
+      const shown = new Map(reply.toolCalls.map((call) => [call, [] as UserImageContentPart[]]));
+      const attachTo = (call: ToolCall) => isVisionModel(config.model) ? (image: UserImageContentPart): void => {
+        assertInlineImages([...transientMessages, { role: "user", content: [...[...shown.values()].flat(), image] }]);
+        shown.get(call)!.push(image);
       } : undefined;
       const pending = [...reply.toolCalls];
-      const parallel = (call?: ToolCall): boolean => Boolean(call && toolHandlers[call.function.name]?.parallel);
+      const parallel = (call?: ToolCall): boolean => Boolean(call && PARALLEL_TOOLS.has(call.function.name));
       while (pending.length) {
         const batch = [pending.shift()!];
         while (parallel(batch[0]) && parallel(pending[0]) && batch.length < MAX_PARALLEL_TOOL_CALLS) batch.push(pending.shift()!);
-        const results = await Promise.all(batch.map((call) => this.runTool(call, toolHandlers, attach)));
+        const results = await Promise.all(batch.map((call) => this.runTool(call, toolHandlers, attachTo(call))));
         batch.forEach((call, index) => transientMessages.push({ role: "tool", tool_call_id: call.id, content: results[index]! }));
       }
       // DeepSeek accepts images only in user messages.
+      const images = [...shown.values()].flat();
       if (images.length) transientMessages.push({ role: "user", content: [{ type: "text", text: "Images from the tool calls above, in order:" }, ...images] });
     }
     transientMessages.push({

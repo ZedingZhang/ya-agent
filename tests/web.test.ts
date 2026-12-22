@@ -66,6 +66,12 @@ describe("web search", () => {
     expect(sleep).toHaveBeenCalledTimes(2);
   });
 
+  it("reports a bot check instead of claiming there are no results", async () => {
+    const fetcher = vi.fn<FetchLike>(async () => new Response("Please complete the following challenge", { status: 202 }));
+    expect(JSON.parse(await search({ query: "test" }, fetcher))).toEqual({ error: expect.stringContaining("human check") });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it("requires a non-empty query", async () => {
     await expect(search({ query: " " })).rejects.toThrow(/requires a query/u);
   });

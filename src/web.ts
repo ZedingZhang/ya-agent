@@ -82,6 +82,8 @@ export async function search(
         headers: { "User-Agent": `Ya/${VERSION} research agent` },
         signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
       }), signal);
+      // DuckDuckGo sends a bot check with status 202. Without this, the model would be told that nothing was found.
+      if (response.status === 202) return JSON.stringify({ error: "DuckDuckGo asked for a human check instead of returning results. Do not search again now; use web_fetch with a known URL, or tell the user." });
       if (!response.ok) throw new Error(`Web search returned HTTP ${response.status}`);
       return JSON.stringify(parseSearchResults(await abortable(response.text(), signal)).slice(0, 5));
     } catch (error) {

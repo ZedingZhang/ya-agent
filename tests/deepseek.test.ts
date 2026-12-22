@@ -131,28 +131,48 @@ describe("DeepSeek client", () => {
     expect(result.usage).toEqual({ prompt_tokens: 3, completion_tokens: 9, total_tokens: 12 });
   });
 
-  it("runs adjacent parallel tools together in batches and everything else in order", async () => {
+  it("runs adjacent read-only tools together in batches and everything else in order", async () => {
     let round = 0;
     let active = 0;
     const log: string[] = [];
-    const calls = [..."aaaaa", "b", "a", "a"];
+    const calls = ["web_fetch", "web_search", "local_list", "local_read", "local_search", "local_edit", "task", "task"];
     const fetcher = vi.fn<FetchLike>(async () => jsonResponse({ choices: [{ message: round++ ? { content: "done" } : {
       content: "", tool_calls: calls.map((name, index) => ({ id: String(index), type: "function", function: { name, arguments: "{}" } })),
     } }] }));
-    const parallel: ToolHandler = Object.assign(async () => {
+    const reading: ToolHandler = async () => {
       active += 1;
       await new Promise((resolve) => setTimeout(resolve, 5));
-      log.push(`a${active}`);
+      log.push(`read${active}`);
       await new Promise((resolve) => setTimeout(resolve, 5));
       active -= 1;
-      return "a";
-    }, { parallel: true });
+      return "read";
+    };
+    const handlers: Record<string, ToolHandler> = Object.fromEntries(calls.map((name) => [name, reading]));
+    handlers.local_edit = () => { log.push(`edit${active}`); return "edited"; };
     const transcript: ChatMessage[] = [];
     await new DeepSeekClient("key", fetcher).runWithTools([], new ModelConfig(), 100, [],
-      { a: parallel, b: () => { log.push(`b${active}`); return "b"; } }, 6, undefined, undefined, transcript);
-    expect(log).toEqual(["a4", "a4", "a4", "a4", "a1", "b0", "a2", "a2"]);
+      handlers, 6, undefined, undefined, transcript);
+    expect(log).toEqual(["read4", "read4", "read4", "read4", "read1", "edit0", "read2", "read2"]);
     expect(transcript.filter((message) => message.role === "tool").map((message) => [message.tool_call_id, message.content]))
-      .toEqual(calls.map((name, index) => [String(index), name]));
+      .toEqual(calls.map((name, index) => [String(index), name === "local_edit" ? "edited" : "read"]));
+  });
+
+  it("shows images in call order when parallel reads finish out of order", async () => {
+    const bodies: { messages: ChatMessage[] }[] = [];
+    const fetcher = vi.fn<FetchLike>(async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as { messages: ChatMessage[] });
+      return jsonResponse({ choices: [{ message: bodies.length > 1 ? { content: "done" } : {
+        content: "", tool_calls: [30, 1].map((ms) => ({ id: String(ms), type: "function", function: { name: "local_read", arguments: JSON.stringify({ ms }) } })),
+      } }] });
+    });
+    const read: ToolHandler = async ({ ms }, _signal, attach) => {
+      await new Promise((resolve) => setTimeout(resolve, ms as number));
+      attach!({ type: "image_url", image_url: { url: `data:image/png;base64,${ms === 30 ? "Zmlyc3Q=" : "c2Vjb25k"}` } });
+      return "shown";
+    };
+    await new DeepSeekClient("key", fetcher).runWithTools([], new ModelConfig(), 100, [], { local_read: read });
+    const content = bodies[1]!.messages.at(-1)!.content as { image_url?: { url: string } }[];
+    expect(content.slice(1).map((part) => part.image_url?.url)).toEqual(["data:image/png;base64,Zmlyc3Q=", "data:image/png;base64,c2Vjb25k"]);
   });
 
   for (const streaming of [false, true]) {
