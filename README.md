@@ -4,7 +4,7 @@
 
 Ya is a desktop and CLI agent for DeepSeek built around **persistent named bots instead of disposable sessions**.
 
-Rather than opening throwaway chat sessions, you keep dedicated bots for recurring jobs—each with its own name, optional standing instructions, ongoing conversation history, drafts, and folder access. Ya defaults to `DeepSeek-V4.1-Flash-1017` (with vision) and supports `DeepSeek-V4-Pro-0813`, stores long-term memory locally in SQLite via Octop Memory, shows diffs before changing files, and offers a CLI for one-off tasks and shell verification (`--local --exec`).
+Rather than opening throwaway chat sessions, you keep dedicated bots for recurring jobs—each with its own name, optional standing instructions, ongoing conversation history, drafts, and folder access. Ya defaults to `DeepSeek-V4.1-Flash-1214` (with vision) and supports `DeepSeek-V4-Pro-0813`, stores long-term memory locally in SQLite via Octop Memory, shows diffs before changing files, and offers a CLI for one-off tasks and shell verification (`--local --exec`).
 
 ## Desktop preview
 
@@ -16,7 +16,7 @@ Work directly with the default **Ya** bot or create named bots for ongoing proje
 
 - **Bots instead of sessions:** create named bots with optional standing instructions, keep each bot's drafts, conversation history, and file diffs across restarts, and switch between bots instead of starting throwaway chats.
 - Each bot keeps its full transcript locally. Its index links requests and completed replies, so revisiting a project can recover a correction from a later “continue” turn within the 32 KiB history budget.
-- **Built for DeepSeek:** supports `deepseek-flash` (`DeepSeek-V4.1-Flash-1017`, vision) and `deepseek-v4-pro` (`DeepSeek-V4-Pro-0813`), thinking effort (`low`, `high`, `max`), browser platform-account sign-in (PKCE), and API keys.
+- **Built for DeepSeek:** supports `deepseek-flash` (`DeepSeek-V4.1-Flash-1214`, vision) and `deepseek-v4-pro` (`DeepSeek-V4-Pro-0813`), thinking effort (`low`, `high`, `max`), browser platform-account sign-in (PKCE), and API keys.
 - **Per-bot folder access & diff approval:** desktop bots start with no filesystem access until you grant one folder; file tools cannot delete files and show diffs before writing; shell commands (desktop **Allow shell commands**, CLI `--local --exec`) require separate confirmation.
 - **Reviewable local memory:** feedback after an answer creates candidate memory cards in local SQLite (`octop-memory==1.0.4`); only cards you approve are recalled in future tasks.
 - **Subagents:** the model can hand research to up to four parallel read-only subagents, each with its own context, and gets back only their reports. The CLI and desktop show their progress.
@@ -125,7 +125,7 @@ ya history clear tasks --older-than 30 --dry-run
 
 | CLI alias | API model ID | Current model version | Image input |
 | --- | --- | --- | --- |
-| `flash` (default) | `deepseek-flash` | `DeepSeek-V4.1-Flash-1017` | Yes |
+| `flash` (default) | `deepseek-flash` | `DeepSeek-V4.1-Flash-1214` | Yes |
 | `pro` | `deepseek-v4-pro` | `DeepSeek-V4-Pro-0813` | No |
 
 > [!WARNING]

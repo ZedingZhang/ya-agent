@@ -366,7 +366,7 @@ describe("DeepSeek client", () => {
     expect(seen).not.toHaveProperty("reasoning_effort");
   });
 
-  it("streams Flash-1017 with low thinking effort", async () => {
+  it("streams Flash-1214 with low thinking effort", async () => {
     const fetcher = vi.fn<FetchLike>(async () => streamResponse([
       'data: {"choices":[{"delta":{"reasoning_content":"Thought","content":"Answer"}}]}\n\n',
       'data: [DONE]\n\n',

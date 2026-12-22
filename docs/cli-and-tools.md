@@ -54,7 +54,7 @@ Desktop model menus display the current model versions. CLI aliases and API IDs 
 
 | CLI alias | API model ID | Current model version | Image input |
 | --- | --- | --- | --- |
-| `flash` (default) | `deepseek-flash` | `DeepSeek-V4.1-Flash-1017` | Yes |
+| `flash` (default) | `deepseek-flash` | `DeepSeek-V4.1-Flash-1214` | Yes |
 | `pro` | `deepseek-v4-pro` | `DeepSeek-V4-Pro-0813` | No |
 
 Save defaults via `ya config set`:
@@ -67,7 +67,7 @@ ya config set reasoning-effort max
 
 - **Thinking & reasoning effort:** supports `low`, `high`, and `max` in the CLI, desktop, and saved configuration. Ya defaults to thinking off, with `high` selected when thinking is enabled. Override per request with `ya ask --thinking on --reasoning-effort low "..."`. API-key requests send `reasoning_effort`, while platform-account requests send `output_config.effort`, following DeepSeek's [thinking-mode guide](https://api-docs.deepseek.com/guides/thinking_mode/).
 - **Request timeouts:** API attempts allow up to 90 seconds for the initial response. Non-streaming attempts have a 90-second total deadline. After a streaming response starts, its 90-second idle timeout resets as data or heartbeats arrive, so an active answer can continue beyond 90 seconds. These limits apply to both API keys and platform accounts. Stop or `Ctrl+C` cancels the request; a failed stream is not retried after visible text has been delivered.
-- **Configuration storage and migration:** stored at `~/.ya/config.json` (set `YA_HOME` to choose another state directory) and compatible with earlier Python releases. Older model names (`deepseek-v4-flash`, `deepseek-v4-flash-vision-exp`, the `vision` alias, and the `deepseek-v4.1-flash` and `deepseek-v4-pro-0813` names this project briefly shipped) are normalized to the current API IDs when loaded. DeepSeek also continues to accept the two older Flash API IDs and routes them to `DeepSeek-V4.1-Flash-1017`.
+- **Configuration storage and migration:** stored at `~/.ya/config.json` (set `YA_HOME` to choose another state directory) and compatible with earlier Python releases. Older model names (`deepseek-v4-flash`, `deepseek-v4-flash-vision-exp`, the `vision` alias, and the `deepseek-v4.1-flash` and `deepseek-v4-pro-0813` names this project briefly shipped) are normalized to the current API IDs when loaded. DeepSeek also continues to accept the two older Flash API IDs and routes them to `DeepSeek-V4.1-Flash-1214`.
 
 ## Agent skills
 

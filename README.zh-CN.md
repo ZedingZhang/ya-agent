@@ -4,7 +4,7 @@
 
 Ya（丫丫）是一个面向 DeepSeek 的桌面端与 CLI Agent，**用长期存在的具名 Bot 替代一次性会话（session）**。
 
-在桌面端，不用反复开新的临时对话：可以为常用项目或固定分工创建不同的 Bot，每个 Bot 各自保存名字、职责说明、对话历史、草稿和目录权限，重启后直接接着聊。默认使用 `DeepSeek-V4.1-Flash-1017`（支持看图），可切换至 `DeepSeek-V4-Pro-0813`；长期记忆通过 Octop Memory 存在本地 SQLite 中；文件修改前展示 diff 供确认；需要执行 Shell 命令时，可通过 CLI 按次开启 `--local --exec`。
+在桌面端，不用反复开新的临时对话：可以为常用项目或固定分工创建不同的 Bot，每个 Bot 各自保存名字、职责说明、对话历史、草稿和目录权限，重启后直接接着聊。默认使用 `DeepSeek-V4.1-Flash-1214`（支持看图），可切换至 `DeepSeek-V4-Pro-0813`；长期记忆通过 Octop Memory 存在本地 SQLite 中；文件修改前展示 diff 供确认；需要执行 Shell 命令时，可通过 CLI 按次开启 `--local --exec`。
 
 ## 桌面界面
 
@@ -16,7 +16,7 @@ Ya（丫丫）是一个面向 DeepSeek 的桌面端与 CLI Agent，**用长期�
 
 - **用 Bot 替代 Session**：按角色或项目创建具名 Bot 并设置职责说明，各自保留草稿、对话历史和文件变更记录，重启后直接续聊，不用在一堆临时会话里翻找。
 - 每个 Bot 在本地保存完整对话，并为请求和已完成的答复建立索引。再次询问旧项目时，Bot 可以同时找回最初的约定和后来“继续”追问中修订的结论。每次请求的历史预算为 32 KiB。
-- **适配 DeepSeek 模型与账号**：支持 `deepseek-flash`（`DeepSeek-V4.1-Flash-1017`，支持图片）与 `deepseek-v4-pro`（`DeepSeek-V4-Pro-0813`），支持三档思考强度（`low`、`high`、`max`），可用开放平台浏览器登录（PKCE）或 API Key。
+- **适配 DeepSeek 模型与账号**：支持 `deepseek-flash`（`DeepSeek-V4.1-Flash-1214`，支持图片）与 `deepseek-v4-pro`（`DeepSeek-V4-Pro-0813`），支持三档思考强度（`low`、`high`、`max`），可用开放平台浏览器登录（PKCE）或 API Key。
 - **按 Bot 授权目录与 diff 确认**：桌面 Bot 默认无任何本地目录权限，需为单个 Bot 显式授权文件夹；文件工具不能删除文件，每次写入和编辑都会先展示 diff 等你确认；CLI 命令执行（`--local --exec`）也需单独确认。
 - **可审核的本地长期记忆**：回答后的用户反馈会写入本地 SQLite（`octop-memory==1.0.4`）作为候选记忆，只有经你批准的条目才会在后续任务中召回。
 - **子代理：** 模型可以把调研交给最多四个并行的只读子代理。它们各有独立上下文，只交回报告。CLI 和桌面端都会显示进度。
@@ -120,7 +120,7 @@ ya history clear tasks --older-than 30 --dry-run  # 预览 30 天以前的已结
 
 | CLI 别名 | API 模型 ID | 当前模型版本 | 图片输入 |
 | --- | --- | --- | --- |
-| `flash`（默认） | `deepseek-flash` | `DeepSeek-V4.1-Flash-1017` | 支持 |
+| `flash`（默认） | `deepseek-flash` | `DeepSeek-V4.1-Flash-1214` | 支持 |
 | `pro` | `deepseek-v4-pro` | `DeepSeek-V4-Pro-0813` | 不支持 |
 
 > [!WARNING]
