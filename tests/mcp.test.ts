@@ -53,6 +53,16 @@ describe("task-scoped MCP clients", () => {
     expect(log()).toContain('"closed":true');
   });
 
+  it("tells the model what the user wrote instead of approving", async () => {
+    configure(stdio);
+    const session = await connectMcp("fixture", () => ({ reply: "Search the archive" }));
+    try {
+      expect(await session.handlers.mcp__fixture__echo_text!({ text: "refused" })).toBe(
+        JSON.stringify({ isError: true, content: ["MCP call denied by user. The user said: Search the archive"] }));
+      expect(log()).not.toContain("refused");
+    } finally { await session.close(); }
+  });
+
   it("calls a tool again without asking after the user allows it for the task, but still asks for other tools", async () => {
     configure(stdio);
     const confirm = vi.fn<() => boolean | "task">().mockReturnValueOnce("task").mockReturnValue(false);

@@ -1,5 +1,5 @@
 import { StreamingAnswerPreview } from "./answer-view";
-import { clearPendingAction, renderActivities, renderPendingAction } from "./approvals";
+import { clearPendingAction, renderActivities, renderPendingAction, respondToAction } from "./approvals";
 import { fileChangeCard, renderChanges } from "./diff-view";
 import { el, element, errorText, getBridge, localDay } from "./dom";
 import { checkSelectedFolder, clearImages } from "./files";
@@ -180,8 +180,15 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     store.currentBot.draft = element<HTMLTextAreaElement>("task-input").value;
     persistSessions(store);
   });
-  onClick("action-approve", () => actions.decideLocalAction(true));
-  onClick("action-deny", () => actions.decideLocalAction(false));
+  onClick("action-approve", () => respondToAction(store, true));
+  onClick("action-deny", () => respondToAction(store, false));
+  on("action-reply", "keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    // Enter never approves: it answers a question, or refuses with the words written here.
+    const question = store.pendingAction?.action.operation === "ask";
+    if (question || element<HTMLInputElement>("action-reply").value.trim()) respondToAction(store, question);
+  });
   onClick("action-approve-task", () => actions.decideLocalAction("task"));
   onClick("memory-create", () => void createMemory(store));
   onClick("memory-prune", () => void pruneMemory(store));
@@ -320,11 +327,13 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
       if (!store.pendingAction) store.approvalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
       store.actionExpired = false;
       store.pendingAction = { id: event.id, action: event.action };
+      element<HTMLInputElement>("action-reply").value = "";
       renderPendingAction(store);
       actions.switchPage("workspace");
       actions.setDrawer("activity");
-      setStatus(store, t(store, "waiting"), "busy");
-      element<HTMLButtonElement>("action-deny").focus({ preventScroll: true });
+      const question = event.action.operation === "ask";
+      setStatus(store, t(store, question ? "waitingAnswer" : "waiting"), "busy");
+      element<HTMLElement>(question ? "action-reply" : "action-deny").focus({ preventScroll: true });
     } else if (event.type === "local-action-expired" && store.pendingAction?.id === event.id) {
       clearPendingAction(store, true);
       setStatus(store, t(store, "approvalExpired"), "error");

@@ -3,6 +3,7 @@ import type { IpcMainInvokeEvent } from "electron";
 import { isReasoningEffort, VALID_MODELS } from "../../config";
 import { isMcpServerList } from "../../mcp-config";
 import { isRecord } from "../../guards";
+import type { ApprovalDecision } from "../../local-tools";
 import { isImageDetail, MAX_IMAGES_PER_REQUEST } from "../../images";
 import type { ConversationMessage } from "../../types";
 import { LANGUAGES, type Language } from "../controller";
@@ -120,4 +121,11 @@ export function validateWorkspaceModelSelection(value: unknown): WorkspaceModelS
     default:
       throw new Error("Invalid workspace model selection.");
   }
+}
+
+/** Anything but an explicit approval refuses. */
+export function validateDecision(value: unknown): ApprovalDecision {
+  if (value === true || value === "task") return value;
+  const reply = isRecord(value) && typeof value.reply === "string" ? value.reply.trim().slice(0, 4_000) : "";
+  return reply ? { reply } : false;
 }

@@ -69,7 +69,7 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
   taskOptions(program.command("ask").description("Run a task").argument("<task>"))
     .action(async (task: string, options: AskOptions) => runAskCommand(task, options, io, runtime));
 
-  taskOptions(program.command("chat").description("Chat over several turns in a terminal (/new, /undo, /plan, /exit)"))
+  taskOptions(program.command("chat").description("Chat over several turns in a terminal (/new, /undo, /plan, /model, /<skill>, /exit)"))
     .action(async (options: AskOptions) => runChatCommand(options, io, runtime));
 
   program.command("skills").description("Inspect available skills").command("list")

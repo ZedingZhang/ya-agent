@@ -1,3 +1,4 @@
+import type { AskUser } from "./ask-user";
 import { connectMcpServers, type ConfirmMcpCall } from "./mcp";
 import { assertImageInputSupported, ModelConfig } from "./config";
 import { compactBotHistory, historyRecallQuery } from "./bot-history";
@@ -63,6 +64,8 @@ export interface RunTaskOptions {
   maxToolRounds?: number;
   memoryQuery?: string;
   webMode?: WebMode;
+  /** Lets the model ask the user a question while it works in `localWorkspace`. */
+  onQuestion?: AskUser;
   onSubagent?: (progress: SubagentProgress) => void;
   onContent?: (content: string) => void;
   localWorkspace?: TaskWorkspace;
@@ -157,7 +160,7 @@ export async function runTask(
     try {
       result = await singleAgent(client, task, config, options.webMode ?? "auto", options.onContent,
         localWorkspace, webSearch, images, context, options.signal, mcp,
-        { maxToolRounds: options.maxToolRounds, transcript: options.transcript, onSubagent: options.onSubagent });
+        { maxToolRounds: options.maxToolRounds, transcript: options.transcript, onQuestion: options.onQuestion, onSubagent: options.onSubagent });
     } finally {
       await mcp?.close();
     }

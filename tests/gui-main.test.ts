@@ -74,7 +74,7 @@ describe("GUI pending action lifecycle", () => {
   let event: any;
   const options = { task: "Create notes", webMode: "off", local: true };
   const start = () => mocks.handlers.get("task:run")!(event, options);
-  const respond = (approved: boolean) => {
+  const respond = (approved: unknown) => {
     const payload = sender.send.mock.calls.at(-1)[1];
     mocks.listeners.get("local-action:response")!(event, { id: payload.id, approved });
   };
@@ -448,6 +448,29 @@ describe("GUI pending action lifecycle", () => {
     mocks.run.mockResolvedValue("done");
     await expect(mocks.handlers.get("task:run")!(event, { ...options, history })).rejects.toThrow("Invalid conversation history");
     expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it.each([[{ reply: " Use tabs " }, { reply: "Use tabs" }], [{ reply: " " }, false], [{ approved: true }, false], ["yes", false], ["task", "task"], [true, true]])(
+    "reads the decision %j as %j", async (sent, expected) => {
+      let decision: unknown;
+      mocks.run.mockImplementationOnce(async (_options, callbacks) => {
+        decision = await callbacks.onLocalAction({ operation: "mkdir", paths: ["notes"], summary: "Create" });
+        return "done";
+      });
+      const task = start();
+      await vi.waitFor(() => expect(sender.send.mock.calls.at(-1)?.[1]).toMatchObject({ type: "local-action" }));
+      respond(sent);
+      await task;
+      expect(decision).toEqual(expected);
+    });
+
+  it("waits longer for an answer than for an approval", async () => {
+    mocks.run.mockImplementationOnce(async (_options, callbacks) => callbacks.onLocalAction({ operation: "ask", paths: [], summary: "Which one?" }));
+    const task = expect(start()).rejects.toThrow("The question timed out after 600 seconds");
+    await vi.advanceTimersByTimeAsync(599_000);
+    expect(sender.send.mock.calls.at(-1)[1]).toMatchObject({ type: "local-action" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await task;
   });
 
   it("undoes a bot's last file changes only after the user confirms", async () => {

@@ -166,6 +166,12 @@ describe("undo", () => {
 describe("plan mode", () => {
   const names = (request: Request): string[] => request.tools!.map((tool) => tool.function.name);
 
+  it("still lets the model ask the user a question", async () => {
+    const { requests } = await run(["ask", "--plan", "plan it"], [call("ask_user", { question: "Which one?", options: ["A", "B"] }), { content: "Plan" }], ["2"]);
+    expect(names(requests[0]!)).toContain("ask_user");
+    expect(requests[1]!.messages.at(-1)!.content).toBe('{"answer":"B"}');
+  });
+
   it("offers no tool that changes files or runs commands", async () => {
     const { requests } = await run(["ask", "--plan", "--exec", "plan it"], [{ content: "1. Edit a.txt" }]);
     expect(names(requests[0]!)).toEqual(["task", "local_list", "local_read", "local_search"]);
@@ -193,5 +199,46 @@ describe("JSON output and usage", () => {
     expect(stderr).toContain("[Ya usage] 1,000 input tokens (25% cached), 20 output tokens");
     expect(formatUsage({ input_tokens: 100, cache_read_input_tokens: 300, output_tokens: 5 })).toBe("400 input tokens (75% cached), 5 output tokens");
     expect(formatUsage({})).toBeUndefined();
+  });
+});
+
+describe("talking to the user", () => {
+  const answered = async (tool: object, answer: string) =>
+    JSON.parse(String((await run(["ask", "go"], [tool, { content: "Done" }], [answer, "n"])).requests[1]!.messages.at(-1)!.content));
+  const write = call("local_write", { path: "a.txt", content: "new" });
+
+  it("refuses a change with the user's own words, which the model reads", async () => {
+    expect(await answered(write, "Use b.txt instead")).toMatchObject({ status: "denied", reason: "User declined this action. The user said: Use b.txt instead" });
+    expect(await answered(write, "no")).toMatchObject({ status: "denied", reason: "User declined this action." });
+    expect(existsSync(file("a.txt"))).toBe(false);
+  });
+
+  it("passes on the answer to a question, in the user's words or by number, and says when it was skipped", async () => {
+    const question = call("ask_user", { question: "Which database?", options: ["SQLite", "Postgres"] });
+    expect(await answered(question, "1")).toEqual({ answer: "SQLite" });
+    expect(await answered(question, "MySQL")).toEqual({ answer: "MySQL" });
+    expect(await answered(question, "")).toMatchObject({ answer: null });
+    expect(await answered(call("ask_user", { question: " " }), "")).toHaveProperty("error");
+  });
+
+  it("offers no questions when nobody can answer", async () => {
+    const { requests } = await run(["ask", "go"], [{ content: "Done" }]);
+    expect(requests[0]!.tools!.map((tool) => tool.function.name)).not.toContain("ask_user");
+  });
+});
+
+describe("slash commands in ya chat", () => {
+  it("starts a skill by name, changes the model and reports unknown commands", async () => {
+    const skill = join(root, ".agents", "skills", "notes");
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, "SKILL.md"), "---\nname: notes\ndescription: Organize notes.\n---\nGroup decisions first.");
+    const { code, requests, stderr } = await run(["chat"], [{ content: "Done" }, { content: "Path" }],
+      ["/model", "/model pro", "/model other", "/nots", "/notes for today", "/etc/hosts is what?", "/exit"]);
+    expect(code).toBe(0);
+    expect(stderr).toMatch(/Model: deepseek-flash\n[\s\S]*Model: deepseek-v4-pro\n[\s\S]*model must be 'flash' or 'pro'/u);
+    expect(stderr).toContain("Unknown command /nots. Skills: /notes.");
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({ model: "deepseek-v4-pro" });
+    expect(JSON.stringify(requests[0]!.messages)).toContain("Group decisions first.");
   });
 });

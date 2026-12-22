@@ -4,12 +4,17 @@ import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { setTimeout as sleep } from "node:timers/promises";
+import { abortable } from "./cancellation";
 import { TerminalControlFilter } from "./terminal";
 
 export const DEFAULT_COMMAND_TIMEOUT_SECONDS = 120;
 export const MAX_COMMAND_TIMEOUT_SECONDS = 600;
 export const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024;
 export const MAX_COMMAND_LINES = 50;
+export const DEFAULT_OUTPUT_WAIT_SECONDS = 5;
+export const MAX_OUTPUT_WAIT_SECONDS = 60;
+const MAX_BACKGROUND_COMMANDS = 4;
 
 // Inherit locations and display settings needed by common project tools, not
 // arbitrary application configuration, credentials or authentication helpers.
@@ -87,15 +92,16 @@ export interface CommandResult {
 }
 
 export type CommandEvent =
-  | { type: "start"; id: string; command: string; cwd: string }
-  | { type: "output"; id: string; stream: "stdout" | "stderr"; text: string }
+  | { type: "start"; id: string; command: string; cwd: string; background?: boolean }
+  | { type: "output"; id: string; stream: "stdout" | "stderr"; text: string; background?: boolean }
   | { type: "finish"; id: string; result: CommandResult };
 
 export interface CommandOptions {
   command: string;
   cwd: string;
   displayCwd: string;
-  timeoutSeconds: number;
+  /** Without it, the command runs in the background until it exits or `signal` aborts. */
+  timeoutSeconds?: number;
   signal?: AbortSignal;
   onEvent?: (event: CommandEvent) => void;
   /** Default: the shell that commandShell() finds. */
@@ -130,7 +136,9 @@ export function runCommand(options: CommandOptions): Promise<CommandResult> {
   options.signal?.throwIfAborted();
   const shell = options.shell ?? commandShell();
   validateCommand(options.command, shell.name);
-  if (!Number.isInteger(options.timeoutSeconds) || options.timeoutSeconds < 1 || options.timeoutSeconds > MAX_COMMAND_TIMEOUT_SECONDS) {
+  const { timeoutSeconds } = options;
+  const background = timeoutSeconds === undefined ? { background: true } : {};
+  if (timeoutSeconds !== undefined && (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > MAX_COMMAND_TIMEOUT_SECONDS)) {
     throw new Error(`Command timeout must be an integer from 1 to ${MAX_COMMAND_TIMEOUT_SECONDS} seconds.`);
   }
   const id = randomUUID();
@@ -141,7 +149,7 @@ export function runCommand(options: CommandOptions): Promise<CommandResult> {
   const environment = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => COMMAND_ENVIRONMENT_NAMES.has(name.toUpperCase())));
   const windows = process.platform === "win32";
-  emit({ type: "start", id, command: options.command, cwd: options.displayCwd });
+  emit({ type: "start", id, command: options.command, cwd: options.displayCwd, ...background });
 
   return new Promise<CommandResult>((resolve) => {
     const stdout = new OutputTail();
@@ -155,7 +163,7 @@ export function runCommand(options: CommandOptions): Promise<CommandResult> {
       outputTimer = undefined;
       for (const stream of ["stdout", "stderr"] as const) {
         const text = pending[stream].text();
-        if (text) emit({ type: "output", id, stream, text });
+        if (text) emit({ type: "output", id, stream, text, ...background });
         pending[stream] = new OutputTail();
       }
     };
@@ -212,7 +220,7 @@ export function runCommand(options: CommandOptions): Promise<CommandResult> {
       }, 6_000);
     };
     const abort = (): void => stop("cancelled");
-    const timer = setTimeout(() => stop("timed_out"), options.timeoutSeconds * 1_000);
+    const timer = timeoutSeconds === undefined ? undefined : setTimeout(() => stop("timed_out"), timeoutSeconds * 1_000);
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
 
@@ -251,4 +259,65 @@ export function runCommand(options: CommandOptions): Promise<CommandResult> {
     };
     child.on("close", finish);
   });
+}
+
+interface BackgroundCommand {
+  unread: OutputTail;
+  stop: AbortController;
+  done: Promise<void>;
+  result?: CommandResult;
+}
+
+/** The commands that keep running while a task goes on. The task must call stopAll() when it ends. */
+export class BackgroundCommands {
+  private readonly commands = new Map<string, BackgroundCommand>();
+
+  assertRoom(): void {
+    if ([...this.commands.values()].filter(({ result }) => !result).length >= MAX_BACKGROUND_COMMANDS) {
+      throw new Error(`At most ${MAX_BACKGROUND_COMMANDS} background commands can run at once. Stop one with local_output first.`);
+    }
+  }
+
+  start(options: Omit<CommandOptions, "timeoutSeconds">, onExit: (result: CommandResult) => void): string {
+    const id = `bg${this.commands.size + 1}`;
+    const stop = new AbortController();
+    const command: BackgroundCommand = { unread: new OutputTail(), stop, done: Promise.resolve() };
+    command.done = runCommand({
+      ...options,
+      signal: options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal,
+      onEvent: (event) => {
+        if (event.type === "output") command.unread.append(event.text);
+        options.onEvent?.(event);
+      },
+    }).then((result) => {
+      command.result = result;
+      onExit(result);
+    });
+    this.commands.set(id, command);
+    return id;
+  }
+
+  /** Returns what the command printed since the last call, once it has exited or the wait is over. */
+  async read(id: string, waitSeconds: number, stop = false, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    const command = this.commands.get(id);
+    if (!command) throw new Error("Unknown background command. Use the id that local_run returned in this task.");
+    const wait = new AbortController();
+    try {
+      if (stop) command.stop.abort();
+      await abortable(stop ? command.done
+        : Promise.race([command.done, sleep(waitSeconds * 1_000, undefined, { signal: wait.signal }).catch(() => undefined)]), signal);
+    } finally { wait.abort(); }
+    const { unread, result } = command;
+    command.unread = new OutputTail();
+    return {
+      id, status: result?.status ?? "running",
+      ...(result ? { exitCode: result.exitCode, ...(result.error ? { error: result.error } : {}) } : {}),
+      output: unread.text(), ...(unread.truncated ? { truncated: true } : {}),
+    };
+  }
+
+  async stopAll(): Promise<void> {
+    for (const { stop } of this.commands.values()) stop.abort();
+    await Promise.allSettled([...this.commands.values()].map(({ done }) => done));
+  }
 }

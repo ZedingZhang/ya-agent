@@ -320,6 +320,40 @@ export async function verifyApprovalLifecycle(runtime: DesktopRuntime, window: B
   }
 }
 
+/** Words written in the panel refuse an action or answer a question; they never approve. */
+export async function verifyActionReplies(runtime: DesktopRuntime, window: BrowserWindow): Promise<void> {
+  const enter = "document.querySelector('#action-reply').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));";
+  const type = "document.querySelector('#action-reply').value = ' Use tabs ';";
+  const cases = [
+    ["write", `${type} document.querySelector('#action-deny').click();`, { reply: "Use tabs" }],
+    ["write", `${enter} ${type} ${enter}`, { reply: "Use tabs" }],
+    ["write", "document.querySelector('#action-deny').click();", false],
+    ["ask", "document.querySelectorAll('#action-options button')[1].click();", { reply: "B" }],
+    ["ask", `document.querySelector('#action-approve').click(); ${type} ${enter}`, { reply: "Use tabs" }],
+    ["ask", "document.querySelector('#action-deny').click();", false],
+  ] as const;
+  await window.webContents.executeJavaScript("switchPage('workspace'); setRunning(true);");
+  try {
+    for (const [index, [operation, script, expected]] of cases.entries()) {
+      const id = `smoke-reply-${index}`;
+      const decision = new Promise<unknown>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`No reply arrived for ${operation} (${index}).`)), 5_000);
+        runtime.pendingActions.set(id, { resolve, reject, timer });
+      });
+      runtime.sendTaskEvent({ type: "local-action", id, action: { operation, paths: [], summary: "Which one?", ...(operation === "ask" ? { options: ["A", "B"] } : {}) } });
+      await window.webContents.executeJavaScript(`(async () => {
+        const deadline = Date.now() + 3000;
+        while (pendingAction?.id !== '${id}' && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+        if (document.querySelector('#action-reply').value) throw new Error('An earlier reply was kept.');
+        if (document.querySelector('#action-approve-task').hidden !== ${operation === "ask"}) throw new Error('Wrong buttons for this action.');
+        ${script}
+      })()`);
+      const received = await decision;
+      if (JSON.stringify(received) !== JSON.stringify(expected)) throw new Error(`Reply ${index} arrived as ${JSON.stringify(received)}.`);
+    }
+  } finally { await window.webContents.executeJavaScript("setRunning(false); setStatus(t('done'));"); }
+}
+
 export async function verifyApprovalAccessibility(runtime: DesktopRuntime, window: BrowserWindow): Promise<void> {
   const originalLanguage = await window.webContents.executeJavaScript("state.language") as Language;
   try {

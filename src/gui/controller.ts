@@ -259,6 +259,10 @@ export class GuiController {
       transcript: options.transcript,
       memoryQuery: options.memoryQuery,
       webMode: options.webMode ?? "auto",
+      onQuestion: callbacks.onLocalAction && (async ({ question, options: answers }) => {
+        const decision = await callbacks.onLocalAction!({ operation: "ask", summary: question, paths: [], options: answers });
+        return typeof decision === "object" ? decision.reply : undefined;
+      }),
       onSubagent: callbacks.onSubagent,
       onContent: options.stream ?? true ? callbacks.onContent : undefined,
       localWorkspace,

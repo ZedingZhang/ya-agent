@@ -18,6 +18,8 @@ import { LiveTurns } from "./live-turns";
 import { assertTrustedSender, isTrustedRendererUrl } from "./validators";
 
 export const LOCAL_ACTION_TIMEOUT_MS = 120_000;
+/** A question can need more thought than an approval, and waiting for it risks nothing. */
+export const QUESTION_TIMEOUT_MS = 600_000;
 
 export interface PendingActionEntry {
   resolve: (approved: ApprovalDecision) => void;

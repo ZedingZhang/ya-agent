@@ -1,9 +1,12 @@
 import { conversationDirectory, loadConversation, saveConversation } from "./conversation";
-import { runAskCommand, type ChatSession } from "./ask";
+import { resolveConfig, runAskCommand, type ChatSession } from "./ask";
 import { write } from "./io";
 import type { AskOptions, CliIo, CliRuntime } from "./types";
+import { modelId } from "../config";
+import { errorMessage } from "../guards";
 import { LocalWorkspace } from "../local";
 import { undoNotice } from "../local-tools";
+import { discoverSkills } from "../skills";
 import { escapeTerminalControls } from "../terminal";
 
 /** Takes back the file changes of the last turn that made any, and tells the model. */
@@ -28,7 +31,7 @@ export async function runChatCommand(options: AskOptions, io: CliIo, runtime: Cl
   const session: ChatSession = { directory, history: options.continue ? loadConversation(directory) : [], revisions: new Map(), undoSteps: [] };
   let plan = Boolean(options.plan);
   const earlier = session.history.length / 2;
-  write(io.stderr, `Ya chat${earlier ? ` · continuing ${earlier} earlier turn${earlier === 1 ? "" : "s"}` : ""}. /new starts over; /undo takes back the last file changes; /plan turns plan mode on or off; /exit, Ctrl+D or Ctrl+C at the prompt quits.\n`);
+  write(io.stderr, `Ya chat${earlier ? ` · continuing ${earlier} earlier turn${earlier === 1 ? "" : "s"}` : ""}. /new starts over; /undo takes back the last file changes; /plan turns plan mode on or off; /model shows or changes the model; /<skill> starts a skill; /exit, Ctrl+D or Ctrl+C at the prompt quits.\n`);
   for (;;) {
     let line: string;
     try {
@@ -56,11 +59,28 @@ export async function runChatCommand(options: AskOptions, io: CliIo, runtime: Cl
       write(io.stderr, "Started a new conversation.\n");
       continue;
     }
+    const [name, argument] = task.split(/\s+/u) as [string, string?];
+    if (name === "/model") {
+      try {
+        if (argument) options = { ...options, model: modelId(argument) };
+        write(io.stderr, `Model: ${resolveConfig(options).model}\n`);
+      } catch (error) {
+        write(io.stderr, `${errorMessage(error)}\n`);
+      }
+      continue;
+    }
+    if (/^\/[\w-]+$/u.test(name)) {
+      const skills = await discoverSkills(options.local ? new LocalWorkspace(directory, () => false) : undefined);
+      if (!skills.has(name.slice(1))) {
+        write(io.stderr, `Unknown command ${name}. Skills: ${[...skills.keys()].map((skill) => `/${skill}`).join(", ") || "none"}.\n`);
+        continue;
+      }
+    }
     try {
       // Feedback prompts would interrupt the conversation; memory review stays available through `ya memory`.
       await runAskCommand(task, { ...options, plan, feedback: false }, io, runtime, session);
     } catch (error) {
-      write(io.stderr, `Ya error: ${error instanceof Error ? error.message : String(error)}\n`);
+      write(io.stderr, `Ya error: ${errorMessage(error)}\n`);
     }
   }
 }
