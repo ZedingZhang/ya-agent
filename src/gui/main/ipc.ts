@@ -12,8 +12,8 @@ import { FolderAccessChangedError } from "../folder-grants";
 import { installApplicationMenu } from "../menu";
 import type { ChatMessage } from "../../types";
 import type { SelectedImage, TaskEvent, TaskTransportEvent, UndoOutcome } from "../shared";
-import { DesktopRuntime, LOCAL_ACTION_TIMEOUT_MS } from "./runtime";
-import { restoreBotIds, validateSettings, validateTaskOptions, validateWorkspaceModelSelection, validBotId } from "./validators";
+import { DesktopRuntime, LOCAL_ACTION_TIMEOUT_MS, QUESTION_TIMEOUT_MS } from "./runtime";
+import { restoreBotIds, validateDecision, validateSettings, validateTaskOptions, validateWorkspaceModelSelection, validBotId } from "./validators";
 
 const MAX_UNDO_PATHS = 15;
 
@@ -290,12 +290,13 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
             return;
           }
           const id = randomUUID();
+          const timeout = action.operation === "ask" ? QUESTION_TIMEOUT_MS : LOCAL_ACTION_TIMEOUT_MS;
           const timer = setTimeout(() => {
             runtime.pendingActions.delete(id);
             try { send({ type: "local-action-expired", id }); }
             catch { /* A disconnected renderer cannot keep the approval alive. */ }
-            reject(new Error("Local action approval timed out after 120 seconds."));
-          }, LOCAL_ACTION_TIMEOUT_MS);
+            reject(new Error(`${action.operation === "ask" ? "The question" : "Local action approval"} timed out after ${timeout / 1_000} seconds.`));
+          }, timeout);
           runtime.pendingActions.set(id, { resolve: resolvePromise, reject, timer });
           try {
             event.sender.send("task:event", { type: "local-action", id, action });
@@ -339,7 +340,7 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
     clearTimeout(pending.timer);
     try { runtime.sendTaskEvent({ type: "local-action-resolved", id: raw.id }); }
     catch { /* Approval was accepted; renderer lifecycle handling owns disconnection. */ }
-    pending.resolve(raw.approved === "task" ? "task" : raw.approved === true);
+    pending.resolve(validateDecision(raw.approved));
   });
 
   // Memory, history & external links

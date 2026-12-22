@@ -1,4 +1,4 @@
-import { MAX_COMMAND_LINES, MAX_COMMAND_TIMEOUT_SECONDS, type CommandEvent } from "./commands";
+import { DEFAULT_OUTPUT_WAIT_SECONDS, MAX_COMMAND_LINES, MAX_COMMAND_TIMEOUT_SECONDS, MAX_OUTPUT_WAIT_SECONDS, type CommandEvent } from "./commands";
 import { MAX_EDITS } from "./edits";
 import { MAX_READ_LINES, MAX_SEARCH_RESULTS } from "./local-files";
 import type { FileChange } from "./file-diff";
@@ -12,6 +12,7 @@ export interface LocalAction {
   diff?: string;
   /** The exact command of a "run" action. */
   command?: string;
+  background?: boolean;
 }
 
 export interface LocalActivity {
@@ -23,7 +24,18 @@ export interface LocalActivity {
 }
 
 /** "task" approves this action and every later one like it in the same task: any file change, or the same command in the same directory. */
-export type ApprovalDecision = boolean | "task";
+export type ApprovalDecision = boolean | "task" | { /** Not approved: what the user wrote instead. */ reply: string };
+
+/** An object is truthy, so a decision must never be tested for truth alone. */
+export function isApproved(decision: ApprovalDecision): decision is true | "task" {
+  return decision === true || decision === "task";
+}
+
+/** What the model reads after a refusal. */
+export function refusal(decision: ApprovalDecision | undefined, reason: string): string {
+  return typeof decision === "object" ? `${reason} The user said: ${decision.reply}` : reason;
+}
+
 export type LocalConfirmation = (action: LocalAction) => ApprovalDecision | Promise<ApprovalDecision>;
 export type LocalActivityObserver = (activity: LocalActivity) => void;
 
@@ -110,13 +122,26 @@ function tool(
 
 export const LOCAL_RUN_TOOL = tool(
   "local_run",
-  "Run an approved shell command to check, test, or build the project. Use the syntax of the shell named in your instructions; cmd.exe takes only one line (join steps with &&), and Git Bash needs // before the flags of Windows programs, as in taskkill //F. stdin is closed: use non-interactive, one-shot commands, not watch modes. Returns status, exit code, stdout and stderr tails (64 KiB each), truncation flags and duration. cwd must be inside the workspace; this is not a sandbox. Commands run with the user's permissions after separate approval.",
+  "Run an approved shell command to check, test, or build the project. Use the syntax of the shell named in your instructions; cmd.exe takes only one line (join steps with &&), and Git Bash needs // before the flags of Windows programs, as in taskkill //F. stdin is closed, so use non-interactive commands. Set background for a server or watcher, and only for those: the call returns after the first seconds, and local_output reads what follows. Returns status, exit code, stdout and stderr tails (64 KiB each), truncation flags and duration. cwd must be inside the workspace; this is not a sandbox. Commands run with the user's permissions after separate approval.",
   {
     command: { type: "string", minLength: 1, maxLength: 8_192, description: `At most ${MAX_COMMAND_LINES} lines, one with cmd.exe. Consecutive blank or whitespace-only lines are refused.` },
     cwd: { type: "string", description: "Working directory relative to the workspace (default: .)." },
-    timeout_seconds: { type: "integer", minimum: 1, maximum: MAX_COMMAND_TIMEOUT_SECONDS, description: "Timeout in seconds (default: 120, max: 600)." },
+    timeout_seconds: { type: "integer", minimum: 1, maximum: MAX_COMMAND_TIMEOUT_SECONDS, description: "Timeout in seconds (default: 120, max: 600). Does not apply in the background." },
+    background: { type: "boolean", description: "Keep the command running while you go on. It stops when this task ends." },
   },
   ["command"],
+  false,
+);
+
+export const LOCAL_OUTPUT_TOOL = tool(
+  "local_output",
+  "Read what a background command printed since you last read it, with its status and exit code. Set stop to end the command.",
+  {
+    id: { type: "string", description: "The id that local_run returned." },
+    wait_seconds: { type: "integer", minimum: 0, maximum: MAX_OUTPUT_WAIT_SECONDS, description: `Wait up to this long for the command to exit (default: ${DEFAULT_OUTPUT_WAIT_SECONDS}).` },
+    stop: { type: "boolean" },
+  },
+  ["id"],
   false,
 );
 

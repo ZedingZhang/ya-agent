@@ -97,7 +97,7 @@ ya ask --format markdown "Create a concise table" > answer.md
 
 # Multi-turn: follow up on the last answer here, or chat interactively
 ya ask -c "Now make it shorter"
-ya chat --local --exec   # /undo takes back file changes, /plan toggles plan mode
+ya chat --local --exec   # /undo takes back file changes, /plan toggles plan mode, /model, /<skill>
 
 # Plan without changing anything, or get JSON for a script
 ya ask --local --plan "How should we add pagination?"
@@ -142,6 +142,7 @@ See the [CLI, tools, configuration, and memory reference](docs/cli-and-tools.md)
 | Approved shell command execution (`local_run`) | Yes (per-task opt-in, each command approved) | Yes (`--local --exec`, optional `--approve-commands`) |
 | Task plan for multi-step work (`todo_write`) | Yes (shown above the answer) | Yes (printed to `stderr`) |
 | Plan mode & undo of file changes | Yes | Yes (`--plan`, `/undo` in `ya chat`) |
+| Background commands, questions from the model & refusals with a reason | Yes | Yes (interactive terminal for questions and reasons) |
 | DeepSeek account sign-in & vision input | Yes | Yes |
 | Web search, subagents & thinking controls | Yes | Yes |
 | Octop Memory review & pruning | Yes | Yes (`ya memory ...`) |

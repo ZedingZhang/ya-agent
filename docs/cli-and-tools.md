@@ -19,7 +19,7 @@ ya ask --image ./chart.png "Explain this chart"
 ```sh
 ya ask "Draft release notes from CHANGELOG.md"
 ya ask -c "Shorten them to five bullets"
-ya chat --local --exec   # interactive; /new starts over, /undo, /plan, /exit or Ctrl+D quits
+ya chat --local --exec   # interactive; /new, /undo, /plan, /model, /<skill>, /exit or Ctrl+D quits
 ```
 
 - Each `ya ask` that reaches an answer, or stops after the model has started working, saves its turn as the conversation for the current directory (the `--workspace` root with `--local`). Without `-c/--continue`, a new conversation replaces the previous one. With it, earlier turns are sent as history.
@@ -30,6 +30,8 @@ ya chat --local --exec   # interactive; /new starts over, /undo, /plan, /exit or
 
 - `/undo` in `ya chat` takes back the file changes of the last turn that made any, and tells the model; repeat it to go further back. It restores edited files, removes files and folders Ya created, and moves files back. Anything that changed after Ya wrote it is left alone and reported. Changes made by shell commands or MCP tools are not undone, and the record ends with the session.
 - `/plan` in `ya chat --local` turns [plan mode](#plan-mode) on or off.
+- `/model` shows the model of this session, and `/model pro` or `/model flash` changes it. The saved default stays the same.
+- `/<skill>` starts a [skill](#agent-skills), for example `/notes for today`; `$notes` works as well. An unknown command lists the skills and sends nothing to the model.
 
 Interactive terminals render Ya's common Markdown subset. Redirected output preserves raw Markdown for scripts and files:
 
@@ -48,6 +50,7 @@ ya ask --format json "Create a concise table" > answer.json
 - **Parallel tool calls:** when the model asks for several reads in a row (listing, reading or searching files, web search, web pages, subagents), up to 4 run at the same time. File changes, commands, MCP tools and skills always run one at a time, in order.
 - **Web search and page reading:** unless `--web off`, the model gets `web_search` to find pages and `web_fetch` to read one. With an API key, `web_search` uses [DeepSeek's search API](https://api-docs.deepseek.com/guides/search/), which returns the 5 best results with a summary and **costs $0.75 per 1,000 searches that find something**, on top of model tokens. With DeepSeek account sign-in it uses DuckDuckGo, which is free but returns only titles and links. With the default `--web auto` it decides for itself whether a request needs them; `--web on` also requires at least one search; `--web off` removes both tools. `web_fetch` returns the page title and readable text, preferring the `<main>` or `<article>` element, at most 40,000 characters per call; the model passes `nextOffset` to read further. It follows up to 5 redirects, reads at most 2 MiB, gives up after 20 seconds, and accepts only text content (HTML, plain text, JSON, XML). It refuses local and private network addresses (loopback, private ranges, link-local, cloud metadata) for the URL and every redirect, checked on the address actually connected to. It does not use system proxy settings. DuckDuckGo often blocks automated searches. If it asks for a human check instead of returning results, `web_search` reports that as an error.
 - **Task plan:** every local workspace task (`--local`) also gives the model `todo_write`. For multi-step work it sends its whole checklist (at most 30 steps, each `pending`, `in_progress` or `completed`, at most one in progress), and each update is printed to `stderr` as `[Plan done/total]` followed by the steps, so the answer on `stdout` stays clean. The tool only records the plan; it reads and changes nothing and needs no approval. The list is not saved after the task.
+- **Questions from the model:** in an interactive terminal, a `--local` task also gives the model `ask_user`, for a decision that neither the files nor a sensible default can settle. Answer with the number of a suggestion or in your own words. Enter skips the question, and the model goes on with its best judgment. Subagents and non-interactive runs cannot ask.
 
 ## Models, thinking, and API timeouts
 
@@ -128,7 +131,7 @@ ya ask --mcp notes --mcp issues "Compare the checklist with open issues"
 
 A task can connect up to 8 servers: repeat `--mcp` for each one. They start together, and if any of them fails to start, the others are closed and the task stops before calling the model. Together they can offer at most 128 tools. In the desktop app, reopen Ya after editing the configuration, then tick the servers under **Task options**. The selection clears when the turn starts or you switch bots. A server uses its own filesystem and network permissions, independently of a bot's folder grant. Only configure programs and endpoints you trust. Ya’s built-in workspace tools treat files named `mcp.json` as sensitive.
 
-Ya shows the server, tool name and arguments for each approval. Answer `a` to allow later calls of that same tool without asking for the rest of the task. In scripts, add `--approve-mcp` to authorize calls to the selected servers for that task. Tool results, including server-reported errors, return to the model. Ya includes text and structured data, omits binary blocks, and truncates long results. Subagents cannot call MCP tools. The connection closes when the task ends or is cancelled.
+Ya shows the server, tool name and arguments for each approval. Answer `a` to allow later calls of that same tool without asking for the rest of the task, or refuse by writing what to do instead. In scripts, add `--approve-mcp` to authorize calls to the selected servers for that task. Tool results, including server-reported errors, return to the model. Ya includes text and structured data, omits binary blocks, and truncates long results. Subagents cannot call MCP tools. The connection closes when the task ends or is cancelled.
 
 ## Vision input
 
@@ -180,7 +183,7 @@ The tool set can:
 - edit existing files with revision-checked, exact replacements (`local_edit`);
 - move or rename files and directories.
 
-The file tools **cannot delete files**. Every change displays an absolute path and requires approval (unified diffs are capped at 200 lines). At the prompt, answer `a` to apply this and every later file change of the same task without asking again. `--approve` applies all file changes of the invocation without asking and still prints each diff. In a non-interactive shell, file changes are denied without it.
+The file tools **cannot delete files**. Every change displays an absolute path and requires approval (unified diffs are capped at 200 lines). At the prompt, answer `a` to apply this and every later file change of the same task without asking again. Any answer longer than one character, other than the listed choices, refuses the change and is passed to the model, so you can write what it should do instead. `--approve` applies all file changes of the invocation without asking and still prints each diff. In a non-interactive shell, file changes are denied without it.
 
 ### Plan mode
 
@@ -253,12 +256,13 @@ ya ask --local --exec --approve --approve-commands --no-feedback "Fix the bug an
   - Commands containing terminal control characters are rejected before approval (LF and tab are allowed).
   - Commands are limited to **8,192 characters** and **50 lines**, and consecutive blank or whitespace-only lines are refused. On Windows without Git Bash a command must be **one line** (join steps with `&&`), because `cmd.exe /c` runs only the first line.
   - CLI approvals show the complete, unchanged command with its line count, and escape terminal control characters inside file paths and diffs visibly.
-  - `--approve-commands` approves all commands for that non-interactive invocation. `--approve` does **not** approve commands; interactive terminals prompt for every command. Answer `a` to run that exact command in the same directory again later in the task without asking, even with another timeout.
+  - `--approve-commands` approves all commands for that non-interactive invocation. `--approve` does **not** approve commands; interactive terminals prompt for every command. Answer `a` to run that exact command in the same directory again later in the task without asking, even with another timeout. Write what to do instead to refuse the command and tell the model why.
   - Answer `p`, when offered, to always allow commands that start with the shown words, such as `npm test` or `npm run build`, in this workspace. Anything may follow them except shell operators, redirections, variables and substitutions; such commands still ask. Ya offers no rule for flags like `node -e` or for programs such as `rm`, `sudo`, `curl` and shells. Rules also apply in non-interactive shells. They are stored in `<YA_HOME>/command-rules.json`, never in the workspace, so a cloned repository cannot bring its own; delete an entry there to revoke it. An allowed `npm test` runs whatever the project defines, including changes Ya made.
   - With `--exec`, the model also gets the branch and up to 50 changed files from `git status` at the start of each request. This runs without approval, with file-system monitors disabled, and is skipped in a repository that configures its own Git filters.
   - Library callers can pass `signal` to `runTask` to cancel local tools and pending approvals without configuring a second signal on `LocalWorkspace`.
 - **Execution runtime and limits:**
-  - Runs via `/bin/sh -c` on macOS/Linux. On Windows, Ya uses Git Bash when Git for Windows is installed in its usual place or its `cmd` folder is on `PATH`, and `cmd.exe /d /s /c` otherwise; it never uses WSL's `bash.exe`. Git Bash puts its own programs first on `PATH` and rewrites arguments like `/F` as paths, so flags of Windows programs need `//F`. Commands inherit the installed project toolchain, and `stdin` is closed. Prefer one-shot checks rather than watch modes, interactive programs, or detached background services.
+  - Runs via `/bin/sh -c` on macOS/Linux. On Windows, Ya uses Git Bash when Git for Windows is installed in its usual place or its `cmd` folder is on `PATH`, and `cmd.exe /d /s /c` otherwise; it never uses WSL's `bash.exe`. Git Bash puts its own programs first on `PATH` and rewrites arguments like `/F` as paths, so flags of Windows programs need `//F`. Commands inherit the installed project toolchain, and `stdin` is closed. Interactive programs do not work.
+  - **Background commands:** for a development server or a watcher, the model can set `background`. The approval says so, and is separate from one for the same command in the foreground. The call returns after about 2 seconds with the first output; `local_output` then reads what is new, waits up to 60 seconds for the command to exit, or stops it. Up to 4 can run at once, without a time limit. **They all stop when the task ends**, which in `ya chat` means at the end of each turn. The CLI shows when they start and end, but not their output.
   - Process-tree termination uses OS process controls; if cleanup cannot be confirmed, the result reports an error and bounds output draining instead of hanging.
   - Default timeout is **120 seconds** (the model can request an integer from **1 to 600 seconds**).
   - Each tool result retains the last **64 KiB** of `stdout` and `stderr`, with explicit truncation flags.

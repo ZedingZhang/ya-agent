@@ -35,6 +35,61 @@ describe("command execution and verification", () => {
     return new DeepSeekClient("key", fetcher, undefined, signal);
   };
 
+  describe("in the background", () => {
+    const server = "process.on('SIGTERM', () => process.exit()); console.log('ready'); setTimeout(() => console.log('later'), 2500); setInterval(() => {}, 1000)";
+    const parse = async (result: unknown) => JSON.parse(String(await result));
+    const open = () => {
+      const confirm = vi.fn((_action: LocalAction) => true);
+      const onCommandEvent = vi.fn<(event: CommandEvent) => void>();
+      const workspace = new LocalWorkspace(root, confirm, undefined, { commandsEnabled: true, onCommandEvent });
+      return { confirm, onCommandEvent, workspace, output: (args: object) => parse(workspace.toolHandlers.local_output!({ ...args })) };
+    };
+
+    it("returns while the command runs, reads only new output, and stops it on request", async () => {
+      writeFileSync(join(root, "server.cjs"), server);
+      const { confirm, onCommandEvent, workspace, output } = open();
+      const started = await parse(workspace.run({ command: nodeCommand("server.cjs"), background: true }));
+      expect(started).toMatchObject({ id: "bg1", status: "running", output: "ready\n" });
+      expect(confirm.mock.calls[0]![0].summary).toMatch(/in the background[\s\S]*until it exits or the task ends/u);
+      expect(await output({ id: "bg1", wait_seconds: 3 })).toMatchObject({ status: "running", output: "later\n" });
+      expect(await output({ id: "bg1", stop: true })).toMatchObject({ status: "cancelled", output: "" });
+      expect(onCommandEvent.mock.calls[0]![0]).toMatchObject({ type: "start", background: true });
+      expect(workspace.commandResults).toHaveLength(1);
+      expect(readFileSync(auditLogPath(), "utf8").trim().split("\n").map((line) => JSON.parse(line).status)).toEqual(["started", "cancelled"]);
+      await expect(output({ id: "bg2" })).rejects.toThrow("Unknown background command");
+    }, 20_000);
+
+    it("reports an early exit at once", async () => {
+      writeFileSync(join(root, "fail.cjs"), "console.error('port in use'); process.exit(3)");
+      expect(await parse(open().workspace.run({ command: nodeCommand("fail.cjs"), background: true })))
+        .toMatchObject({ status: "failed", exitCode: 3, output: "port in use\n" });
+    });
+
+    it("stops with the task that started it", async () => {
+      writeFileSync(join(root, "server.cjs"), "require('fs').writeFileSync('pid', String(process.pid)); setInterval(() => {}, 1000)");
+      const { workspace } = open();
+      const call: ToolCall = { id: "run", function: { name: "local_run", arguments: JSON.stringify({ command: nodeCommand("server.cjs"), background: true }) } };
+      const result = await runTask("key", "serve", new ModelConfig(), { localWorkspace: workspace, webMode: "off", clientFactory: (_key, signal) => toolClient(call, signal) });
+      expect(result.commands).toMatchObject([{ status: "cancelled" }]);
+      const pid = Number(readFileSync(join(root, "pid"), "utf8"));
+      expect(() => process.kill(pid, 0)).toThrow();
+    }, 20_000);
+
+    it("needs its own approval and allows four at a time", async () => {
+      writeFileSync(join(root, "server.cjs"), "setInterval(() => {}, 1000)");
+      const confirm = vi.fn((_action: LocalAction) => "task" as const);
+      const workspace = new LocalWorkspace(root, confirm, undefined, { commandsEnabled: true });
+      const run = (background: boolean, seconds = 1) => workspace.run({ command: nodeCommand("server.cjs"), background, timeout_seconds: seconds });
+      try {
+        await run(false);
+        await Promise.all([run(true), run(true)]);
+        await Promise.all([run(true), run(true)]);
+        expect(confirm.mock.calls.map(([action]) => Boolean(action.background))).toContain(true);
+        await expect(run(true)).rejects.toThrow("At most 4 background commands");
+      } finally { await workspace.stopCommands(); }
+    }, 20_000);
+  });
+
   it("rejects disguised approval text even when calling the runner directly", () => {
     const onEvent = vi.fn();
     expect(() => execute("echo visible & rem \x1b[2K\recho visible", { onEvent })).toThrow("unsafe control");

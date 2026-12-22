@@ -48,7 +48,7 @@ export function renderPendingAction(store: RendererStore): void {
   toggle.setAttribute("aria-label", label);
   toggle.title = label;
   const announcement = element<HTMLParagraphElement>("approval-announcement");
-  const message = store.pendingAction ? t(store, "approvalAnnouncement") : store.actionExpired ? t(store, "approvalExpired") : "";
+  const message = store.pendingAction ? t(store, store.pendingAction.action.operation === "ask" ? "waitingAnswer" : "approvalAnnouncement") : store.actionExpired ? t(store, "approvalExpired") : "";
   if (announcement.textContent !== message) announcement.textContent = message;
   if (!store.pendingAction) {
     empty.hidden = false;
@@ -58,7 +58,22 @@ export function renderPendingAction(store: RendererStore): void {
   }
   empty.hidden = true;
   content.hidden = false;
-  const operation = store.pendingAction.action.operation;
+  const { operation, options = [] } = store.pendingAction.action;
+  const question = operation === "ask";
+  element<HTMLButtonElement>("action-approve").textContent = t(store, question ? "sendAnswer" : "approve");
+  element<HTMLButtonElement>("action-deny").textContent = t(store, question ? "skipQuestion" : "deny");
+  element<HTMLButtonElement>("action-approve-task").hidden = question;
+  const reply = element<HTMLInputElement>("action-reply");
+  reply.disabled = Boolean(store.pendingAction.responding);
+  reply.placeholder = t(store, question ? "questionReply" : "denyReply");
+  reply.setAttribute("aria-label", reply.placeholder);
+  element<HTMLDivElement>("action-options").replaceChildren(...options.map((option) => {
+    const button = el("button", "secondary", option);
+    button.type = "button";
+    button.disabled = reply.disabled;
+    button.addEventListener("click", () => decideLocalAction(store, { reply: option }));
+    return button;
+  }));
   element<HTMLButtonElement>("action-approve-task").textContent = t(store, operation === "run" ? "approveTaskRun" : operation === "mcp" ? "approveTaskMcp" : "approveTaskFiles");
   element<HTMLDivElement>("action-summary").textContent = store.pendingAction.action.summary;
   element<HTMLDivElement>("action-paths").textContent = store.pendingAction.action.paths.join("\n");
@@ -86,7 +101,7 @@ export function clearPendingAction(store: RendererStore, expired = store.actionE
 export function decideLocalAction(store: RendererStore, approved: ApprovalDecision): void {
   if (!store.pendingAction || store.pendingAction.responding) return;
   // A committed operation must have a recoverable owner before approval.
-  if (approved && (!store.activeTurn?.turnId || !store.currentBot.turns.includes(store.activeTurn) || !persistSessions(store))) return;
+  if ((approved === true || approved === "task") && (!store.activeTurn?.turnId || !store.currentBot.turns.includes(store.activeTurn) || !persistSessions(store))) return;
   store.pendingAction.responding = true;
   renderPendingAction(store);
   try { getBridge().respondLocalAction(store.pendingAction.id, approved); }
@@ -95,6 +110,16 @@ export function decideLocalAction(store: RendererStore, approved: ApprovalDecisi
     renderPendingAction(store);
     reportTaskError(store, error);
   }
+}
+
+/** The main buttons. What the user wrote is the answer to a question, or goes with a refusal. */
+export function respondToAction(store: RendererStore, accept: boolean): void {
+  const input = element<HTMLInputElement>("action-reply");
+  const reply = input.value.trim();
+  if (store.pendingAction?.action.operation !== "ask") decideLocalAction(store, accept || (reply ? { reply } : false));
+  else if (!accept) decideLocalAction(store, false);
+  else if (reply) decideLocalAction(store, { reply });
+  else input.focus();
 }
 
 export function renderPendingMutation(store: RendererStore, turn: ConversationTurn, container: HTMLElement): void {

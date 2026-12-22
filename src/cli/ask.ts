@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { compactBotHistory } from "../bot-history";
+import type { UserQuestion } from "../ask-user";
 import { abortable } from "../cancellation";
 import type { CommandEvent } from "../commands";
 import { assertImageInputSupported, loadConfig, ModelConfig, modelId } from "../config";
@@ -40,10 +41,23 @@ async function confirmYesNo(io: CliIo, question: string, signal?: AbortSignal): 
   return ["y", "yes"].includes(answer.trim().toLocaleLowerCase("und"));
 }
 
-/** y approves once; a approves this and later actions like it for the rest of the task. */
+/** y approves once; a approves this and later actions like it for the rest of the task. Other words refuse, and the model reads them. */
 async function confirmAction(io: CliIo, question: string, signal?: AbortSignal, alsoYes = (_answer: string): boolean => false): Promise<ApprovalDecision> {
-  const answer = (await abortable(io.prompt(question, false, signal), signal)).trim().toLocaleLowerCase("und");
-  return ["a", "all", "always"].includes(answer) ? "task" : ["y", "yes"].includes(answer) || alsoYes(answer);
+  const reply = (await abortable(io.prompt(question, false, signal), signal)).trim();
+  const answer = reply.toLocaleLowerCase("und");
+  if (["a", "all", "always"].includes(answer)) return "task";
+  if (["y", "yes"].includes(answer) || alsoYes(answer)) return true;
+  // A single character is a mistyped choice, not an explanation.
+  return answer === "no" || reply.length < 2 ? false : { reply };
+}
+
+/** The answer to a question from the model: one of its options by number, or the user's own words. */
+async function answerQuestion({ question, options }: UserQuestion, io: CliIo, signal?: AbortSignal): Promise<string | undefined> {
+  const choices = options.map((option, index) => `  ${index + 1}. ${escapeTerminalControls(option)}\n`).join("");
+  // Like the prompt, the question must stay visible when the answer goes to a file.
+  write(io.stderr, `\n[Ya question]\n  ${escapeTerminalControls(question)}\n${choices}`);
+  const answer = (await abortable(io.prompt(choices ? "Answer (a number or your own words; Enter to skip): " : "Answer (Enter to skip): ", false, signal), signal)).trim();
+  return (options[Number(answer) - 1] ?? answer) || undefined;
 }
 
 
@@ -98,7 +112,7 @@ export async function localConfirm(action: LocalAction, approve: boolean, io: Cl
     if (approve) write(io.stdout, "  Approved by --approve.\n");
     else if (!io.stdin.isTTY) write(io.stdout, "  Denied: non-interactive local changes require --approve.\n");
     if (approve || !io.stdin.isTTY) return approve;
-    return confirmAction(io, "Apply this file change? [y/N/a = all file changes in this task] ", signal);
+    return confirmAction(io, "Apply this file change? [y/N/a = all file changes in this task, or say what to do instead] ", signal);
   }
   if (root !== undefined && action.command !== undefined && isCommandAllowed(root, action.command)) {
     write(io.stdout, `  Allowed by a rule you saved in ${commandRulesPath()}.\n`);
@@ -111,9 +125,9 @@ export async function localConfirm(action: LocalAction, approve: boolean, io: Cl
     return approve;
   }
   const prefix = root !== undefined && action.command !== undefined ? commandPrefix(action.command) : undefined;
-  if (root === undefined || prefix === undefined) return confirmAction(io, "Run this command? [y/N/a = this command again in this task] ", signal);
+  if (root === undefined || prefix === undefined) return confirmAction(io, "Run this command? [y/N/a = this command again in this task, or say what to do instead] ", signal);
   let always = false;
-  const decision = await confirmAction(io, `Run this command? [y/N/a = this command again in this task/p = always allow "${prefix}" in this workspace] `, signal,
+  const decision = await confirmAction(io, `Run this command? [y/N/a = this command again in this task/p = always allow "${prefix}" in this workspace, or say what to do instead] `, signal,
     (answer) => { always = answer === "p"; return always; });
   if (always) {
     try {
@@ -139,9 +153,11 @@ export function showLocalActivity(activity: LocalActivity, io: CliIo): void {
 }
 
 function showCommandEvent(event: CommandEvent, io: CliIo): void {
-  if (event.type === "start") write(io.stderr, `\n[Ya command] ${escapeTerminalControls(event.command)}\n  cwd: ${escapeTerminalControls(event.cwd)}\n`);
-  else if (event.type === "output") write(io.stderr, event.text);
-  else {
+  if (event.type === "start") write(io.stderr, `\n[Ya command${event.background ? " in the background" : ""}] ${escapeTerminalControls(event.command)}\n  cwd: ${escapeTerminalControls(event.cwd)}\n`);
+  else if (event.type === "output") {
+    // What a server prints at any moment would end up in the middle of answers and approval prompts.
+    if (!event.background) write(io.stderr, event.text);
+  } else {
     const result = event.result;
     write(io.stderr, `\n[Ya command ${result.status}] exit=${result.exitCode ?? "null"} ${(result.durationMs / 1_000).toFixed(1)}s\n`);
     if (result.stdoutTruncated || result.stderrTruncated) write(io.stderr, "  Output truncated; Ya receives the last 64 KiB of each stream.\n");
@@ -241,6 +257,10 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       transcript,
       maxToolRounds,
       webMode: options.web,
+      onQuestion: io.stdin.isTTY ? (question) => {
+        flushStream();
+        return answerQuestion(question, io, cancellation.signal);
+      } : undefined,
       onSubagent: ({ description, status }) => {
         flushStream();
         write(io.stderr, `[Subagent] ${escapeTerminalControls(description)}: ${status}\n`);
@@ -256,7 +276,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
             if (!options.approveMcp) write(io.stderr, "MCP call denied. Use --approve-mcp to authorize non-interactive calls.\n");
             return Boolean(options.approveMcp);
           }
-          return confirmAction(io, "Call this MCP tool? [y/N/a = this tool again in this task] ", cancellation.signal);
+          return confirmAction(io, "Call this MCP tool? [y/N/a = this tool again in this task, or say what to do instead] ", cancellation.signal);
         },
       } : undefined,
       clientFactory: (key, signal) => runtime.createClient(key, signal),

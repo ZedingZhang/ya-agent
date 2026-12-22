@@ -95,7 +95,11 @@ export interface CommittedOutcome {
   event: FileOutcome;
 }
 
-export type ApprovalAction = Omit<LocalAction, "operation"> & { operation: LocalAction["operation"] | "mcp" };
+export type ApprovalAction = Omit<LocalAction, "operation"> & {
+  operation: LocalAction["operation"] | "mcp" | "ask";
+  /** Suggested answers to an "ask" action, whose question is in `summary`. */
+  options?: string[];
+};
 
 export type TaskEvent =
   | { type: "started" }

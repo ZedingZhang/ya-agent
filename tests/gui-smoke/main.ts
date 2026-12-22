@@ -11,6 +11,7 @@ import { verifyMemory } from "./verify-memory";
 import { verifyAccountLogin, verifyApplicationMenu, verifySettingsExperience } from "./verify-settings";
 import {
   verifyApprovalAccessibility,
+  verifyActionReplies,
   verifyApprovalLifecycle,
   verifyConversationContext,
   verifyReloadDuringTask,
@@ -58,6 +59,7 @@ app.whenReady().then(async () => {
   await verifyTaskHistory(runtime, window);
   await verifyStorageManagement(window);
   await verifyApprovalLifecycle(runtime, window);
+  await verifyActionReplies(runtime, window);
   await verifyApprovalAccessibility(runtime, window);
   await verifyConversationContext(runtime, window);
   await verifySubagentProgress(runtime, window);

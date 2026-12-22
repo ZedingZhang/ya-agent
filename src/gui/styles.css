@@ -277,6 +277,9 @@ button.send-button { display: grid; width: 30px; min-height: 30px; flex: 0 0 aut
 .action-summary { margin-bottom: 6px; font-weight: 500; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .action-paths { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .action-diff { max-height: 230px; padding: 8px; overflow: auto; font-size: 11px; background: var(--surface-muted); border: 1px solid var(--border); border-radius: 7px; white-space: pre; }
+.action-options { display: grid; gap: 6px; margin-top: 8px; }
+.action-options button { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.action-reply { width: 100%; margin-top: 10px; }
 .button-row { display: flex; justify-content: flex-end; gap: 7px; margin-top: 12px; }
 .action-panel:has(#action-content:not([hidden])) { background: color-mix(in srgb, var(--active-bg) 55%, var(--surface)); box-shadow: inset 3px 0 0 var(--accent); }
 #toggle-activity.has-pending { color: #fff; background: var(--accent); box-shadow: 0 2px 8px var(--focus-ring); }

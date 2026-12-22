@@ -493,7 +493,7 @@ describe("CLI", () => {
     const capture = fakeIo(true, ["n"]);
     const action: LocalAction = { operation: "run", paths: [home.path], summary: "Run command: npm test" };
     expect(await localConfirm(action, true, capture.io)).toBe(false);
-    expect(capture.prompts).toEqual(["Run this command? [y/N/a = this command again in this task] "]);
+    expect(capture.prompts).toEqual(["Run this command? [y/N/a = this command again in this task, or say what to do instead] "]);
     expect(capture.stdout.output).toContain("npm test");
   });
 
@@ -503,7 +503,7 @@ describe("CLI", () => {
     expect(await localConfirm(action, false, capture.io)).toBe("task");
     expect(await localConfirm(action, false, capture.io)).toBe(true);
     expect(await localConfirm(action, false, capture.io)).toBe(false);
-    expect(capture.prompts[0]).toBe("Apply this file change? [y/N/a = all file changes in this task] ");
+    expect(capture.prompts[0]).toBe("Apply this file change? [y/N/a = all file changes in this task, or say what to do instead] ");
   });
 
   it("applies --approve to file changes in a terminal, but not to commands", async () => {
@@ -534,7 +534,7 @@ describe("CLI", () => {
     const command = "echo first\n\n\techo last";
     await workspace.run({ command });
     expect(capture.stdout.output).toContain(`Run command (3 lines):\n${command}`);
-    expect(capture.prompts).toEqual(["Run this command? [y/N/a = this command again in this task] "]);
+    expect(capture.prompts).toEqual(["Run this command? [y/N/a = this command again in this task, or say what to do instead] "]);
     const output = capture.stdout.output;
     await expect(workspace.run({ command: `echo hidden;${"\n".repeat(8_000)}npm test` })).rejects.toThrow(/lines/u);
     expect(capture.stdout.output).toBe(output);

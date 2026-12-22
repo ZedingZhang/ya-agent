@@ -871,6 +871,18 @@ describe("GUI controller", () => {
     expect(readFileSync(join(folder, "notes.txt"), "utf8")).toBe("final");
   });
 
+  it("turns the reply to a question into its answer, and a click on approve into none", async () => {
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", usage: {} }));
+    const controller = new GuiController(runner, async () => undefined);
+    controller.setSessionApiKey("test-key");
+    const onLocalAction = vi.fn().mockReturnValueOnce({ reply: "SQLite" }).mockReturnValue(true);
+    await controller.run({ task: "Ask" }, { onLocalAction });
+    const ask = runner.mock.calls[0]![3]!.onQuestion!;
+    await expect(ask({ question: "Which?", options: ["SQLite"] })).resolves.toBe("SQLite");
+    expect(onLocalAction).toHaveBeenCalledWith({ operation: "ask", summary: "Which?", paths: [], options: ["SQLite"] });
+    await expect(ask({ question: "Which?", options: [] })).resolves.toBeUndefined();
+  });
+
   it("offers only reading tools in plan mode, even with commands allowed", async () => {
     const folder = join(home.path, "workspace");
     mkdirSync(folder);

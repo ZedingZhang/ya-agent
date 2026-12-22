@@ -3,7 +3,10 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createTwoFilesPatch } from "diff";
 import { appendAuditRecord } from "./audit-log";
 import { abortable } from "./cancellation";
-import { DEFAULT_COMMAND_TIMEOUT_SECONDS, MAX_COMMAND_TIMEOUT_SECONDS, runCommand, validateCommand, type CommandResult } from "./commands";
+import {
+  BackgroundCommands, DEFAULT_COMMAND_TIMEOUT_SECONDS, DEFAULT_OUTPUT_WAIT_SECONDS, MAX_COMMAND_TIMEOUT_SECONDS, MAX_OUTPUT_WAIT_SECONDS,
+  runCommand, validateCommand, type CommandResult,
+} from "./commands";
 import { BOT_PERMISSIONS_DIR, dataHome } from "./config";
 import { textRevision } from "./edits";
 import { createFileChange } from "./file-diff";
@@ -14,8 +17,8 @@ import {
   MAX_TEXT_BYTES, isSensitive, listDirectory, outsideWorkspace, physicalWorkspacePath, readText, readWindow, readWindowOptions, searchFiles,
 } from "./local-files";
 import {
-  LOCAL_RUN_TOOL, LOCAL_TOOLS,
-  type ConfirmEdit, type LocalAction, type LocalActivity,
+  isApproved, LOCAL_OUTPUT_TOOL, LOCAL_RUN_TOOL, LOCAL_TOOLS, refusal,
+  type ApprovalDecision, type ConfirmEdit, type LocalAction, type LocalActivity,
   type LocalActivityObserver, type LocalConfirmation, type LocalWorkspaceOptions, type ScopedFolderIO, type UndoStep,
 } from "./local-tools";
 import { editText, writeText } from "./publish-edit";
@@ -46,7 +49,10 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   confirm: LocalConfirmation;
   readonly onActivity?: LocalActivityObserver;
   readonly commandResults: CommandResult[] = [];
+  private readonly background = new BackgroundCommands();
   private readonly taskApprovals: Set<string>;
+  /** Changes and commands run one at a time, so this belongs to the current one. */
+  private decision?: ApprovalDecision;
   private readonly revisions: Map<string, string>;
 
   constructor(root: string, confirm: LocalConfirmation, onActivity?: LocalActivityObserver, private readonly options: LocalWorkspaceOptions<Scope> = {}) {
@@ -91,7 +97,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
 
   get tools(): ToolDefinition[] {
     if (this.isReadOnly) return LOCAL_TOOLS.filter((tool) => Object.hasOwn(this.toolHandlers, tool.function.name));
-    return [...LOCAL_TOOLS, ...(this.commandsEnabled ? [LOCAL_RUN_TOOL] : []), TODO_TOOL];
+    return [...LOCAL_TOOLS, ...(this.commandsEnabled ? [LOCAL_RUN_TOOL, LOCAL_OUTPUT_TOOL] : []), TODO_TOOL];
   }
 
   get toolHandlers(): Record<string, ToolHandler> {
@@ -107,7 +113,10 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       local_write: (arguments_) => this.write(arguments_),
       local_edit: (arguments_) => this.edit(arguments_),
       local_move: (arguments_) => this.move(arguments_),
-      ...(this.commandsEnabled ? { local_run: (arguments_: ToolArguments) => this.run(arguments_) } : {}),
+      ...(this.commandsEnabled ? {
+        local_run: (arguments_: ToolArguments) => this.run(arguments_),
+        local_output: (arguments_: ToolArguments) => this.commandOutput(arguments_),
+      } : {}),
       todo_write: todoHandler(this.options.onTodos),
     };
   }
@@ -214,13 +223,13 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     this.options.signal?.throwIfAborted();
     this.options.assertAccess?.();
     // The user can extend an approval to the rest of the task: any file change, or the same command in the same directory.
-    const key = action.operation === "run" ? `run\0${action.paths[0]}\0${action.command}` : "files";
+    const key = action.operation === "run" ? `run\0${action.paths[0]}\0${action.background ? "background" : ""}\0${action.command}` : "files";
     if (this.taskApprovals.has(key)) return true;
-    const approved = await abortable(Promise.resolve(this.confirm(action)), this.options.signal);
+    const decision = this.decision = await abortable(Promise.resolve(this.confirm(action)), this.options.signal);
     this.options.signal?.throwIfAborted();
     this.options.assertAccess?.();
-    if (approved === "task") this.taskApprovals.add(key);
-    if (approved) return true;
+    if (decision === "task") this.taskApprovals.add(key);
+    if (isApproved(decision)) return true;
     const auditError = this.tryAudit(action.operation, action.paths, "denied");
     const auditWarning = auditError
       ? `Audit log write failed (${auditError}) while recording the declined ${action.operation} action.`
@@ -260,7 +269,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     changeId?: string,
   ): string {
     if (!approved) {
-      return JSON.stringify({ status: "denied", operation, path: this.relativePath(paths[0]!), reason: "User declined this action." });
+      return JSON.stringify({ status: "denied", operation, path: this.relativePath(paths[0]!), reason: refusal(this.decision, "User declined this action.") });
     }
     const auditError = this.tryAudit(operation, paths, "success", undefined, metadata);
     if (auditError) {
@@ -289,6 +298,9 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     if (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout < 1 || timeout > MAX_COMMAND_TIMEOUT_SECONDS) {
       throw new Error(`Command timeout must be an integer from 1 to ${MAX_COMMAND_TIMEOUT_SECONDS} seconds.`);
     }
+    const { background = false } = arguments_;
+    if (typeof background !== "boolean") throw new Error("background must be true or false.");
+    if (background) this.background.assertRoom();
     const cwdInput = arguments_.cwd ?? ".";
     const cwd = this.resolveInput(cwdInput);
     const outcome = await this.runAudited("run", () => [cwd], async () => {
@@ -297,8 +309,8 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       const directory = typeof checked === "string" ? checked : await checked;
       const lineCount = command.split("\n").length;
       const action: LocalAction = {
-        operation: "run", paths: [cwd], command,
-        summary: `Run command (${lineCount} ${lineCount === 1 ? "line" : "lines"}):\n${command}\nDirectory: ${cwd}\nTimeout: ${timeout}s\nRuns with your account permissions and can modify files or access the network.`,
+        operation: "run", paths: [cwd], command, ...(background ? { background } : {}),
+        summary: `Run command${background ? " in the background" : ""} (${lineCount} ${lineCount === 1 ? "line" : "lines"}):\n${command}\nDirectory: ${cwd}\n${background ? "Runs until it exits or the task ends." : `Timeout: ${timeout}s`}\nRuns with your account permissions and can modify files or access the network.`,
       };
       if (!(await this.confirmed(action))) {
         return { approved: false as const };
@@ -309,15 +321,26 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       if (current !== directory) {
         throw new Error("Command directory changed while awaiting approval. Request approval again.");
       }
-      const result = await runCommand({
-        command, cwd: directory, displayCwd: this.relativePath(cwd), timeoutSeconds: timeout,
-        signal: this.options.signal, onEvent: this.options.onCommandEvent,
-      });
+      const options = { command, cwd: directory, displayCwd: this.relativePath(cwd), signal: this.options.signal, onEvent: this.options.onCommandEvent };
+      if (background) {
+        const auditError = this.tryAudit("run", [cwd], "started");
+        const id = this.background.start(options, (result) => {
+          this.commandResults.push(result);
+          this.tryAudit("run", [cwd], result.status, result.error, { exitCode: result.exitCode, durationMs: result.durationMs });
+        });
+        return { approved: true as const, background: id, auditError };
+      }
+      const result = await runCommand({ ...options, timeoutSeconds: timeout });
       this.commandResults.push(result);
       return { approved: true as const, result };
     });
     if (!outcome.approved) {
-      return JSON.stringify({ status: "denied", command, cwd: this.relativePath(cwd), reason: "User declined this command. It was not executed." });
+      return JSON.stringify({ status: "denied", command, cwd: this.relativePath(cwd), reason: refusal(this.decision, "User declined this command. It was not executed.") });
+    }
+    if (outcome.background !== undefined) {
+      const auditWarning = outcome.auditError && `The command started, but recording it to the audit log failed (${outcome.auditError}).`;
+      this.activity("run", [cwd], "success", auditWarning, outcome.auditError);
+      return JSON.stringify({ ...await this.background.read(outcome.background, 2, false, this.options.signal), ...(auditWarning ? { warning: auditWarning } : {}) });
     }
     const { result } = outcome;
     const auditError = this.tryAudit("run", [cwd], result.status, result.error, { exitCode: result.exitCode, durationMs: result.durationMs });
@@ -333,6 +356,15 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         }
       : result);
   }
+
+  private async commandOutput({ id, wait_seconds: wait = DEFAULT_OUTPUT_WAIT_SECONDS, stop = false }: ToolArguments): Promise<string> {
+    if (typeof id !== "string" || typeof stop !== "boolean") throw new Error("local_output needs an id; stop must be true or false.");
+    if (typeof wait !== "number" || !(wait >= 0 && wait <= MAX_OUTPUT_WAIT_SECONDS)) throw new Error(`wait_seconds must be from 0 to ${MAX_OUTPUT_WAIT_SECONDS}.`);
+    return JSON.stringify(await this.background.read(id, wait, stop, this.options.signal));
+  }
+
+  /** Ends the commands that still run in the background. */
+  stopCommands(): Promise<void> { return this.background.stopAll(); }
 
   /** The directory a command starts in. A desktop grant checks it through the folder worker, like every file operation. */
   private commandDirectory(cwd: string): string | Promise<string> {
