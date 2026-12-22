@@ -94,6 +94,10 @@ ya ask "解释递归"
 ya ask --web on "比较两种方案的最新依据"
 ya ask --format markdown "生成一个简洁表格" > answer.md
 
+# 多轮对话：接着当前目录的上一次回答追问，或进入交互式聊天
+ya ask -c "再精简一点"
+ya chat --local --exec   # /undo 撤销文件变更，/plan 开关计划模式
+
 # 只出计划不改文件；或输出 JSON 供脚本使用
 ya ask --local --plan "分页功能应该怎么加？"
 ya ask --format json "解释递归" > answer.json
@@ -132,9 +136,10 @@ ya history clear tasks --older-than 30 --dry-run  # 预览 30 天以前的已结
 
 | 功能 | 桌面 GUI | CLI |
 | --- | --- | --- |
-| 具名 Bot 与本地对话记录 | 支持 | 单次任务调用（共享任务记录） |
+| 具名 Bot 与本地对话记录 | 支持 | 按目录保存对话（`ask -c`、`ya chat`） |
 | 目录范围内的文件工具与 diff 确认 | 支持（按 Bot 目录授权） | 支持（`--local`，可选 `--approve`） |
 | 已批准的 Shell 命令执行（`local_run`） | 支持（按任务开启，逐条审批） | 支持（`--local --exec`，可选 `--approve-commands`） |
+| 多步任务的计划清单（`todo_write`） | 支持（显示在回答上方） | 支持（输出到 `stderr`） |
 | 计划模式与撤销文件变更 | 支持 | 支持（`--plan`，`ya chat` 中的 `/undo`） |
 | DeepSeek 平台账号登录与视觉输入 | 支持 | 支持 |
 | 网页检索、子代理与思考强度控制 | 支持 | 支持 |
