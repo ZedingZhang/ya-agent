@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main] # Pull requests run below; a second run per commit only queues for scarce macOS runners.
   pull_request:
 
 permissions:
