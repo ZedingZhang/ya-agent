@@ -242,9 +242,18 @@ describe("local workspace", () => {
     expect(results.results).toEqual([]);
   });
 
-  it("requires existing parents for mkdir and write", async () => {
+  it("creates missing parents for write after approval, but not for mkdir", async () => {
     await expect(workspace.mkdir({ path: "missing/child" })).rejects.toThrow(/Parent directory/u);
-    await expect(workspace.write({ path: "missing/file.txt", content: "x" })).rejects.toThrow(/Parent directory/u);
+    workspace.confirm = () => false;
+    await workspace.write({ path: "missing/deep/file.txt", content: "x" });
+    expect(existsSync(join(root, "missing"))).toBe(false);
+    workspace.confirm = (action) => { actions.push(action); return true; };
+    await workspace.write({ path: "missing/deep/file.txt", content: "x" });
+    expect(readFileSync(join(root, "missing", "deep", "file.txt"), "utf8")).toBe("x");
+    expect(actions.at(-1)!.summary).toContain(`Create missing folder: ${join(workspace.root, "missing", "deep")}`);
+    await expect(workspace.write({ path: "missing/deep/file.txt/child.txt", content: "x" })).rejects.toThrow(/not a directory/u);
+    await expect(workspace.write({ path: "new/credentials/file.txt", content: "x" })).rejects.toThrow(/sensitive/u);
+    expect(existsSync(join(root, "new"))).toBe(false);
     const result = JSON.parse(await workspace.mkdir({ path: "created" })) as { status: string };
     expect(result.status).toBe("ok");
     expect(statSync(join(root, "created")).isDirectory()).toBe(true);

@@ -10,6 +10,8 @@ export interface LocalAction {
   paths: string[];
   summary: string;
   diff?: string;
+  /** The exact command of a "run" action. */
+  command?: string;
 }
 
 export interface LocalActivity {
@@ -58,6 +60,8 @@ export interface LocalWorkspaceOptions<Scope extends ScopedFolderIO | undefined 
   appendAudit?: (record: Record<string, unknown>) => void;
   /** Approvals the user extended to the rest of the task; shared by copies made with withSignal. */
   taskApprovals?: Set<string>;
+  /** Revision of each file as the model last saw it; a chat passes one map to all its turns. */
+  revisions?: Map<string, string>;
 }
 
 function tool(
@@ -100,7 +104,7 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
   tool("local_list", "List up to 200 entries in a directory inside the authorized workspace.", pathProperty),
   tool(
     "local_read",
-    `Read a UTF-8 text file up to 1 MiB inside the authorized workspace. Returns exact content and the whole file's revision for local_edit. At most ${MAX_READ_LINES} lines or 256 KiB are returned per call; a partial result adds startLine, endLine, totalLines and truncated, so read the rest with offset. Sensitive files are blocked.`,
+    `Read a UTF-8 text file up to 1 MiB inside the authorized workspace. Returns exact content. Read a file before editing it. At most ${MAX_READ_LINES} lines or 256 KiB are returned per call; a partial result adds startLine, endLine, totalLines and truncated, so read the rest with offset. Sensitive files are blocked.`,
     {
       ...pathProperty,
       offset: { type: "integer", minimum: 1, description: "First line to return, counted from 1 (default: 1)." },
@@ -121,16 +125,16 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
   tool("local_mkdir", "Create one directory inside the workspace. Its parent must already exist. The client asks the user before writing.", pathProperty, ["path"]),
   tool(
     "local_write",
-    "Create a non-sensitive UTF-8 text file, or replace an entire non-sensitive file only when explicitly needed. Prefer local_edit for changes to existing files. Its parent must already exist. The client shows a diff and asks before writing.",
+    "Create a non-sensitive UTF-8 text file, or replace an entire non-sensitive file only when explicitly needed. Prefer local_edit for changes to existing files. Missing parent folders are created, except in a desktop folder, where local_mkdir must create them first. The client shows a diff and asks before writing.",
     { ...pathProperty, content: { type: "string" } },
     ["path", "content"],
   ),
   tool(
     "local_edit",
-    "Edit an existing non-sensitive writable UTF-8 file using the latest revision from local_read, local_write or local_edit and exact old_text/new_text replacements. Each old_text must occur exactly once in the original file, with enough context to disambiguate; ranges cannot overlap. No fuzzy matching or newline normalization. A batch is approved and applied as a whole; stale and read-only files are rejected. On conflict, read again and rebuild the edits.",
+    "Edit an existing non-sensitive writable UTF-8 file with exact old_text/new_text replacements. Read the file first; a file you just wrote or edited needs no new read. Each old_text must occur exactly once in the original file, with enough context to disambiguate; ranges cannot overlap. No fuzzy matching; \\n also matches the line breaks of a CRLF file. A batch is approved and applied as a whole; read-only files and files that changed since you read them are rejected. On conflict, read again and rebuild the edits.",
     {
       ...pathProperty,
-      expected_revision: { type: "string", pattern: "^[a-f0-9]{64}$" },
+
       edits: {
         type: "array",
         minItems: 1,
@@ -143,7 +147,7 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
         },
       },
     },
-    ["path", "expected_revision", "edits"],
+    ["path", "edits"],
     false,
   ),
   tool(

@@ -291,9 +291,34 @@ describe("reliable local edits", () => {
     const args = request("code.txt", "old", "new");
     writeFileSync(path, "old plus manual changes");
     await expect(workspace.edit(args)).rejects.toThrow("revision changed");
-    await expect(workspace.edit({ ...args, expected_revision: undefined })).rejects.toThrow("local_read");
+    await expect(workspace.edit({ ...args, expected_revision: undefined })).rejects.toThrow("revision changed");
+    writeFileSync(join(root, "unread.txt"), "old");
+    await expect(workspace.edit({ path: "unread.txt", edits: args.edits })).rejects.toThrow("local_read");
     expect(actions).toEqual([]);
     expect(readFileSync(path, "utf8")).toBe("old plus manual changes");
+  });
+
+  it("edits files it read, wrote or edited without a revision from the model", async () => {
+    writeFileSync(join(root, "read.txt"), "one");
+    workspace.read({ path: "read.txt" });
+    await workspace.write({ path: "written.txt", content: "one" });
+    for (const path of ["read.txt", "written.txt"]) {
+      await workspace.edit({ path, edits: [{ old_text: "one", new_text: "two" }] });
+      await workspace.withSignal(new AbortController().signal).edit({ path, edits: [{ old_text: "two", new_text: "three" }] });
+      expect(readFileSync(join(root, path), "utf8")).toBe("three");
+    }
+  });
+
+  it("reads LF edits as CRLF only in a file that uses CRLF throughout", async () => {
+    const edit = async (content: string, old_text: string, new_text: string): Promise<string> => {
+      writeFileSync(join(root, "code.txt"), content);
+      await workspace.edit(request("code.txt", old_text, new_text));
+      return readFileSync(join(root, "code.txt"), "utf8");
+    };
+    expect(await edit("a\r\nb\r\nc\r\n", "a\nb", "a\nx\nb")).toBe("a\r\nx\r\nb\r\nc\r\n");
+    expect(await edit("a\r\nb\r\n", "b", "b\nc")).toBe("a\r\nb\r\nc\r\n");
+    expect(await edit("a\r\nb\r\n", "a\r\nb", "a\nb")).toBe("a\nb\r\n");
+    await expect(edit("a\r\nb\nc\n", "a\nb", "x")).rejects.toThrow("no exact match");
   });
 
   it("refuses read-only files instead of bypassing their write protection", async () => {

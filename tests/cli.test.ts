@@ -555,6 +555,28 @@ describe("CLI", () => {
     expect(capture.prompts[0]).toBe("Apply this file change? [y/N/a = all file changes in this task] ");
   });
 
+  it("applies --approve to file changes in a terminal, but not to commands", async () => {
+    const capture = fakeIo(true, ["n"]);
+    expect(await localConfirm({ operation: "write", paths: [home.path], summary: "Create text file" }, true, capture.io)).toBe(true);
+    expect(capture.prompts).toEqual([]);
+    expect(await localConfirm({ operation: "run", paths: [home.path], summary: "Run command", command: "npm test" }, true, capture.io, undefined, home.path)).toBe(false);
+    expect(capture.prompts).toHaveLength(1);
+  });
+
+  it("answers p to always allow a command prefix in one workspace", async () => {
+    const capture = fakeIo(true, ["p", "n", "n", "p"]);
+    const ask = (command: string, root = home.path) => localConfirm({ operation: "run", paths: [root], summary: command, command }, false, capture.io, undefined, root);
+    expect(await ask("npm test")).toBe(true);
+    expect(capture.prompts[0]).toContain('p = always allow "npm test" in this workspace');
+    expect(await ask("npm test -- tests/cli.test.ts")).toBe(true);
+    expect(capture.prompts).toHaveLength(1);
+    expect(await ask("npm test && del notes.txt")).toBe(false);
+    expect(await ask("npm test", join(home.path, "other"))).toBe(false);
+    // Without a safe prefix, p is not offered and does not approve.
+    expect(await ask("node -e 1")).toBe(false);
+    expect(capture.prompts.at(-1)).not.toContain("p =");
+  });
+
   it.skipIf(process.platform === "win32")("shows the full bounded command and line count next to CLI approval", async () => {
     const capture = fakeIo(true, ["n"]);
     const workspace = new LocalWorkspace(home.path, (action) => localConfirm(action, false, capture.io), undefined, { commandsEnabled: true });

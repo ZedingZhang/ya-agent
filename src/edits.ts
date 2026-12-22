@@ -11,12 +11,16 @@ export function applyTextEdits(original: string, edits: unknown, maxBytes: numbe
   if (!Array.isArray(edits) || edits.length === 0 || edits.length > MAX_EDITS) {
     throw new Error(`edits must contain 1–${MAX_EDITS} replacements.`);
   }
+  // Models usually write LF. In a file that only uses CRLF, read such edits as CRLF instead of failing or mixing endings.
+  const crlf = original.includes("\r\n") && !/(?<!\r)\n/u.test(original);
   const ranges = edits.map((edit: unknown, index) => {
     if (!edit || typeof edit !== "object" || Array.isArray(edit)) throw new Error(`Edit ${index + 1} must be an object.`);
-    const { old_text: oldText, new_text: newText } = edit as Record<string, unknown>;
-    if (typeof oldText !== "string" || !oldText || typeof newText !== "string") {
+    const { old_text: old, new_text: replacement } = edit as Record<string, unknown>;
+    if (typeof old !== "string" || !old || typeof replacement !== "string") {
       throw new Error(`Edit ${index + 1} requires non-empty old_text and string new_text.`);
     }
+    const [oldText, newText] = crlf && !old.includes("\r") && !replacement.includes("\r")
+      ? [old.replaceAll("\n", "\r\n"), replacement.replaceAll("\n", "\r\n")] : [old, replacement];
     if (Buffer.byteLength(newText, "utf8") > maxBytes) throw new Error("Edited text larger than 1 MiB cannot be written.");
     if ([oldText, newText].some((text) => text.includes("\0") || Buffer.from(text, "utf8").toString("utf8") !== text)) {
       throw new Error(`Edit ${index + 1} must contain valid UTF-8 text without NUL bytes.`);

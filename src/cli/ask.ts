@@ -18,8 +18,9 @@ import type { RunResult } from "../orchestrator";
 import { runTask } from "../service";
 import { escapeTerminalControls, formatOutput, StreamingMarkdownRenderer } from "../terminal";
 import { formatTodos, type TodoItem } from "../todos";
-import type { ConversationMessage, ToaProgress } from "../types";
-import { conversationDirectory, loadConversation, saveConversation } from "./conversation";
+import type { ChatMessage, ConversationMessage, ToaProgress } from "../types";
+import { allowCommand, commandPrefix, commandRulesPath, isCommandAllowed } from "./command-rules";
+import { conversationDirectory, extendTranscript, loadConversation, saveConversation } from "./conversation";
 import { parseInteger, write } from "./io";
 import type { AskOptions, CliIo, CliRuntime } from "./types";
 
@@ -41,9 +42,9 @@ async function confirmYesNo(io: CliIo, question: string, signal?: AbortSignal): 
 }
 
 /** y approves once; a approves this and later actions like it for the rest of the task. */
-async function confirmAction(io: CliIo, question: string, signal?: AbortSignal): Promise<ApprovalDecision> {
+async function confirmAction(io: CliIo, question: string, signal?: AbortSignal, alsoYes = (_answer: string): boolean => false): Promise<ApprovalDecision> {
   const answer = (await abortable(io.prompt(question, false, signal), signal)).trim().toLocaleLowerCase("und");
-  return ["a", "all", "always"].includes(answer) ? "task" : ["y", "yes"].includes(answer);
+  return ["a", "all", "always"].includes(answer) ? "task" : ["y", "yes"].includes(answer) || alsoYes(answer);
 }
 
 export async function toaConfirm(options: AskOptions, config: ModelConfig, io: CliIo, signal?: AbortSignal): Promise<boolean> {
@@ -113,20 +114,41 @@ function showMemory(task: string, io: CliIo): void {
   }
 }
 
-export async function localConfirm(action: LocalAction, approveNoninteractive: boolean, io: CliIo, signal?: AbortSignal): Promise<ApprovalDecision> {
+/** Saved command rules apply only with the workspace `root` they belong to. */
+export async function localConfirm(action: LocalAction, approve: boolean, io: CliIo, signal?: AbortSignal, root?: string): Promise<ApprovalDecision> {
   signal?.throwIfAborted();
   write(io.stdout, `\n[Ya local action]\n  ${escapeTerminalControls(action.summary)}\n`);
   if (action.diff) write(io.stdout, `\n${escapeTerminalControls(action.diff)}${action.diff.endsWith("\n") ? "" : "\n"}`);
-  if (!io.stdin.isTTY) {
-    const flag = action.operation === "run" ? "--approve-commands" : "--approve";
-    write(io.stdout, approveNoninteractive
-      ? `  Approved by ${flag} for this non-interactive task.\n`
-      : `  Denied: non-interactive ${action.operation === "run" ? "commands" : "local changes"} require ${flag}.\n`);
-    return approveNoninteractive;
+  if (action.operation !== "run") {
+    if (approve) write(io.stdout, "  Approved by --approve.\n");
+    else if (!io.stdin.isTTY) write(io.stdout, "  Denied: non-interactive local changes require --approve.\n");
+    if (approve || !io.stdin.isTTY) return approve;
+    return confirmAction(io, "Apply this file change? [y/N/a = all file changes in this task] ", signal);
   }
-  return confirmAction(io, action.operation === "run"
-    ? "Run this command? [y/N/a = this command again in this task] "
-    : "Apply this file change? [y/N/a = all file changes in this task] ", signal);
+  if (root !== undefined && action.command !== undefined && isCommandAllowed(root, action.command)) {
+    write(io.stdout, `  Allowed by a rule you saved in ${commandRulesPath()}.\n`);
+    return true;
+  }
+  if (!io.stdin.isTTY) {
+    write(io.stdout, approve
+      ? "  Approved by --approve-commands for this non-interactive task.\n"
+      : "  Denied: non-interactive commands require --approve-commands.\n");
+    return approve;
+  }
+  const prefix = root !== undefined && action.command !== undefined ? commandPrefix(action.command) : undefined;
+  if (root === undefined || prefix === undefined) return confirmAction(io, "Run this command? [y/N/a = this command again in this task] ", signal);
+  let always = false;
+  const decision = await confirmAction(io, `Run this command? [y/N/a = this command again in this task/p = always allow "${prefix}" in this workspace] `, signal,
+    (answer) => { always = answer === "p"; return always; });
+  if (always) {
+    try {
+      allowCommand(root, prefix);
+      write(io.stderr, `Saved. To undo it, edit ${commandRulesPath()}.\n`);
+    } catch (error) {
+      write(io.stderr, `[Could not save this rule: ${error instanceof Error ? error.message : String(error)}]\n`);
+    }
+  }
+  return decision;
 }
 
 function showTodos(todos: TodoItem[], io: CliIo): void {
@@ -156,6 +178,10 @@ function showCommandEvent(event: CommandEvent, io: CliIo): void {
 export interface ChatSession {
   directory: string;
   history: ConversationMessage[];
+  /** What the model sees of earlier turns, tool calls and results included. Kept in memory only. */
+  transcript?: ChatMessage[];
+  /** File revisions the model has seen, so it can edit a file it read in an earlier turn. */
+  revisions: Map<string, string>;
 }
 
 export async function runAskCommand(task: string, options: AskOptions, io: CliIo, runtime: CliRuntime, session?: ChatSession): Promise<void> {
@@ -165,6 +191,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
   if (options.approve && !options.local) throw new Error("--approve requires --local.");
   if (options.exec && !options.local) throw new Error("--exec requires --local.");
   if (options.approveCommands && !options.exec) throw new Error("--approve-commands requires --exec.");
+  const maxToolRounds = options.maxRounds === undefined ? undefined : parseInteger(options.maxRounds, "Tool rounds");
   const config = resolveConfig(options);
   assertImageInputSupported(config.model, options.image.length);
   const apiKey = runtime.loadAccountCredential() ?? runtime.loadApiKey();
@@ -174,6 +201,21 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
   const directory = session?.directory ?? conversationDirectory(options.workspace);
   const history = session?.history ?? (options.continue ? loadConversation(directory) : []);
   if (options.continue && !session && !history.length) write(io.stderr, "No earlier conversation in this directory; starting a new one.\n");
+  const earlier: ChatMessage[] = session?.transcript ?? compactBotHistory(history, task);
+  const transcript: ChatMessage[] = [];
+  const saveTurn = (answer: string): void => {
+    const turns: ConversationMessage[] = [...history, { role: "user", content: task }, { role: "assistant", content: answer }];
+    if (session) {
+      session.history = turns;
+      // Tree of Agents reports no transcript; its answer is what later turns can build on.
+      session.transcript = extendTranscript(earlier, transcript.length ? transcript : turns.slice(-2), turns);
+    }
+    try {
+      saveConversation(directory, turns);
+    } catch (error) {
+      write(io.stderr, `[Could not save this conversation for --continue: ${error instanceof Error ? error.message : String(error)}]\n`);
+    }
+  };
   if (options.showMemory) showMemory(task, io);
   const images = imageContentPartsFromSources(options.image, options.imageDetail);
   const cancellation = new AbortController();
@@ -201,15 +243,15 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       const tail = renderer?.finish();
       if (tail) write(io.stdout, `${tail}\n`);
     };
-    const workspace = options.local
+    const workspace: LocalWorkspace | undefined = options.local
       ? new LocalWorkspace(
         resolve(options.workspace ? expandHome(options.workspace) : process.cwd()),
         (action) => {
           flushStream();
-          return localConfirm(action, action.operation === "run" ? options.approveCommands : options.approve, io, cancellation.signal);
+          return localConfirm(action, action.operation === "run" ? options.approveCommands : options.approve, io, cancellation.signal, workspace?.root);
         },
         (activity) => showLocalActivity(activity, io),
-        { commandsEnabled: options.exec, signal: cancellation.signal,
+        { commandsEnabled: options.exec, signal: cancellation.signal, revisions: session?.revisions,
           onCommandEvent: (event) => { flushStream(); showCommandEvent(event, io); },
           onTodos: (todos) => { flushStream(); showTodos(todos, io); } },
       )
@@ -217,7 +259,9 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     if (renderer) write(io.stdout, "\n[Ya single result]\n\n");
 
     const result = await runTask(apiKey, task, config, {
-      history: compactBotHistory(history, task),
+      history: earlier,
+      transcript,
+      maxToolRounds,
       webMode: options.web,
       toa: options.toa,
       toaWorkers: Number(options.toaWorkers),
@@ -239,6 +283,11 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       clientFactory: (key, signal) => runtime.createClient(key, signal),
       images,
       signal: cancellation.signal,
+    }).catch((error: unknown) => {
+      // Keep the work an interrupted turn finished, so that "continue" can pick it up.
+      const replies = transcript.filter((message) => message.role === "assistant");
+      if (replies.length) saveTurn([...replies.map((message) => message.content), "[Ya: this turn stopped before a final answer.]"].filter(Boolean).join("\n\n"));
+      throw error;
     });
     cancellation.signal.throwIfAborted();
     if (renderer) {
@@ -250,13 +299,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       write(io.stdout, `${formatOutput(result.content, options.format, stdoutIsTty)}\n`);
     }
     if (result.partial) write(io.stderr, "\n[Some ToA worker results were unavailable; the synthesis may be incomplete.]\n");
-    const turns: ConversationMessage[] = [...history, { role: "user", content: task }, { role: "assistant", content: result.content }];
-    if (session) session.history = turns;
-    try {
-      saveConversation(directory, turns);
-    } catch (error) {
-      write(io.stderr, `[Could not save this conversation for --continue: ${error instanceof Error ? error.message : String(error)}]\n`);
-    }
+    saveTurn(result.content);
     await collectFeedback(result, !options.feedback, io, cancellation.signal);
   } finally {
     process.removeListener("SIGINT", interrupt);

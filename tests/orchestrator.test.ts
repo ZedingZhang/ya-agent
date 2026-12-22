@@ -198,15 +198,15 @@ describe("agent orchestration", () => {
     const matching = memory.setStatus(memory.createCandidate("Use PostgreSQL indexes", "evidence").id, "approved");
     const unrelated = memory.setStatus(memory.createCandidate("Use dark terminal themes", "evidence").id, "approved");
     const messages = messagesForTask("Explain PostgreSQL indexes");
-    expect(messages[0]!.content).toContain(matching.text);
-    expect(messages[0]!.content).not.toContain(unrelated.text);
+    expect(messages.at(-2)!.content).toContain(matching.text);
+    expect(JSON.stringify(messages)).not.toContain(unrelated.text);
     const bot = { botProfile: { name: "Reviewer", instructions: "" },
       history: [{ role: "user" as const, content: "Explain PostgreSQL indexes" }, { role: "user" as const, content: "继续" }] };
     const followUp = messagesForTask("Go on.", "", false, [], bot);
-    expect(followUp[0]!.content).toContain(matching.text);
+    expect(followUp.at(-2)!.content).toContain(matching.text);
     expect(followUp.at(-1)).toEqual({ role: "user", content: "Go on." });
-    expect(messagesForTask("Choose terminal themes", "", false, [], bot)[0]!.content).not.toContain(matching.text);
-    expect(messagesForTask("继续", "", false, [], { ...bot, memoryQuery: "Choose terminal themes" })[0]!.content).toContain(unrelated.text);
+    expect(JSON.stringify(messagesForTask("Choose terminal themes", "", false, [], bot))).not.toContain(matching.text);
+    expect(messagesForTask("继续", "", false, [], { ...bot, memoryQuery: "Choose terminal themes" }).at(-2)!.content).toContain(unrelated.text);
   });
 
   it("uses the bot profile for identity and keeps editable instructions in the user role", async () => {
@@ -271,17 +271,22 @@ describe("agent orchestration", () => {
     expect(client.calls[0]!.messages[0]!.content).toContain("Local workspace tools are available");
   });
 
-  it("adds workspace AGENTS.md at user level just before the task", async () => {
+  it("adds workspace AGENTS.md at user level before the history, and reports only this turn's messages", async () => {
     const root = join(home.path, "workspace");
     mkdirSync(root);
     writeFileSync(join(root, "AGENTS.md"), "Run npm test before finishing.");
     const client = new FakeClient();
-    await singleAgent(client, "Fix the bug", new ModelConfig(), "off", () => undefined, new LocalWorkspace(root, () => false));
+    const history: ChatMessage[] = [{ role: "user", content: "Hello" }, { role: "assistant", content: "Hi" }];
+    const transcript: ChatMessage[] = [];
+    await singleAgent(client, "Fix the bug", new ModelConfig(), "off", () => undefined, new LocalWorkspace(root, () => false),
+      undefined, [], history, undefined, undefined, { transcript });
     const messages = client.calls[0]!.messages;
-    expect(messages.at(-1)).toEqual({ role: "user", content: "Fix the bug" });
-    expect(messages.at(-2)!.role).toBe("user");
-    expect(messages.at(-2)!.content).toContain("--- AGENTS.md ---\nRun npm test before finishing.");
+    expect(messages[1]!.role).toBe("user");
+    expect(messages[1]!.content).toContain("--- AGENTS.md ---\nRun npm test before finishing.");
+    expect(messages.slice(2)).toEqual([...history, { role: "user", content: "Fix the bug" }]);
     expect(messages[0]!.content).not.toContain("Run npm test");
+    expect(messages[0]!.content).toMatch(/Current date: \d{4}-\d{2}-\d{2}\./u);
+    expect(transcript).toEqual([{ role: "user", content: "Fix the bug" }, { role: "assistant", content: "answer" }]);
   });
 
   it("uses an injected web-search adapter", async () => {
@@ -319,12 +324,15 @@ describe("agent orchestration", () => {
       expect(result).toMatchObject({ content: "draft text", mode: "toa", partial: false, usage: { worker_count: 2 } });
       expect(recall).toHaveBeenCalledTimes(1);
       expect(client.calls).toHaveLength(3);
-      for (const call of client.calls) expect(call.messages[0]?.content).toContain("shared approved memory");
+      for (const call of client.calls) {
+        expect(call.messages[0]?.content).not.toContain("shared approved memory");
+        expect(call.messages[1]).toMatchObject({ role: "user", content: expect.stringContaining("shared approved memory") });
+      }
       expect(progress.at(-1)).toEqual({ phase: "synthesis", workers: result.workers });
       const next = new FakeClient();
       await toaAgent(next, "Compare options", new ModelConfig(), 2);
       expect(recall).toHaveBeenCalledTimes(2);
-      for (const call of next.calls) expect(call.messages[0]?.content).not.toContain("Approved relevant memory");
+      for (const call of next.calls) expect(JSON.stringify(call.messages)).not.toContain("Approved relevant memory");
     } finally { recall.mockRestore(); }
   });
 

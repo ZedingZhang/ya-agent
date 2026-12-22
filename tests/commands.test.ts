@@ -249,6 +249,14 @@ describe("command execution and verification", () => {
     expect(finish.mock.calls.at(-1)?.[0]).toMatchObject({ type: "finish", result });
   });
 
+  it("does not ask again when only the timeout of an allowed command changes", async () => {
+    const confirm = vi.fn(() => "task" as const);
+    const workspace = new LocalWorkspace(root, confirm, undefined, { commandsEnabled: true });
+    await workspace.run({ command: "echo 1" });
+    await workspace.run({ command: "echo 1", timeout_seconds: 60 });
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
   it("reruns only the same command in the same directory after the user allows it for the task", async () => {
     writeFileSync(join(root, "ok.cjs"), 'console.log("ok");');
     mkdirSync(join(root, "sub"));

@@ -6,7 +6,7 @@ describe("sensitive paths", () => {
   it.each([
     "secrets.json", "secrets.yaml", "Secrets.YML", "client_secret.json", "app-secrets.toml", "clientSecret.json",
     "secrets.prod.yaml", "secret_key.txt", "secret-keys.json", ".secrets", ".secrets.json", "secrets", "secret",
-    "db.secret", "prod.secrets", "secrets.json.bak", ".env", ".env.local", "id_rsa", "server.key", "mcp.json",
+    "db.secret", "prod.secrets", "secrets.json.bak", ".env", ".env.local", "id_rsa", "server.key", "mcp.json", "command-rules.json",
   ])("blocks %s", (name) => {
     expect(isSensitive(join("repo", "config", name))).toBe(true);
   });
