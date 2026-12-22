@@ -22,8 +22,6 @@ describe("configuration", () => {
     expect(config.model).toBe("deepseek-flash");
     expect(config.thinkingEnabled).toBe(false);
     expect(config.reasoningEffort).toBe("high");
-    expect(config.toaTokenBudget).toBe(8_000);
-    expect(config.toaTimeout).toBe(90);
   });
 
   it.each(["low", "high", "max"] as const)("round-trips %s effort through the Python-compatible storage schema", (reasoningEffort) => {
@@ -35,15 +33,13 @@ describe("configuration", () => {
       model: "deepseek-v4-pro",
       thinking_enabled: false,
       reasoning_effort: reasoningEffort,
-      toa_token_budget: 8_000,
-      toa_timeout: 90,
     });
   });
 
   it.each([
     ["malformed JSON", '{"model":'],
     ["a non-object value", "null"],
-    ["an invalid configuration", '{"toa_timeout":181}'],
+    ["an invalid configuration", '{"reasoning_effort":"ultra"}'],
   ])("explains how to recover from %s without changing the file", (_description, contents) => {
     writeFileSync(configPath(), contents);
     expect(loadConfig).toThrow(configPath());
@@ -58,20 +54,18 @@ describe("configuration", () => {
     expect(loadConfig).toThrow(expect.objectContaining({ cause: expect.any(Error) }));
   });
 
-  it("loads the existing snake-case Python configuration", () => {
+  it("loads the snake-case Python configuration and ignores the retired Tree of Agents limits", () => {
     writeFileSync(configPath(), JSON.stringify({
       model: "deepseek-v4-pro",
       thinking_enabled: true,
       reasoning_effort: "max",
-      toa_token_budget: 12_000,
-      toa_timeout: 120,
+      toa_token_budget: 99,
+      toa_timeout: 181,
     }));
     expect(loadConfig()).toEqual(new ModelConfig({
       model: "deepseek-v4-pro",
       thinkingEnabled: true,
       reasoningEffort: "max",
-      toaTokenBudget: 12_000,
-      toaTimeout: 120,
     }));
   });
 
@@ -90,8 +84,6 @@ describe("configuration", () => {
         model: retired,
         thinking_enabled: false,
         reasoning_effort: "high",
-        toa_token_budget: 8_000,
-        toa_timeout: 90,
       }));
       const config = loadConfig();
       expect(config.model).toBe("deepseek-flash");
@@ -107,16 +99,12 @@ describe("configuration", () => {
       model: "deepseek-v4-pro-0813",
       thinking_enabled: false,
       reasoning_effort: "high",
-      toa_token_budget: 8_000,
-      toa_timeout: 90,
     }));
     expect(loadConfig().model).toBe("deepseek-v4-pro");
   });
 
-  it("rejects unsupported models and invalid budgets", () => {
+  it("rejects unsupported models", () => {
     expect(() => new ModelConfig({ model: "deepseek-chat" as never }).validate()).toThrow(/Only deepseek/u);
-    expect(() => new ModelConfig({ toaTokenBudget: 999 }).validate()).toThrow(/between 1000 and 16000/u);
-    expect(() => new ModelConfig({ toaTimeout: 181 }).validate()).toThrow(/between 30 and 180/u);
     expect(() => modelId("legacy")).toThrow(/flash.*pro/u);
   });
 

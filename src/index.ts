@@ -69,8 +69,7 @@ export type {
   ChatTextContentPart,
   ConversationMessage,
   ImageDetail,
-  ToaProgress,
-  ToaWorkerState,
+  SubagentProgress,
   UserContentPart,
   UserImageContentPart,
 } from "./types";

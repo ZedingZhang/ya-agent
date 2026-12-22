@@ -7,22 +7,15 @@ import * as memory from "../src/memory";
 import {
   messagesForTask,
   singleAgent,
-  toaAgent,
+  TASK_TOOL,
   type AgentClient,
 } from "../src/orchestrator";
 import { DeepSeekClient, type FetchLike, type ModelReply } from "../src/deepseek";
-import { search, WEB_SEARCH_TOOL } from "../src/web";
-import type { ChatMessage, ToaProgress, ToolDefinition, ToolHandler, UserImageContentPart } from "../src/types";
+import type { ChatMessage, SubagentProgress, ToolDefinition, ToolHandler, UserImageContentPart } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
 
 function reply(content: string): ModelReply {
   return { content, toolCalls: [], usage: {}, assistantMessage: { role: "assistant", content } };
-}
-
-function workerReports(messages: ChatMessage[]): unknown {
-  const reference = messages.find((message) => message.role === "user" && String(message.content).startsWith("Worker reports:\n"));
-  expect(reference).toBeDefined();
-  return JSON.parse(String(reference!.content).slice("Worker reports:\n".length));
 }
 
 const image: UserImageContentPart = {
@@ -60,9 +53,9 @@ class FakeClient implements AgentClient {
 /** Auto mode streams through the tool loop: send that call (the one with onContent) to the stubbed completeStream draft. */
 function routeStreamingDraft(client: FakeClient): void {
   const later = client.runWithTools.bind(client);
-  client.runWithTools = async (messages, config, maxTokens, tools, handlers, maxRounds, signal, budget, onContent) => onContent
+  client.runWithTools = async (messages, config, maxTokens, tools, handlers, maxRounds, signal, onContent) => onContent
     ? client.completeStream(messages, config, maxTokens, (text) => onContent(text, 0))
-    : later(messages, config, maxTokens, tools, handlers, maxRounds, signal, budget);
+    : later(messages, config, maxTokens, tools, handlers, maxRounds, signal);
 }
 
 describe("agent orchestration", () => {
@@ -107,29 +100,10 @@ describe("agent orchestration", () => {
     expect(client.calls).toHaveLength(0);
   });
 
-  it("only offers personal skills to the ToA coordinator", async () => {
-    installNotesSkill();
-    const client = new FakeClient();
-    await toaAgent(client, "Summarize the meeting", new ModelConfig(), 2, undefined, [], [], undefined, { webMode: "off" });
-    expect(client.calls.map(({ tools }) => tools?.map((tool) => tool.function.name))).toEqual([undefined, undefined, ["load_skill"]]);
-    expect(JSON.stringify(client.calls.slice(0, 2))).not.toContain("Organize meeting notes.");
-  });
-
-  it("exposes external tools only during root synthesis in Tree of Agents", async () => {
-    const client = new FakeClient();
-    const mcp = {
-      tools: [{ ...WEB_SEARCH_TOOL, function: { ...WEB_SEARCH_TOOL.function, name: "mcp__notes__lookup" } }],
-      handlers: { mcp__notes__lookup: () => "answer" },
-    };
-    await toaAgent(client, "Gather evidence", new ModelConfig(), 2, undefined, [], [], undefined, { webMode: "off", mcp });
-    expect(client.calls.map(({ tools }) => tools?.map((tool) => tool.function.name))).toEqual([undefined, undefined, ["mcp__notes__lookup"]]);
-    expect(client.calls[2]!.handlers?.mcp__notes__lookup).toBe(mcp.handlers.mcp__notes__lookup);
-  });
-
   it.each(["Explain recursion", "请解释递归"])("offers web tools in auto mode for %s and streams the tool loop", async (task) => {
     const client = new FakeClient();
     const output: string[] = [];
-    client.runWithTools = async (messages, _config, _maxTokens, tools, handlers, _rounds, _signal, _budget, onContent) => {
+    client.runWithTools = async (messages, _config, _maxTokens, tools, handlers, _rounds, _signal, onContent) => {
       client.calls.push({ messages, tools, handlers });
       onContent?.("Let me check.", 0);
       onContent?.("Recursion is", 1);
@@ -137,7 +111,7 @@ describe("agent orchestration", () => {
       return reply("Recursion is self-reference.");
     };
     const result = await singleAgent(client, task, new ModelConfig(), "auto", (text) => output.push(text));
-    expect(client.calls[0]!.tools?.map((tool) => tool.function.name)).toEqual(["web_search", "web_fetch"]);
+    expect(client.calls[0]!.tools?.map((tool) => tool.function.name)).toEqual(["web_search", "web_fetch", "task"]);
     expect(String(client.calls[0]!.messages[0]!.content)).not.toContain("Call web_search at least once");
     expect(output.join("")).toBe("Let me check.\n\nRecursion is self-reference.");
     expect(result.content).toBe("Recursion is self-reference.");
@@ -160,7 +134,7 @@ describe("agent orchestration", () => {
   ])("adds %s after the streamed text", async (_name, streamText, content, shown) => {
     const client = new FakeClient();
     const output: string[] = [];
-    client.runWithTools = async (_messages, _config, _maxTokens, _tools, _handlers, _rounds, _signal, _budget, onContent) => {
+    client.runWithTools = async (_messages, _config, _maxTokens, _tools, _handlers, _rounds, _signal, onContent) => {
       streamText(onContent!);
       return reply(content);
     };
@@ -212,8 +186,8 @@ describe("agent orchestration", () => {
   it("uses the bot profile for identity and keeps editable instructions in the user role", async () => {
     const botProfile = { name: "Patch reviewer", instructions: "Use short paragraphs." };
     const client = new FakeClient();
-    await toaAgent(client, "Compare changes", new ModelConfig(), 1, () => "[]", [], { botProfile, history: [] });
-    expect(client.calls).toHaveLength(2);
+    await singleAgent(client, "Compare changes", new ModelConfig(), "auto", undefined, undefined, undefined, [], { botProfile, history: [] });
+    expect(client.calls).toHaveLength(1);
     for (const { messages } of client.calls) {
       expect(messages[0]?.content).toContain("as your display name");
       expect(messages[0]?.content).not.toContain("You are Ya");
@@ -252,7 +226,7 @@ describe("agent orchestration", () => {
     const workspace = new LocalWorkspace(root, () => false);
     const client = new FakeClient();
     const output: string[] = [];
-    client.runWithTools = async (messages, _config, _maxTokens, tools, handlers, _rounds, _signal, _budget, onContent) => {
+    client.runWithTools = async (messages, _config, _maxTokens, tools, handlers, _rounds, _signal, onContent) => {
       client.calls.push({ messages, tools, handlers });
       onContent?.("Reading notes.", 0);
       onContent?.("answer", 1);
@@ -296,339 +270,113 @@ describe("agent orchestration", () => {
     expect(client.calls[0]!.handlers?.web_search).toBe(webSearch);
   });
 
-  it("forks one memory snapshot and passes generated reports and drafts at user level", async () => {
+  it("places task-relevant memory at user level", async () => {
     const client = new FakeClient();
     const card: memory.MemoryCard = { id: "1", text: "shared approved memory", kind: "preference",
       evidence: "user feedback", status: "approved", createdAt: "2026-01-01", version: 1 };
-    const recall = vi.spyOn(memory, "selectRelevantCardsAsync").mockResolvedValueOnce([{ card, score: null }]).mockResolvedValue([]);
-    client.runWithTools = async (messages) => {
-      client.calls.push({ messages });
-      const system = String(messages[0]?.content ?? "");
-      if (system.includes("strongest available evidence")) return reply("evidence packet");
-      if (system.includes("skeptical reviewer")) return reply("risk packet");
-      if (system.includes("root coordinator")) {
-        expect(system).not.toContain("evidence packet");
-        expect(system).not.toContain("risk packet");
-        expect(workerReports(messages)).toEqual([
-          { role: "evidence", status: "completed", content: "evidence packet" },
-          { role: "risk", status: "completed", content: "risk packet" },
-        ]);
-        return reply("draft text");
-      }
-      throw new Error("unexpected request");
-    };
+    const recall = vi.spyOn(memory, "selectRelevantCardsAsync").mockResolvedValueOnce([{ card, score: null }]);
     try {
-      const progress: ToaProgress[] = [];
-      const result = await toaAgent(client, "Compare options", new ModelConfig(), 2, undefined, [], [], undefined,
-        { onProgress: (event) => progress.push(event) });
-      expect(result).toMatchObject({ content: "draft text", mode: "toa", partial: false, usage: { worker_count: 2 } });
-      expect(recall).toHaveBeenCalledTimes(1);
-      expect(client.calls).toHaveLength(3);
-      for (const call of client.calls) {
-        expect(call.messages[0]?.content).not.toContain("shared approved memory");
-        expect(call.messages[1]).toMatchObject({ role: "user", content: expect.stringContaining("shared approved memory") });
-      }
-      expect(progress.at(-1)).toEqual({ phase: "synthesis", workers: result.workers });
-      const next = new FakeClient();
-      await toaAgent(next, "Compare options", new ModelConfig(), 2);
-      expect(recall).toHaveBeenCalledTimes(2);
-      for (const call of next.calls) expect(JSON.stringify(call.messages)).not.toContain("Approved relevant memory");
+      await singleAgent(client, "Compare options", new ModelConfig());
+      const { messages } = client.calls[0]!;
+      expect(messages[0]?.content).not.toContain("shared approved memory");
+      expect(messages[1]).toMatchObject({ role: "user", content: expect.stringContaining("shared approved memory") });
     } finally { recall.mockRestore(); }
   });
 
-  it.each(["evidence", "risk"] as const)("keeps role order when %s finishes first", async (first) => {
-    const client = new FakeClient();
-    const started: string[] = [];
-    const finish: Record<string, (value: ModelReply) => void> = {};
-    client.runWithTools = async (messages) => {
-      const system = String(messages[0]?.content);
-      const role = system.includes("strongest available evidence") ? "evidence"
-        : system.includes("skeptical reviewer") ? "risk" : undefined;
-      if (role) {
-        started.push(role);
-        return new Promise<ModelReply>((resolve) => { finish[role] = resolve; });
-      }
-      expect(workerReports(messages)).toEqual([
-        { role: "evidence", status: "completed", content: "evidence packet" },
-        { role: "risk", status: "completed", content: "risk packet" },
-      ]);
-      return reply("synthesis");
-    };
-    const progress: ToaProgress[] = [];
-    const running = toaAgent(client, "Compare options", new ModelConfig(), 2, undefined, [], [], undefined,
-      { onProgress: (event) => progress.push(event) });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(started).toEqual(["evidence", "risk"]);
-    finish[first]!(reply(`${first} packet`));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    const second = first === "evidence" ? "risk" : "evidence";
-    expect(progress.map(({ phase }) => phase)).toEqual(["workers", "workers"]);
-    expect(progress[1]!.workers.find(({ role }) => role === first)?.status).toBe("completed");
-    expect(progress[1]!.workers.find(({ role }) => role === second)?.status).toBe("running");
-    finish[second]!(reply(`${second} packet`));
-    expect(await running).toMatchObject({ content: "synthesis", partial: false });
-    expect(progress[0]!.workers.map(({ status }) => status)).toEqual(["running", "running"]);
-    expect(progress.at(-1)).toEqual({ phase: "synthesis", workers: [
-      { role: "evidence", status: "completed" }, { role: "risk", status: "completed" },
-    ] });
-  });
-
-  it("synthesizes a single evidence worker", async () => {
-    const client = new FakeClient();
-    client.runWithTools = async (messages) => {
-      if (String(messages[0]?.content).includes("strongest available evidence")) return reply("evidence packet");
-      expect(workerReports(messages)).toEqual([{ role: "evidence", status: "completed", content: "evidence packet" }]);
-      return reply("synthesis");
-    };
-    expect(await toaAgent(client, "Compare options", new ModelConfig(), 1))
-      .toMatchObject({ content: "synthesis", partial: false, usage: { worker_count: 1 } });
-  });
-
-  it("propagates vision input to each ToA worker and root synthesis", async () => {
-    const client = new FakeClient();
-    await toaAgent(
-      client,
-      "Explain the chart",
-      new ModelConfig({ model: "deepseek-flash" }),
-      2,
-      async () => "[]",
-      [image],
-    );
-    expect(client.calls).toHaveLength(3);
-    for (const call of client.calls) {
-      expect(call.messages.at(-1)!.content).toEqual([{ type: "text", text: "Explain the chart" }, image]);
-    }
-  });
-
-  it("marks an interrupted JSON worker as failed and excludes its partial answer", async () => {
-    const fetcher = vi.fn<FetchLike>(async (_input, init) => {
-      const messages = JSON.parse(String(init?.body)).messages as ChatMessage[];
-      const system = String(messages[0]?.content);
-      if (system.includes("strongest available evidence")) {
-        return Response.json({ choices: [{ finish_reason: "aborted", message: { role: "assistant", content: "partial worker answer" } }] });
-      }
-      if (system.includes("skeptical reviewer")) {
-        return Response.json({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "risk packet" } }] });
-      }
-      expect(workerReports(messages)).toEqual(expect.arrayContaining([
-        { role: "evidence", status: "failed" }, { role: "risk", status: "completed", content: "risk packet" },
-      ]));
-      expect(JSON.stringify(messages)).not.toContain("partial worker answer");
-      return Response.json({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "partial synthesis" } }] });
-    });
-    const result = await toaAgent(new DeepSeekClient("test-key", fetcher), "Compare options", new ModelConfig(), 2);
-    expect(result.partial).toBe(true);
-    expect(result.workers).toContainEqual({ role: "evidence", status: "failed" });
-    expect(result.content).toBe("partial synthesis");
-  });
-
-  it.each(["evidence", "risk"] as const)("identifies the failed %s worker without forwarding its error", async (failed) => {
-    const client = new FakeClient();
-    client.runWithTools = async (messages) => {
-      const system = String(messages[0]?.content);
-      const role = system.includes("strongest available evidence") ? "evidence"
-        : system.includes("skeptical reviewer") ? "risk" : undefined;
-      if (role === failed) throw new Error("private provider error");
-      if (role) return reply(`${role} packet`);
-      const remaining = failed === "evidence" ? "risk" : "evidence";
-      expect(workerReports(messages)).toEqual(expect.arrayContaining([
-        { role: failed, status: "failed" }, { role: remaining, status: "completed", content: `${remaining} packet` },
-      ]));
-      expect(JSON.stringify(messages)).not.toContain("private provider error");
-      return reply("partial synthesis");
-    };
-    const result = await toaAgent(client, "Compare options", new ModelConfig(), 2);
-    expect(result.partial).toBe(true);
-    expect(result.content).toBe("partial synthesis");
-    expect(result.workers).toContainEqual({ role: failed, status: "failed" });
-  });
-
-  it.each(["evidence", "risk"] as const)("identifies the timed-out %s worker in the coordinator's report", async (timedOut) => {
-    vi.useFakeTimers();
-    try {
-      const client = new FakeClient();
-      client.runWithTools = async (messages) => {
-        const system = String(messages[0]?.content);
-        const role = system.includes("strongest available evidence") ? "evidence"
-          : system.includes("skeptical reviewer") ? "risk" : undefined;
-        if (role === timedOut) return new Promise<ModelReply>(() => undefined);
-        if (role) return reply(`${role} packet`);
-        const remaining = timedOut === "evidence" ? "risk" : "evidence";
-        expect(workerReports(messages)).toEqual(expect.arrayContaining([
-          { role: timedOut, status: "timed_out" }, { role: remaining, status: "completed", content: `${remaining} packet` },
-        ]));
-        return reply("partial synthesis");
-      };
-      const running = toaAgent(client, "Compare options", new ModelConfig({ toaTimeout: 30 }), 2);
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(await running).toMatchObject({ content: "partial synthesis", partial: true,
-        workers: expect.arrayContaining([{ role: timedOut, status: "timed_out" }]) });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("rejects more than two ToA workers", async () => {
-    await expect(toaAgent(new FakeClient(), "task", new ModelConfig(), 3)).rejects.toThrow(/1 or 2/u);
-  });
-
-  it("uses the full budget for workers and synthesis when both reports are empty", async () => {
-    const client = new FakeClient();
-    const allocations: number[] = [];
-    client.runWithTools = async (messages, _config, maxTokens, tools, handlers) => {
-      allocations.push(maxTokens);
-      expect(tools).toBeUndefined();
-      expect(handlers?.web_search).toBeUndefined();
-      const system = String(messages[0]?.content);
-      if (system.includes("strongest available evidence")) return reply("   ");
-      if (system.includes("skeptical reviewer")) return reply("");
-      expect(workerReports(messages)).toEqual([
-        { role: "evidence", status: "failed" }, { role: "risk", status: "failed" },
-      ]);
-      return reply("Limited answer");
-    };
-    const result = await toaAgent(client, "Compare options", new ModelConfig({ toaTokenBudget: 1_000 }), 2,
-      undefined, [], [], undefined, { webMode: "off" });
-    expect(allocations).toEqual([333, 333, 334]);
-    expect(result).toMatchObject({ content: "Limited answer", partial: true });
-  });
-
-  it.each(["fetch", "search"])("aborts an in-flight worker %s on timeout and issues no later requests", async (pending) => {
-    vi.useFakeTimers();
-    try {
-      const workerSignals: AbortSignal[] = [];
-      const searchSignals: AbortSignal[] = [];
-      const fetcher = vi.fn<FetchLike>(async (_url, init) => {
-        const system = String(JSON.parse(String(init?.body)).messages[0]?.content);
-        if (system.includes("strongest available evidence")) {
-          const signal = init!.signal!;
-          workerSignals.push(signal);
-          if (pending === "fetch") return new Promise<Response>((_resolve, reject) => {
-            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-          });
-          return Response.json({ usage: { completion_tokens: 7 }, choices: [{ message: { content: "", tool_calls: [
-            { id: "search", type: "function", function: { name: "web_search", arguments: '{"query":"evidence"}' } },
-          ] } }] });
-        }
-        return Response.json({ usage: { completion_tokens: 11 }, choices: [{ message: { content: "partial synthesis" } }] });
-      });
-      const searchFetcher = vi.fn<FetchLike>(async (_url, init) => new Promise<Response>((_resolve, reject) => {
-        const signal = init!.signal!;
-        searchSignals.push(signal);
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      }));
-      const webSearch: ToolHandler = (args, signal) => search(args, searchFetcher, undefined, signal);
-      const running = toaAgent(new DeepSeekClient("key", fetcher), "Compare options", new ModelConfig({ toaTimeout: 30 }), 1, webSearch);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(workerSignals).toHaveLength(1);
-      if (pending === "search") expect(searchSignals).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(await running).toMatchObject({ content: "partial synthesis", partial: true,
-        usage: { completion_tokens: pending === "search" ? 18 : 11 } });
-      expect(workerSignals[0]?.aborted).toBe(true);
-      if (pending === "search") expect(searchSignals[0]?.aborted).toBe(true);
-      expect(fetcher).toHaveBeenCalledTimes(2);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(fetcher).toHaveBeenCalledTimes(2);
-      expect(searchFetcher).toHaveBeenCalledTimes(pending === "search" ? 1 : 0);
-    } finally { vi.useRealTimers(); }
-  });
-
-  it("cancels all ToA workers with the task without starting synthesis", async () => {
-    const cancellation = new AbortController();
-    const signals: AbortSignal[] = [];
-    const fetcher = vi.fn<FetchLike>(async (_url, init) => new Promise<Response>((_resolve, reject) => {
-      const signal = init!.signal!;
-      signals.push(signal);
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    }));
-    const client = new DeepSeekClient("key", fetcher, undefined, cancellation.signal);
-    const onProgress = vi.fn();
-    const running = toaAgent(client, "Compare options", new ModelConfig(), 2, undefined, [], [], cancellation.signal, { onProgress });
-    const rejected = expect(running).rejects.toThrow("Stop task");
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(signals).toHaveLength(2);
-    cancellation.abort(new Error("Stop task"));
-    await rejected;
-    expect(signals.every((signal) => signal.aborted)).toBe(true);
-    expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(onProgress).toHaveBeenCalledTimes(1);
-  });
-
-  it("cancels pending memory recall before dispatching workers", async () => {
+  it("cancels pending memory recall before sending a request", async () => {
     writeFileSync(join(home.path, "memory.json"), "[]");
     const client = new FakeClient();
     const stop = new AbortController();
-    const onProgress = vi.fn();
-    const running = toaAgent(client, "Compare options", new ModelConfig(), 2, undefined, [], [], stop.signal, { onProgress });
+    const running = singleAgent(client, "Compare options", new ModelConfig(), "auto", undefined, undefined, undefined, [], [], stop.signal);
     stop.abort(new Error("Stopped during recall"));
     await expect(running).rejects.toThrow("Stopped during recall");
     expect(client.calls).toEqual([]);
-    expect(onProgress).not.toHaveBeenCalled();
   });
 
-  it("aborts a pending sibling when the progress consumer fails", async () => {
-    let pendingSignal: AbortSignal | undefined;
-    const fetcher = vi.fn<FetchLike>(async (_input, init) => {
-      const system = JSON.parse(String(init!.body)).messages[0].content;
-      if (system.includes("strongest available evidence")) {
-        return Response.json({ choices: [{ message: { content: "evidence" } }] });
-      }
-      const signal = init!.signal!;
-      pendingSignal = signal;
-      return new Promise<Response>((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  describe("subagents", () => {
+    type Payload = { messages: ChatMessage[]; tools?: ToolDefinition[] };
+    const isSubagent = ({ messages }: Payload): boolean => String(messages[0]?.content).includes("read-only subagent");
+    const delegate = (...prompts: string[]): Response => Response.json({
+      usage: { completion_tokens: 1 },
+      choices: [{ message: { role: "assistant", content: "", tool_calls: prompts.map((prompt) => ({
+        id: prompt, type: "function", function: { name: "task", arguments: JSON.stringify({ description: `Check ${prompt}`, prompt }) },
+      })) } }],
     });
-    const client = new DeepSeekClient("key", fetcher);
-    await expect(toaAgent(client, "task", new ModelConfig(), 2, undefined, [], [], undefined, {
-      onProgress: ({ workers }) => { if (workers.some(({ status }) => status === "completed")) throw new Error("listener failed"); },
-    })).rejects.toThrow("listener failed");
-    expect(pendingSignal?.aborted).toBe(true);
-    expect(fetcher).toHaveBeenCalledTimes(2);
-  });
+    const answer = (content: string): Response => Response.json({
+      usage: { completion_tokens: 10 }, choices: [{ message: { role: "assistant", content } }],
+    });
+    /** The main agent delegates once, then answers. */
+    function fetcherFor(prompts: string[], subagent: (payload: Payload, signal: AbortSignal) => Response | Promise<Response>) {
+      const main: Payload[] = [];
+      const fetcher = vi.fn<FetchLike>(async (_url, init) => {
+        const payload = JSON.parse(String(init?.body)) as Payload;
+        if (isSubagent(payload)) return subagent(payload, init!.signal!);
+        main.push(payload);
+        return main.length === 1 ? delegate(...prompts) : answer("combined");
+      });
+      return { main, fetcher };
+    }
 
-  it.each([
-    { workers: 1, budget: 1_000, account: false },
-    { workers: 2, budget: 1_000, account: true },
-    { workers: 2, budget: 8_000, account: false },
-    { workers: 1, budget: 8_000, account: true },
-    { workers: 1, budget: 16_000, account: false },
-    { workers: 2, budget: 16_000, account: true },
-  ])("bounds every ToA round and totals provider usage: %j", async ({ workers, budget, account }) => {
-    const requests: Array<{ role: string; tokens: number; limit: number }> = [];
-    const fetcher: FetchLike = async (_url, init) => {
-      const payload = JSON.parse(String(init?.body));
-      const system = account ? payload.system.map((part: { text: string }) => part.text).join("\n") : payload.messages[0].content;
-      const role = system.includes("root coordinator") ? "root"
-        : system.includes("skeptical reviewer") ? "risk" : "evidence";
-      if (role === "root") {
-        const inputs = payload.messages.filter((message: ChatMessage) => message.role === "user")
-          .flatMap((message: ChatMessage) => Array.isArray(message.content) ? message.content.flatMap((part) => part.type === "text" ? [part.text] : []) : [message.content]);
-        const reports = inputs.find((value: unknown) => typeof value === "string" && value.startsWith("Worker reports:\n"));
-        const packets = JSON.parse(reports.slice("Worker reports:\n".length));
-        expect(packets).toHaveLength(workers);
-        expect(packets.every((packet: object) => !Object.hasOwn(packet, "usage"))).toBe(true);
+    it("run together with their own context and read-only tools, and report in call order", async () => {
+      const root = join(home.path, "workspace");
+      mkdirSync(root);
+      writeFileSync(join(root, "AGENTS.md"), "Run npm test before finishing.");
+      const subagents: Payload[] = [];
+      const bothStarted = Promise.withResolvers<void>();
+      const { main, fetcher } = fetcherFor(["auth", "storage"], async (payload) => {
+        subagents.push(payload);
+        if (subagents.length === 2) bothStarted.resolve();
+        await bothStarted.promise;
+        if (payload.messages.at(-1)?.content === "auth") await new Promise((done) => setTimeout(done, 20));
+        return answer(`${String(payload.messages.at(-1)?.content)} report`);
+      });
+      const progress: SubagentProgress[] = [];
+      const workspace = new LocalWorkspace(root, () => true, undefined, { commandsEnabled: true });
+      const result = await singleAgent(new DeepSeekClient("key", fetcher), "Private question", new ModelConfig(), "on", undefined, workspace,
+        undefined, [], [], undefined, undefined, { onSubagent: (event) => progress.push(event) });
+
+      expect(result).toMatchObject({ content: "combined", usage: { completion_tokens: 31 } });
+      expect(main[0]!.tools).toContainEqual(TASK_TOOL);
+      expect(main[1]!.messages.slice(-2)).toEqual(["auth", "storage"].map((id) => (
+        { role: "tool", tool_call_id: id, content: JSON.stringify({ report: `${id} report` }) })));
+      for (const { messages, tools } of subagents) {
+        expect(tools?.map((tool) => tool.function.name)).toEqual(["web_search", "web_fetch", "local_list", "local_read", "local_search"]);
+        expect(messages[0]!.content).not.toContain("Call web_search at least once");
+        expect(messages[0]!.content).not.toContain("local_edit");
+        expect(messages[1]!.content).toContain("Run npm test before finishing.");
+        expect(JSON.stringify(messages)).not.toContain("Private question");
       }
-      const tokens = Math.min(80, payload.max_tokens);
-      requests.push({ role, tokens, limit: payload.max_tokens });
-      const content = `${role} answer`;
-      const usage = account ? { input_tokens: 7, output_tokens: tokens, cache_creation_input_tokens: 2 }
-        : { prompt_tokens: 7, completion_tokens: tokens, total_tokens: tokens + 7, completion_tokens_details: { reasoning_tokens: 3 } };
-      if (account) return Response.json({ usage, content: payload.tools?.length && !payload.tool_choice
-        ? [{ type: "tool_use", id: String(requests.length), name: "web_search", input: { query: "evidence" } }]
-        : [{ type: "text", text: content }] });
-      return Response.json({ usage, choices: [{ message: payload.tools?.length && !payload.tool_choice
-        ? { content: "", tool_calls: [{ id: String(requests.length), function: { name: "web_search", arguments: '{"query":"evidence"}' } }] }
-        : { content } }] });
-    };
-    const credential = account ? { kind: "account" as const, token: "grant" } : "key";
-    const result = await toaAgent(new DeepSeekClient(credential, fetcher), "Compare options", new ModelConfig({ toaTokenBudget: budget }), workers, () => "[]");
-    const total = requests.reduce((sum, request) => sum + request.tokens, 0);
-    expect(total).toBeLessThanOrEqual(budget);
-    expect(requests.every((request) => request.limit >= 1 && request.tokens <= request.limit)).toBe(true);
-    expect(result.content).toBe("root answer");
-    expect(result.usage[account ? "output_tokens" : "completion_tokens"]).toBe(total);
-    expect(result.usage[account ? "input_tokens" : "prompt_tokens"]).toBe(requests.length * 7);
-    expect(result.usage.worker_count).toBe(workers);
-    if (!account) expect(result.usage.completion_tokens_details).toEqual({ reasoning_tokens: requests.length * 3 });
+      expect(progress).toEqual([
+        { description: "Check auth", status: "running" }, { description: "Check storage", status: "running" },
+        { description: "Check storage", status: "completed" }, { description: "Check auth", status: "completed" },
+      ]);
+    });
+
+    it("returns one subagent's failure to the main agent without losing the other report", async () => {
+      const { main, fetcher } = fetcherFor(["good", "bad"], ({ messages }) => messages.at(-1)?.content === "bad"
+        ? new Response("no such model", { status: 400 }) : answer("good report"));
+      const progress: SubagentProgress[] = [];
+      const result = await singleAgent(new DeepSeekClient("key", fetcher), "Compare", new ModelConfig(), "auto", undefined, undefined,
+        undefined, [], [], undefined, undefined, { onSubagent: (event) => progress.push(event) });
+      expect(result.content).toBe("combined");
+      const [good, bad] = main[1]!.messages.slice(-2).map((message) => JSON.parse(String(message.content)));
+      expect(good).toEqual({ report: "good report" });
+      expect(bad.error).toContain("400");
+      expect(progress).toContainEqual({ description: "Check bad", status: "failed" });
+    });
+
+    it("stop with the task", async () => {
+      const stop = new AbortController();
+      const signals: AbortSignal[] = [];
+      const { main, fetcher } = fetcherFor(["one", "two"], (_payload, signal) => new Promise((_resolve, reject) => {
+        signals.push(signal);
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        if (signals.length === 2) stop.abort(new Error("Stop task"));
+      }));
+      await expect(singleAgent(new DeepSeekClient("key", fetcher), "Compare", new ModelConfig(), "auto", undefined, undefined,
+        undefined, [], [], stop.signal)).rejects.toThrow("Stop task");
+      expect(signals.every((signal) => signal.aborted)).toBe(true);
+      expect(main).toHaveLength(1);
+    });
   });
 });

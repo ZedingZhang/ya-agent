@@ -117,8 +117,8 @@ describe("GUI renderer modules", () => {
 
   it("ranks settings search queries across English and Chinese labels", () => {
     const catalog = settingsSearchCatalog("zh-CN", "darwin");
-    const matches = rankSettingsSearch("超时", catalog);
-    expect(matches[0]?.id).toBe("setting.timeout");
+    const matches = rankSettingsSearch("流式", catalog);
+    expect(matches[0]?.id).toBe("setting.stream");
     expect(catalog.some((item) => item.id === "setting.keychain")).toBe(true);
     expect(settingsSearchCatalog("en", "linux").some((item) => item.id === "setting.keychain")).toBe(false);
   });

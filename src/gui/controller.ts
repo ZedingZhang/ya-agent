@@ -20,7 +20,7 @@ import {
   type ListTasksOptions, type RunTaskOptions, type TaskRecord,
 } from "../service";
 import type { TodoItem } from "../todos";
-import type { BotProfile, ConversationMessage, ToaProgress, UserImageContentPart, WebMode } from "../types";
+import type { BotProfile, ConversationMessage, SubagentProgress, UserImageContentPart, WebMode } from "../types";
 import { FolderAccessChangedError, FolderGrants, type FolderGrant } from "./folder-grants";
 import { GrantedFolderIO } from "./folder-io";
 import { loadLoginShellPath } from "./shell-path";
@@ -42,8 +42,6 @@ export interface GuiTaskOptions {
   memoryQuery?: string;
   webMode?: WebMode;
   mcpServers?: string[];
-  toa?: boolean;
-  toaWorkers?: number;
   stream?: boolean;
   local?: boolean;
   folderGrantVersion?: string;
@@ -55,7 +53,7 @@ export interface GuiRunCallbacks {
   loadImages?: () => UserImageContentPart[];
   onStarted?: () => void;
   onContent?: (content: string) => void;
-  onToaProgress?: (progress: ToaProgress) => void;
+  onSubagent?: (progress: SubagentProgress) => void;
   onLocalAction?: (action: ApprovalAction) => ApprovalDecision | Promise<ApprovalDecision>;
   onLocalActivity?: (activity: LocalActivity) => void;
   onCommandEvent?: (event: CommandEvent) => void;
@@ -223,13 +221,9 @@ export class GuiController {
     return loadAccountCredential() ?? this.sessionApiKey ?? loadApiKey();
   }
 
-  canStream(options: GuiTaskOptions): boolean {
-    return (options.stream ?? true) && !options.toa;
-  }
 
   async run(options: GuiTaskOptions, callbacks: GuiRunCallbacks = {}): Promise<RunResult> {
     callbacks.signal?.throwIfAborted();
-    if (options.local && options.toa) throw new Error("Local workspace mode cannot be used with Tree of Agents.");
     if (options.exec && !options.local) throw new Error("Shell commands require local tools and a folder grant.");
     let localWorkspace: TaskWorkspace | undefined;
     if (options.local) {
@@ -253,10 +247,8 @@ export class GuiController {
       history: options.history,
       memoryQuery: options.memoryQuery,
       webMode: options.webMode ?? "auto",
-      toa: options.toa ?? false,
-      toaWorkers: options.toaWorkers ?? 2,
-      onToaProgress: callbacks.onToaProgress,
-      onContent: this.canStream(options) ? callbacks.onContent : undefined,
+      onSubagent: callbacks.onSubagent,
+      onContent: options.stream ?? true ? callbacks.onContent : undefined,
       localWorkspace,
       mcp: options.mcpServers?.length ? {
         servers: options.mcpServers,

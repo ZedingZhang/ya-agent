@@ -17,9 +17,9 @@ Ya（丫丫）是一个面向 DeepSeek 的桌面端与 CLI Agent，**用长期�
 - **用 Bot 替代 Session**：按角色或项目创建具名 Bot 并设置职责说明，各自保留草稿、对话历史和文件变更记录，重启后直接续聊，不用在一堆临时会话里翻找。
 - 每个 Bot 在本地保存完整对话，并为请求和已完成的答复建立索引。再次询问旧项目时，Bot 可以同时找回最初的约定和后来“继续”追问中修订的结论。每次请求的历史预算为 32 KiB。
 - **适配 DeepSeek 模型与账号**：支持 `deepseek-flash`（`DeepSeek-V4.1-Flash-1017`，支持图片）与 `deepseek-v4-pro`（`DeepSeek-V4-Pro-0813`），支持三档思考强度（`low`、`high`、`max`），可用开放平台浏览器登录（PKCE）或 API Key。
-- **按 Bot 授权目录与 diff 确认**：桌面 Bot 默认无任何本地目录权限，需为单个 Bot 显式授权文件夹；文件工具不能删除文件，每次写入和编辑都会先展示 diff 等你确认；CLI 命令执行（`--local --exec`）与 ToA 也需单独确认。
+- **按 Bot 授权目录与 diff 确认**：桌面 Bot 默认无任何本地目录权限，需为单个 Bot 显式授权文件夹；文件工具不能删除文件，每次写入和编辑都会先展示 diff 等你确认；CLI 命令执行（`--local --exec`）也需单独确认。
 - **可审核的本地长期记忆**：回答后的用户反馈会写入本地 SQLite（`octop-memory==1.0.4`）作为候选记忆，只有经你批准的条目才会在后续任务中召回。
-- **联网检索与 Tree of Agents（ToA）** 支持最多两个工作 Agent 分工收集证据和评估风险。确认后，它们沿用本次任务的联网设置，受总 Token 预算和各自的超时时限约束。CLI 和桌面端都会显示进度。
+- **子代理：** 模型可以把调研交给最多四个并行的只读子代理。它们各有独立上下文，只交回报告。CLI 和桌面端都会显示进度。
 - **技能（Skills）** 让桌面 bot 和 CLI 复用 `SKILL.md` 中的工作流程。把个人技能放在 `~/.ya/skills/<名称>/SKILL.md`，项目技能放在已授权工作区的 `.agents/skills/<名称>/SKILL.md`。用 `$技能名` 开头可直接调用，也可以让 Ya 按需选择。运行 `ya skills list` 可查看个人技能。[编写与使用示例](docs/cli-and-tools.md#agent-skills)
 - **MCP 工具** 支持每个任务同时连接最多 8 个本地或远程服务。桌面端在「任务选项」勾选服务，CLI 可重复使用 `ya ask --mcp <服务名>`。调用前会展示工具名和参数供确认。[配置与用法](docs/cli-and-tools.md#mcp-tools)
 - **桌面端与 CLI 共用底层**：两端共享配置、认证、长期记忆与跨进程任务记录；Electron 渲染进程没有 Node.js 或直接文件访问权限，仅通过窄化 preload IPC 桥接与主进程通信。
@@ -64,7 +64,7 @@ ya ask --local --exec --workspace "$PWD" "修复这个 bug 并运行相关测试
 - **用 Bot 而非 Session：** 默认提供 **Ya**，按 `Ctrl/⌘+N`（**新建 Bot**）可按任务新建具名 Bot 并设置职责说明；每个 Bot 独立保存对话记录与草稿，随时可在顶部点击 **编辑 Bot** 修改。
 - **按 Bot 授权目录：** 打开 **文件 → 选择文件夹… → 授予访问权限** 将文件工具限制在单个目录及其子目录内，并在支持的文件系统上校验原生目录标识；可随时替换或 **撤销授权**。
 - **免 Git 文件差异：** `local_write` 与 `local_edit` 成功后会在对话中生成可展开的 diff 卡片，并在右上角 **变更** 面板按操作分别记录变更历史。
-- **工作区控制：** `Ctrl/⌘+B` 收起侧栏，`Ctrl/⌘+Enter` 发送任务；模型与推理强度选择即时保存；**任务选项**菜单集中管理本地工具、网页检索、ToA 与图片细节；内置 English / 简体中文界面与**记忆**管理页。
+- **工作区控制：** `Ctrl/⌘+B` 收起侧栏，`Ctrl/⌘+Enter` 发送任务；模型与推理强度选择即时保存；**任务选项**菜单集中管理本地工具、网页检索与图片细节；内置 English / 简体中文界面与**记忆**管理页。
 - **权限边界：** 桌面 Bot 仅使用受目录限制的文件工具；已批准的 Shell 命令执行（`--local --exec`）通过 CLI 提供。
 
 <details>
@@ -96,9 +96,6 @@ ya ask --format markdown "生成一个简洁表格" > answer.md
 
 # 视觉输入（deepseek-flash）
 ya ask --image ./chart.png --image-detail high "解读这张图表"
-
-# Tree of Agents（启动前展示预检；非交互环境需加 --yes）
-ya ask --toa --toa-workers 2 "评估这项架构取舍"
 
 # 本地工作区工具与代码验证命令
 ya ask --local --workspace "$PWD" "总结 notes 目录内容"
@@ -135,7 +132,7 @@ ya history clear tasks --older-than 30 --dry-run  # 预览 30 天以前的已结
 | 目录范围内的文件工具与 diff 确认 | 支持（按 Bot 目录授权） | 支持（`--local`，可选 `--approve`） |
 | 已批准的 Shell 命令执行（`local_run`） | — | 支持（`--local --exec`，可选 `--approve-commands`） |
 | DeepSeek 平台账号登录与视觉输入 | 支持 | 支持 |
-| 网页检索、ToA 预检与思考强度控制 | 支持 | 支持 |
+| 网页检索、子代理与思考强度控制 | 支持 | 支持 |
 | Octop Memory 记忆审查与清理 | 支持 | 支持（`ya memory ...`） |
 
 ## 平台支持
@@ -186,8 +183,8 @@ src/
   commands.ts              已批准的 Shell 执行、输出上限与进程树取消
   memory.ts                带类型的 Octop Memory 进程适配层
   octop-memory.py          SQLite 记忆生命周期、召回与旧 JSON 迁移
-  orchestrator.ts          单 Agent、ToA、网页检索与本地工具编排
-  tokens.ts                ToA 累计生成 Token 预算跟踪
+  orchestrator.ts          Agent 循环、子代理、网页检索与本地工具编排
+  tokens.ts                Token 用量汇总
   cancellation.ts          共享 AbortSignal 取消传播辅助函数
   tasks.ts                 跨进程持久化任务身份与生命周期存储
   task-records.ts          任务记录结构、校验与密钥脱敏
@@ -216,7 +213,7 @@ tests/                     Vitest 行为与回归测试套件
 
 - [安装与独立 Release（Installation & Standalone Releases）](docs/installation.md) — 独立可执行文件、npm tarball、源码安装与 SHA-256 校验
 - [桌面应用指南（Desktop Application Guide）](docs/desktop.md) — 具名 Bot、目录授权、diff 机制、原子写入与渲染器隔离
-- [CLI、工具、配置与长期记忆（CLI, Tools & Memory）](docs/cli-and-tools.md) — 命令参数、模型表、视觉输入、ToA、本地工具、`--exec` 与 Octop Memory
+- [CLI、工具、配置与长期记忆（CLI, Tools & Memory）](docs/cli-and-tools.md) — 命令参数、模型表、视觉输入、子代理、本地工具、`--exec` 与 Octop Memory
 - [认证、安全边界与网络配置（Security & Auth）](docs/security-and-auth.md) — PKCE 登录、钥匙串/明文存储、环境变量白名单与 TLS 代理
 - [发布签名说明（Release Signing）](docs/release-signing.md) — macOS Developer ID / 临时签名、公证与校验
 

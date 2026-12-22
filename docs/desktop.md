@@ -72,8 +72,8 @@ After a successful `local_write` or `local_edit`, the conversation shows an expa
 
 - **Keyboard shortcuts:** `Ctrl/⌘+N` creates a new bot, `Ctrl/⌘+B` collapses the sidebar, `Ctrl/⌘+,` opens or closes **Settings** (organized into **General**, **Account & API**, **Storage**, **Shortcuts**, and **About** with live search via `Ctrl/⌘+F`), and `Ctrl/⌘+Enter` sends a task.
 - **Model & reasoning controls:** live in the workspace and save immediately when changed. `deepseek-flash` is selected by default and supports native vision input; select it before attaching images.
-- **Task options menu:** in the composer; toggles local tools, web search, Tree of Agents (ToA), and image detail (`low` is labeled as API-key-only while signed in with a DeepSeek account).
-- **Additional capabilities:** bilingual English / 简体中文 UI, DeepSeek platform account sign-in and settings, memory review and pruning, ToA preflight, streaming answers (including local and MCP tool loops; ToA stays buffered), vision image selection, and audit-history management.
+- **Task options menu:** in the composer; toggles local tools, web search, and image detail (`low` is labeled as API-key-only while signed in with a DeepSeek account).
+- **Additional capabilities:** bilingual English / 简体中文 UI, DeepSeek platform account sign-in and settings, memory review and pruning, subagent progress, streaming answers (including local and MCP tool loops), vision image selection, and audit-history management.
 - **Memory resilience:** desktop conversation history stays available even if the Octop Memory runtime fails to load.
 
 ## Isolated renderer architecture

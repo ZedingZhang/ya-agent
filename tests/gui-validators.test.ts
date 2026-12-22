@@ -36,43 +36,35 @@ describe("GUI main IPC validators (without Electron mocks)", () => {
       sessionId: " bot-1 ",
       task: "  Summarize changes ",
       webMode: "off",
-      toaWorkers: 1,
       history: [{ role: "user", content: "hi" }],
     });
     expect(parsedTask).toMatchObject({
       sessionId: "bot-1",
       task: "Summarize changes",
       webMode: "off",
-      toaWorkers: 1,
       history: [{ role: "user", content: "hi" }],
     });
 
-    const ordinary = { task: "hi", webMode: "off", toaWorkers: 1 };
+    const ordinary = { task: "hi", webMode: "off" };
     expect(validateTaskOptions({ ...ordinary, mcpServers: ["notes", "issues"] }).mcpServers).toEqual(["notes", "issues"]);
     expect(validateTaskOptions(ordinary)).not.toHaveProperty("mcpServers");
     for (const mcpServers of [{ command: "node" }, "notes", [], ["notes", "notes"]]) {
       expect(() => validateTaskOptions({ ...ordinary, mcpServers })).toThrow("Invalid MCP server selection.");
     }
-    expect(() => validateTaskOptions({ task: "hi", webMode: "off", toaWorkers: 1, exec: true }))
+    expect(() => validateTaskOptions({ task: "hi", webMode: "off", exec: true }))
       .toThrow("Shell commands require local tools.");
     expect(validateTaskOptions({ ...ordinary, local: true, exec: true })).toMatchObject({ local: true, exec: true });
     expect(validateTaskOptions({ ...ordinary, local: true, exec: false })).not.toHaveProperty("exec");
-    expect(() => validateTaskOptions({ task: "hi", webMode: "off", toaWorkers: 3 }))
-      .toThrow("ToA workers must be 1 or 2.");
 
     expect(validateSettings({
       language: "zh-CN",
       stream: false,
       thinkingEnabled: true,
-      toaTokenBudget: 4000,
-      toaTimeout: 90,
       keyStorage: "keychain",
     })).toEqual({
       language: "zh-CN",
       stream: false,
       thinkingEnabled: true,
-      toaTokenBudget: 4000,
-      toaTimeout: 90,
       keyStorage: "keychain",
     });
     expect(() => validateSettings({ language: "fr" })).toThrow("Invalid language.");

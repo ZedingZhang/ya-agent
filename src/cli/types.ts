@@ -43,11 +43,6 @@ export interface AskOptions {
   model?: string;
   thinking?: "on" | "off";
   reasoningEffort?: ReasoningEffort;
-  toa: boolean;
-  yes: boolean;
-  toaWorkers: string;
-  toaTokenBudget?: string;
-  toaTimeout?: string;
   feedback: boolean;
   format: OutputFormat;
   web: WebMode;

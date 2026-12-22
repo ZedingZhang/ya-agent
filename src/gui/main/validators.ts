@@ -59,8 +59,6 @@ export function validateTaskOptions(value: unknown): RendererTaskOptions {
   if (value.mcpServers !== undefined && !isMcpServerList(value.mcpServers)) throw new Error("Invalid MCP server selection.");
   const webMode = value.webMode;
   if (webMode !== "auto" && webMode !== "on" && webMode !== "off") throw new Error("Invalid web mode.");
-  const workers = value.toaWorkers;
-  if (workers !== 1 && workers !== 2) throw new Error("ToA workers must be 1 or 2.");
   const imageIds = value.imageIds ?? [];
   if (!Array.isArray(imageIds) || imageIds.length > MAX_IMAGES_PER_REQUEST || imageIds.some((id) => typeof id !== "string")) {
     throw new Error("Invalid image selection.");
@@ -86,8 +84,6 @@ export function validateTaskOptions(value: unknown): RendererTaskOptions {
     history: messages,
     webMode,
     ...(value.mcpServers ? { mcpServers: [...value.mcpServers] } : {}),
-    toa: Boolean(value.toa),
-    toaWorkers: workers,
     stream: Boolean(value.stream),
     local: Boolean(value.local),
     ...(value.exec ? { exec: true } : {}),
@@ -104,8 +100,6 @@ export function validateSettings(value: unknown): SettingsUpdate {
     language: value.language as Language,
     stream: Boolean(value.stream),
     thinkingEnabled: Boolean(value.thinkingEnabled),
-    toaTokenBudget: Number(value.toaTokenBudget),
-    toaTimeout: Number(value.toaTimeout),
     ...(typeof value.apiKey === "string" ? { apiKey: value.apiKey } : {}),
     ...(value.keyStorage === "session" || value.keyStorage === "keychain" ? { keyStorage: value.keyStorage } : {}),
   };

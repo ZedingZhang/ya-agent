@@ -1,21 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, lstatSync, openSync, renameSync, rmSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
+import {
+  accessSync, closeSync, constants, fchmodSync, fchownSync, fstatSync, fsyncSync, lstatSync, openSync, renameSync, rmSync, writeFileSync, type BigIntStats, type Stats,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { applyTextEdits, textRevision } from "./edits";
 import { errorMessage } from "./guards";
+import { MAX_TEXT_BYTES, openRegularFile, readOpenedText } from "./local-files";
+import type { EditResult } from "./local-tools";
 
-export interface PublishEditOptions {
+interface PublishEditOptions {
   /** Remove the staging entry after `publish` succeeds (for publishers like `linkSync` that leave the stage path behind). */
   cleanupStageAfterPublish?: boolean;
   /** Number of post-publish stage cleanup attempts before returning a warning. */
   cleanupAttempts?: number;
 }
 
-export interface PublishEditResult {
+interface PublishEditResult {
   cleanupWarning?: string;
 }
 
 /** Stage next to the original so that publication replaces the whole file atomically. */
-export function publishEdit(
+function publishEdit(
   path: string,
   content: string,
   identity: Pick<Stats, "uid" | "gid" | "mode"> | undefined,
@@ -89,4 +94,87 @@ export function publishEdit(
     } finally { closeStage(); }
   }
   return cleanupWarning ? { cleanupWarning } : {};
+}
+
+function snapshot(name: string): { stat: BigIntStats; content: string } {
+  const fd = openRegularFile(name, constants.O_RDWR);
+  try {
+    // Filesystem IDs can exceed Number.MAX_SAFE_INTEGER on Windows.
+    return { stat: fstatSync(fd, { bigint: true }), content: readOpenedText(fd) };
+  } finally { closeSync(fd); }
+}
+
+/**
+ * Remembers an existing file, so that an approved change never replaces content the user did not see.
+ * No handle stays open meanwhile: on Windows it would block other edits and folder renames.
+ * `check` throws once the path may no longer be used.
+ */
+function existingText(name: string, operation: "write" | "edit", check: () => void) {
+  // Publishing replaces the file, and a rename needs only directory write permission, so without
+  // these checks Ya would silently rewrite files the user marked read-only.
+  try {
+    accessSync(name, constants.W_OK);
+  } catch (error) {
+    if (!lstatSync(name, { throwIfNoEntry: false })) throw error;
+    throw new Error(`Read-only files cannot be ${operation === "write" ? "written" : "edited"}: ${name}. Ask the user to change its permissions.`);
+  }
+  const { stat, content: previous } = snapshot(name);
+  if (!stat.ino) throw new Error(`Cannot verify file identity: ${name}`);
+  const checkUnchanged = (): void => {
+    check();
+    let current: ReturnType<typeof snapshot> | undefined;
+    try { current = snapshot(name); } catch { /* A file that can no longer be read has changed. */ }
+    if (operation === "write" && current && current.stat.nlink > 1n) {
+      throw new Error("Use local_edit to replace a hard-linked file without altering its other links.");
+    }
+    if (!current || current.content !== previous || (["dev", "ino", "mode", "uid", "gid"] as const).some((key) => current.stat[key] !== stat[key])) {
+      throw new Error("File changed during approval. Read again before changing it.");
+    }
+  };
+  checkUnchanged();
+  const replace = (content: string): void => {
+    checkUnchanged();
+    publishEdit(name, content, { uid: Number(stat.uid), gid: Number(stat.gid), mode: Number(stat.mode) }, checkUnchanged);
+  };
+  return { previous, replace };
+}
+
+/** Creates or replaces a text file after approval. `publishNew` must fail if the destination exists. */
+export async function writeText(
+  name: string,
+  content: string,
+  check: () => void,
+  confirm: (previous?: string) => Promise<boolean>,
+  publishNew: (stage: string, destination: string) => void,
+): Promise<{ approved: boolean; previous?: string; cleanupWarning?: string }> {
+  if (lstatSync(name, { throwIfNoEntry: false })) {
+    const { previous, replace } = existingText(name, "write", check);
+    const approved = await confirm(previous);
+    if (approved) replace(content);
+    return { approved, previous };
+  }
+  const checkAbsent = (): void => {
+    check();
+    if (lstatSync(name, { throwIfNoEntry: false })) throw new Error("File changed during approval. Read again before changing it.");
+  };
+  checkAbsent();
+  if (!await confirm()) return { approved: false };
+  checkAbsent();
+  return { approved: true, ...publishEdit(name, content, undefined, checkAbsent, publishNew, { cleanupStageAfterPublish: true }) };
+}
+
+/** Applies exact replacements after approval, if the file still has the revision they were written for. */
+export async function editText(
+  name: string,
+  revision: string,
+  edits: unknown,
+  check: () => void,
+  confirm: (previous: string, content: string, count: number) => Promise<boolean>,
+): Promise<EditResult> {
+  const { previous, replace } = existingText(name, "edit", check);
+  if (textRevision(previous) !== revision) throw new Error("File revision changed. Read again before editing.");
+  const { content, count } = applyTextEdits(previous, edits, MAX_TEXT_BYTES);
+  const approved = await confirm(previous, content, count);
+  if (approved) replace(content);
+  return { approved, previous, content, count };
 }

@@ -64,7 +64,7 @@ vi.mock("../src/gui/controller", () => ({
 describe("GUI pending action lifecycle", () => {
   let sender: any;
   let event: any;
-  const options = { task: "Create notes", webMode: "off", toaWorkers: 1, local: true };
+  const options = { task: "Create notes", webMode: "off", local: true };
   const start = () => mocks.handlers.get("task:run")!(event, options);
   const respond = (approved: boolean) => {
     const payload = sender.send.mock.calls.at(-1)[1];

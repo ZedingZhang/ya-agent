@@ -1,6 +1,5 @@
 import { chmodSync, existsSync, fchownSync, fstatSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { writeSync } from "node:fs";
-import { writeInDirectory } from "../src/gui/folder-io";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { textRevision } from "../src/edits";
@@ -28,19 +27,6 @@ describe("reliable local edits", () => {
     workspace = new LocalWorkspace(root, (action) => { actions.push(action); return true; });
   });
   afterEach(() => home.cleanup());
-
-  it.each([false, true])("keeps the destination intact when staging a desktop write runs out of space (existing: %s)", async (existing) => {
-    const path = join(root, "note.txt");
-    if (existing) writeFileSync(path, "original");
-    vi.mocked(writeFileSync).mockImplementationOnce((fd) => {
-      if (typeof fd !== "number") throw new Error("Expected an open stage");
-      writeSync(fd, "UP");
-      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
-    });
-    await expect(writeInDirectory(path, "UPDATED!", "", () => {}, async () => true)).rejects.toThrow("disk full");
-    expect(readdirSync(root)).toEqual(existing ? ["note.txt"] : []);
-    if (existing) expect(readFileSync(path, "utf8")).toBe("original");
-  });
 
   it.each([false, true])("keeps the destination intact when staging an unscoped CLI local_write runs out of space (existing: %s)", async (existing) => {
     const path = join(root, "note.txt");
@@ -123,9 +109,20 @@ describe("reliable local edits", () => {
       writeFileSync(path, "external-edit");
       return true;
     });
+    raced.read({ path: "guarded.txt" });
     await expect(raced.write({ path: "guarded.txt", content: "after" })).rejects.toThrow(/changed during approval/u);
     expect(readFileSync(path, "utf8")).toBe("external-edit");
     expect(readdirSync(root)).toEqual(["guarded.txt"]);
+  });
+
+  it("does not let a subagent's read stand in for the main agent's", async () => {
+    writeFileSync(join(root, "shared.txt"), "one");
+    const subagent = workspace.readOnly();
+    subagent.read({ path: "shared.txt" });
+    await expect(workspace.edit({ path: "shared.txt", edits: [{ old_text: "one", new_text: "two" }] })).rejects.toThrow("local_read");
+    expect(subagent.tools.map((tool) => tool.function.name)).toEqual(["local_list", "local_read", "local_search"]);
+    expect(Object.keys(subagent.withSignal(new AbortController().signal).toolHandlers)).toEqual(["local_list", "local_read", "local_search"]);
+    expect(JSON.parse(await subagent.write({ path: "new.txt", content: "x" })).status).toBe("denied");
   });
 
   it("rejects replacing a hard-linked file via unscoped CLI local_write", async () => {
@@ -327,6 +324,7 @@ describe("reliable local edits", () => {
     chmodSync(path, 0o444);
     try {
       await expect(workspace.edit(request("locked.txt", "old", "new"))).rejects.toThrow("Read-only files cannot be edited");
+      await expect(workspace.write({ path: "locked.txt", content: "new" })).rejects.toThrow("Read-only files cannot be written");
       expect(actions).toEqual([]);
       expect(readFileSync(path, "utf8")).toBe("old");
       expect(readdirSync(root)).toEqual(["locked.txt"]);
@@ -340,12 +338,15 @@ describe("reliable local edits", () => {
     writeFileSync(path, "old");
     const args = request("code.txt", "old", "new");
     const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
-    vi.mocked(fstatSync).mockImplementationOnce((fd) => {
-      const staged = fs.fstatSync(fd, { bigint: true });
-      return Object.assign(staged, { uid: staged.uid + 1n });
-    });
+    vi.mocked(fstatSync).mockImplementation(((fd, options) => {
+      const stat = fs.fstatSync(fd, options);
+      if (readdirSync(root).some((name) => name.startsWith(".ya-edit-"))) Object.assign(stat, { uid: (stat.uid as unknown as bigint) + 1n });
+      return stat;
+    }) as typeof fstatSync);
     vi.mocked(fchownSync).mockImplementationOnce(() => { throw new Error("EPERM: operation not permitted"); });
-    await expect(workspace.edit(args)).rejects.toThrow("Cannot preserve the owner");
+    try {
+      await expect(workspace.edit(args)).rejects.toThrow("Cannot preserve the owner");
+    } finally { vi.mocked(fstatSync).mockImplementation(fs.fstatSync); }
     expect(readFileSync(path, "utf8")).toBe("old");
     expect(readdirSync(root)).toEqual(["code.txt"]);
   });

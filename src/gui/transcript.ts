@@ -2,7 +2,6 @@ import type { CommandResult } from "../commands";
 import type { FileChange } from "../file-diff";
 import { isRecord } from "../guards";
 import type { LocalActivity } from "../local-tools";
-import type { ToaWorkerState } from "../types";
 import type { SelectedImage } from "./shared";
 
 export const BOT_PAGE_SIZE = 50;
@@ -27,8 +26,8 @@ export interface ConversationTurn {
   images: SelectedImage[];
   answer: string;
   status: "running" | "complete" | "error" | "interrupted";
+  /** Set on turns that an earlier version answered with Tree of Agents while a worker report was missing. */
   partial?: boolean;
-  workers?: ToaWorkerState[];
   commands: ConversationCommand[];
   changes: FileChange[];
 }
@@ -110,14 +109,6 @@ export function readSavedTurn(turn: unknown): ConversationTurn | undefined {
   const images = Array.isArray(turn.images) ? turn.images.filter((image): image is SelectedImage =>
     isRecord(image) && typeof image.id === "string" && typeof image.name === "string"
     && typeof image.size === "number" && typeof image.mimeType === "string") : [];
-  const workers: ToaWorkerState[] = [];
-  for (const worker of Array.isArray(turn.workers) ? turn.workers.slice(0, 2) : []) {
-    if (!isRecord(worker)) continue;
-    const { role, status } = worker;
-    if ((role === "evidence" || role === "risk") && (status === "completed" || status === "failed" || status === "timed_out")) {
-      workers.push({ role, status });
-    }
-  }
   return {
     ...(typeof turn.createdAt === "number" && Number.isFinite(new Date(turn.createdAt).getTime()) ? { createdAt: turn.createdAt } : {}),
     ...(typeof turn.turnId === "string" ? { turnId: turn.turnId } : {}),
@@ -128,7 +119,6 @@ export function readSavedTurn(turn: unknown): ConversationTurn | undefined {
     images,
     status: turn.status as ConversationTurn["status"],
     partial: turn.partial === true,
-    ...(workers.length ? { workers } : {}),
     commands: Array.isArray(turn.commands) ? turn.commands.filter(validSavedCommand) : [],
     changes: Array.isArray(turn.changes) ? turn.changes.filter(validSavedFileChange) : [],
   };

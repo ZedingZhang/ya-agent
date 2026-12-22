@@ -4,7 +4,7 @@ import { compactBotHistory, historyRecallQuery } from "./bot-history";
 import { DeepSeekClient, type FetchLike } from "./deepseek";
 import { assertImageCount } from "./images";
 import type { TaskWorkspace } from "./local";
-import { singleAgent, toaAgent, type RunResult } from "./orchestrator";
+import { singleAgent, type RunResult } from "./orchestrator";
 import {
   ACTIVE_TASK_STATUSES,
   StaleTaskRecordError,
@@ -24,7 +24,7 @@ import {
   type TaskStoreOptions,
   type TransitionTaskInput,
 } from "./tasks";
-import type { BotProfile, ChatMessage, ConversationMessage, ToaProgress, ToolHandler, UserImageContentPart, WebMode } from "./types";
+import type { BotProfile, ChatMessage, ConversationMessage, SubagentProgress, ToolHandler, UserImageContentPart, WebMode } from "./types";
 import { search } from "./web";
 import type { DeepSeekCredential } from "./credentials";
 
@@ -55,15 +55,13 @@ export interface RunTaskOptions {
   botProfile?: BotProfile;
   /** Earlier turns. Without a bot profile they can include tool calls and results from `transcript`. */
   history?: ChatMessage[];
-  /** Receives every message this turn adds, also when the task fails or is cancelled. Not used by Tree of Agents. */
+  /** Receives every message this turn adds, also when the task fails or is cancelled. */
   transcript?: ChatMessage[];
   /** Tool rounds before Ya asks for a final answer (default: 60 with a workspace, otherwise 6). */
   maxToolRounds?: number;
   memoryQuery?: string;
   webMode?: WebMode;
-  toa?: boolean;
-  toaWorkers?: number;
-  onToaProgress?: (progress: ToaProgress) => void;
+  onSubagent?: (progress: SubagentProgress) => void;
   onContent?: (content: string) => void;
   localWorkspace?: TaskWorkspace;
   mcp?: { servers: string[]; confirm: ConfirmMcpCall; fetch?: FetchLike };
@@ -111,14 +109,10 @@ export async function runTask(
   options: RunTaskOptions = {},
 ): Promise<RunResult> {
   options.signal?.throwIfAborted();
-  if (options.toa && options.localWorkspace) throw new Error("Local workspace mode cannot be used with Tree of Agents.");
   config.validate();
   const images = options.images ?? [];
   const history = options.history ?? [];
-  const toa = Boolean(options.toa);
-  const toaWorkers = options.toaWorkers ?? 2;
   const mcpServers = [...new Set(options.mcp?.servers ?? [])];
-  if (toaWorkers !== 1 && toaWorkers !== 2) throw new Error("ToA workers must be 1 or 2.");
   assertImageCount(images.length);
   assertImageInputSupported(config.model, images.length);
 
@@ -133,10 +127,6 @@ export async function runTask(
       thinkingEnabled: config.thinkingEnabled,
       reasoningEffort: config.reasoningEffort,
       webMode: options.webMode ?? "auto",
-      toa,
-      toaWorkers: toaWorkers === 1 ? 1 : 2,
-      toaTokenBudget: config.toaTokenBudget,
-      toaTimeout: config.toaTimeout,
       local: Boolean(localWorkspace),
       ...(mcpServers.length ? { mcpServers } : {}),
       commandsEnabled: Boolean(localWorkspace?.commandsEnabled),
@@ -163,13 +153,9 @@ export async function runTask(
     } : history;
     const mcp = mcpServers.length ? await connectMcpServers(mcpServers, options.mcp!.confirm, options.signal, options.mcp!.fetch) : undefined;
     try {
-      result = toa
-        ? await toaAgent(client, task, config, toaWorkers, webSearch, images, context, options.signal, {
-            webMode: options.webMode, onProgress: options.onToaProgress, mcp,
-          })
-        : await singleAgent(client, task, config, options.webMode ?? "auto", options.onContent,
-            localWorkspace, webSearch, images, context, options.signal, mcp,
-            { maxToolRounds: options.maxToolRounds, transcript: options.transcript });
+      result = await singleAgent(client, task, config, options.webMode ?? "auto", options.onContent,
+        localWorkspace, webSearch, images, context, options.signal, mcp,
+        { maxToolRounds: options.maxToolRounds, transcript: options.transcript, onSubagent: options.onSubagent });
     } finally {
       await mcp?.close();
     }
@@ -190,10 +176,6 @@ export async function runTask(
     throw error;
   }
 
-  await store.finish(taskId, "completed", {
-    expectedRevision: initialRevision,
-    mode: result.mode,
-    partial: Boolean(result.partial),
-  });
+  await store.finish(taskId, "completed", { expectedRevision: initialRevision });
   return { ...result, taskId };
 }

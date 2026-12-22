@@ -73,7 +73,7 @@ export async function clearImages(store: RendererStore): Promise<void> {
 }
 
 export function applyFolderAvailability(store: RendererStore, access: FolderAccess, onSyncControls: () => void): void {
-  if (!store.state.validWorkspace && access.validWorkspace && !element<HTMLInputElement>("toa-enabled").checked) {
+  if (!store.state.validWorkspace && access.validWorkspace) {
     element<HTMLInputElement>("local-enabled").checked = true;
   }
   Object.assign(store.state, access);
@@ -155,7 +155,7 @@ export async function updateFolderAccess(
     if (!access) return;
     Object.assign(store.state, access);
     store.currentDirectory = ".";
-    element<HTMLInputElement>("local-enabled").checked = Boolean(store.state.validWorkspace) && !element<HTMLInputElement>("toa-enabled").checked;
+    element<HTMLInputElement>("local-enabled").checked = Boolean(store.state.validWorkspace);
     renderWorkspaceLabel(store);
     void renderFiles(store, onSyncControls);
   } catch (error) {

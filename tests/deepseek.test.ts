@@ -10,8 +10,7 @@ import {
   elideOldToolResults,
   type FetchLike,
 } from "../src/deepseek";
-import type { ChatMessage, ToolCall } from "../src/types";
-import { CompletionBudget } from "../src/tokens";
+import type { ChatMessage, ToolCall, ToolHandler } from "../src/types";
 
 function jsonResponse(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
@@ -132,20 +131,28 @@ describe("DeepSeek client", () => {
     expect(result.usage).toEqual({ prompt_tokens: 3, completion_tokens: 9, total_tokens: 12 });
   });
 
-  it("conservatively caps a tool loop when the provider omits usage", async () => {
-    const limits: number[] = [];
-    const fetcher: FetchLike = async (_url, init) => {
-      const payload = JSON.parse(String(init?.body));
-      limits.push(payload.max_tokens);
-      return Response.json({ choices: [{ message: payload.tools?.length && payload.tool_choice !== "none"
-        ? { tool_calls: [{ id: "a", function: { name: "check", arguments: "{}" } }] }
-        : { content: "final answer" } }] });
-    };
-    const tools = [{ type: "function" as const, function: { name: "check", description: "check", parameters: {} } }];
-    const result = await new DeepSeekClient("key", fetcher).runWithTools([], new ModelConfig(), 100, tools, { check: () => "ok" }, undefined, undefined, new CompletionBudget(100));
-    expect(limits).toEqual([75, 25]);
-    expect(result.content).toBe("final answer");
-    expect(result.usage).toEqual({});
+  it("runs adjacent parallel tools together in batches and everything else in order", async () => {
+    let round = 0;
+    let active = 0;
+    const log: string[] = [];
+    const calls = [..."aaaaa", "b", "a", "a"];
+    const fetcher = vi.fn<FetchLike>(async () => jsonResponse({ choices: [{ message: round++ ? { content: "done" } : {
+      content: "", tool_calls: calls.map((name, index) => ({ id: String(index), type: "function", function: { name, arguments: "{}" } })),
+    } }] }));
+    const parallel: ToolHandler = Object.assign(async () => {
+      active += 1;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      log.push(`a${active}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+      return "a";
+    }, { parallel: true });
+    const transcript: ChatMessage[] = [];
+    await new DeepSeekClient("key", fetcher).runWithTools([], new ModelConfig(), 100, [],
+      { a: parallel, b: () => { log.push(`b${active}`); return "b"; } }, 6, undefined, undefined, transcript);
+    expect(log).toEqual(["a4", "a4", "a4", "a4", "a1", "b0", "a2", "a2"]);
+    expect(transcript.filter((message) => message.role === "tool").map((message) => [message.tool_call_id, message.content]))
+      .toEqual(calls.map((name, index) => [String(index), name]));
   });
 
   for (const streaming of [false, true]) {
@@ -585,7 +592,7 @@ describe("DeepSeek streamed tool loop", () => {
     });
     const seen: Array<[string, number]> = [];
     const reply = await new DeepSeekClient("key", fetcher).runWithTools([], new ModelConfig(), 100, [], { check: () => "ok" }, 1,
-      undefined, undefined, (text, round) => seen.push([text, round]));
+      undefined, (text, round) => seen.push([text, round]));
     expect(reply.content).toBe("Done");
     expect(seen).toEqual([["Checking", 0], ["Checking", 1], ["Done", 2]]);
   });
@@ -668,7 +675,7 @@ describe("turn transcript", () => {
     const fetcher = vi.fn<FetchLike>().mockResolvedValueOnce(calling("a"))
       .mockResolvedValueOnce(jsonResponse({ choices: [{ message: { role: "assistant", content: "done" } }] }));
     const transcript: ChatMessage[] = [];
-    await new DeepSeekClient("key", fetcher).runWithTools([task], new ModelConfig(), 100, [], { look: () => "found" }, 6, undefined, undefined, undefined, transcript);
+    await new DeepSeekClient("key", fetcher).runWithTools([task], new ModelConfig(), 100, [], { look: () => "found" }, 6, undefined, undefined, transcript);
     expect(transcript).toEqual([
       { role: "assistant", content: "", reasoning_content: "why", tool_calls: [call("a")] },
       { role: "tool", tool_call_id: "a", content: "found" },
@@ -683,7 +690,7 @@ describe("turn transcript", () => {
     // The second round reuses the call ID of the first.
     const fetcher = vi.fn<FetchLike>().mockResolvedValueOnce(calling("a")).mockResolvedValueOnce(calling("a", "b"));
     await expect(new DeepSeekClient("key", fetcher)
-      .runWithTools([task], new ModelConfig(), 100, [], { look }, 6, cancel.signal, undefined, undefined, transcript)).rejects.toThrow("stop");
+      .runWithTools([task], new ModelConfig(), 100, [], { look }, 6, cancel.signal, undefined, transcript)).rejects.toThrow("stop");
     expect(transcript.map((message) => message.tool_call_id)).toEqual([undefined, "a", undefined, "a", "b"]);
     expect(transcript[1]!.content).toBe("found");
     for (const message of transcript.slice(3)) expect(message.content).toContain("Interrupted");

@@ -36,10 +36,6 @@ export interface TaskExecutionOptions {
   thinkingEnabled: boolean;
   reasoningEffort: ReasoningEffort;
   webMode: WebMode;
-  toa: boolean;
-  toaWorkers: 1 | 2;
-  toaTokenBudget: number;
-  toaTimeout: number;
   local: boolean;
   commandsEnabled: boolean;
   stream: boolean;
@@ -59,8 +55,6 @@ export interface TaskRecord {
   updatedAt: string;
   endedAt?: string;
   completedAt?: string;
-  mode?: "single" | "toa";
-  partial?: boolean;
   error?: string;
 }
 
@@ -70,10 +64,6 @@ export interface StoredTaskExecutionOptions {
   thinking_enabled: boolean;
   reasoning_effort: ReasoningEffort;
   web_mode: WebMode;
-  toa: boolean;
-  toa_workers: 1 | 2;
-  toa_token_budget: number;
-  toa_timeout: number;
   local: boolean;
   commands_enabled: boolean;
   stream: boolean;
@@ -94,8 +84,6 @@ export interface StoredTaskRecord {
   updated_at: string;
   ended_at?: string;
   completed_at?: string;
-  mode?: "single" | "toa";
-  partial?: boolean;
   error?: string;
   runtime_id?: string;
   runtime_pid?: number;
@@ -207,10 +195,6 @@ export function validateExecutionOptions(
   const effortValue = opt("reasoning_effort", "reasoningEffort", config.reasoningEffort);
   if (!isReasoningEffort(effortValue)) throw new Error("Task reasoningEffort must be 'low', 'high', or 'max'.");
   const webMode = assertChoice(opt("web_mode", "webMode", "auto"), VALID_WEB_MODES, "Task webMode must be 'auto', 'on', or 'off'.");
-  const toa = assertBoolean(source.toa ?? false, "Task toa option must be a boolean.");
-  const toaWorkers = assertChoice(opt("toa_workers", "toaWorkers", 2), [1, 2] as const, "ToA workers must be 1 or 2.");
-  const toaTokenBudget = assertIntRange(opt("toa_token_budget", "toaTokenBudget", config.toaTokenBudget), 1_000, 16_000, "ToA token budget must be between 1000 and 16000.");
-  const toaTimeout = assertIntRange(opt("toa_timeout", "toaTimeout", config.toaTimeout), 30, 180, "ToA timeout must be between 30 and 180 seconds.");
   const local = assertBoolean(source.local ?? hasWorkspace, "Task local option must be a boolean.");
   // Records written before several servers were allowed hold a single mcp_server name.
   const legacyMcpServer = opt("mcp_server", "mcpServer");
@@ -221,11 +205,10 @@ export function validateExecutionOptions(
   const imageCount = validateNonNegativeInt(opt("image_count", "imageCount", 0), "imageCount");
   const historyLength = validateNonNegativeInt(opt("history_length", "historyLength", 0), "historyLength");
 
-  if (toa && local) throw new Error("Local workspace mode cannot be used with Tree of Agents.");
   if (commandsEnabled && !local) throw new Error("Command execution requires local workspace mode.");
   return {
     model, thinkingEnabled, reasoningEffort: effortValue, webMode,
-    toa, toaWorkers, toaTokenBudget, toaTimeout, local,
+    local,
     ...(mcpServers !== undefined ? { mcpServers: [...mcpServers] } : {}),
     commandsEnabled, stream, imageCount, historyLength,
   };
@@ -237,10 +220,6 @@ export function toStoredOptions(options: TaskExecutionOptions): StoredTaskExecut
     thinking_enabled: options.thinkingEnabled,
     reasoning_effort: options.reasoningEffort,
     web_mode: options.webMode,
-    toa: options.toa,
-    toa_workers: options.toaWorkers,
-    toa_token_budget: options.toaTokenBudget,
-    toa_timeout: options.toaTimeout,
     local: options.local,
     ...(options.mcpServers?.length ? { mcp_servers: [...options.mcpServers] } : {}),
     commands_enabled: options.commandsEnabled,
@@ -280,8 +259,6 @@ export function parseStoredRecord(raw: unknown): StoredTaskRecord {
   if (completedAt !== undefined && status !== "completed") {
     throw new Error("Only completed task records can include completedAt.");
   }
-  const mode = raw.mode === undefined ? undefined : assertChoice(raw.mode, ["single", "toa"] as const, `Invalid task mode: ${String(raw.mode)}.`);
-  const partial = raw.partial === undefined ? undefined : assertBoolean(raw.partial, "Invalid task partial flag.");
   if (raw.error !== undefined && typeof raw.error !== "string") throw new Error("Invalid task error message.");
   const runtimeId = raw.runtime_id ?? raw.runtimeId;
   const normalizedRuntimeId = runtimeId === undefined ? undefined : assertNonEmptyString(runtimeId, "Invalid task runtime_id.");
@@ -299,8 +276,6 @@ export function parseStoredRecord(raw: unknown): StoredTaskRecord {
     updated_at: updatedAt,
     ...(endedAt ? { ended_at: endedAt } : {}),
     ...(completedAt ? { completed_at: completedAt } : {}),
-    ...(mode ? { mode } : {}),
-    ...(partial !== undefined ? { partial } : {}),
     ...(raw.error !== undefined ? { error: raw.error } : {}),
     ...(normalizedRuntimeId ? { runtime_id: normalizedRuntimeId } : {}),
     ...(runtimePid !== undefined ? { runtime_pid: runtimePid } : {}),
@@ -321,10 +296,6 @@ export function toPublicRecord(stored: StoredTaskRecord, isRunning: boolean): Ta
       thinkingEnabled: o.thinking_enabled,
       reasoningEffort: o.reasoning_effort,
       webMode: o.web_mode,
-      toa: o.toa,
-      toaWorkers: o.toa_workers,
-      toaTokenBudget: o.toa_token_budget,
-      toaTimeout: o.toa_timeout,
       local: o.local,
       ...(o.mcp_servers?.length ? { mcpServers: [...o.mcp_servers] } : {}),
       commandsEnabled: o.commands_enabled,
@@ -338,8 +309,6 @@ export function toPublicRecord(stored: StoredTaskRecord, isRunning: boolean): Ta
     updatedAt: stored.updated_at,
     ...(endedAt ? { endedAt } : {}),
     ...(stored.completed_at ? { completedAt: stored.completed_at } : {}),
-    ...(stored.mode ? { mode: stored.mode } : {}),
-    ...(stored.partial !== undefined ? { partial: stored.partial } : {}),
     ...(stored.error !== undefined ? { error: stored.error } : {}),
   };
 }

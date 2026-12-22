@@ -6,14 +6,14 @@ import { checkSelectedFolder, clearImages } from "./files";
 import { createMemory, pruneMemory, refreshMemory, renderMemory } from "./memory";
 import { createBot, loadBotPage, loadSessionHistory, persistSessions, scheduleSessionSave } from "./sessions";
 import {
-  bindNumericSettings, fillSettings, saveSettings, signInDeepSeek,
+  fillSettings, saveSettings, signInDeepSeek,
   signOutDeepSeek, updateAboutVersionLabel, updateApiKeyToggleLabel,
 } from "./settings";
 import { clearSettingsSearch, renderSettingsSearch, revealSettingTarget, setHighlightedSearchResult } from "./settings-search";
 import { t, type RendererStore } from "./state";
 import { reportTaskError, setStatus } from "./status";
 import { SETTINGS_TABS, type AppPage, type SettingsTab, type TodoItem } from "./types";
-import { resizeTaskInput, scrollTimelineToEnd, workerSummary, type WorkspaceActions } from "./workspace";
+import { resizeTaskInput, scrollTimelineToEnd, type WorkspaceActions } from "./workspace";
 
 /*
  * DOM event wiring and renderer startup. The behaviour each handler triggers
@@ -184,9 +184,6 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     store.currentBot.draft = element<HTMLTextAreaElement>("task-input").value;
     persistSessions(store);
   });
-  on("toa-enabled", "change", (event) => {
-    element<HTMLSelectElement>("toa-workers").disabled = !(event.currentTarget as HTMLInputElement).checked;
-  });
   onClick("action-approve", () => actions.decideLocalAction(true));
   onClick("action-deny", () => actions.decideLocalAction(false));
   onClick("action-approve-task", () => actions.decideLocalAction("task"));
@@ -237,7 +234,6 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
   for (const [id, field] of settingsControls) {
     on(id, "change", () => void saveSettings(store, actions.applyLanguage, { field }));
   }
-  bindNumericSettings(store, actions.applyLanguage);
   const apiKeyInput = element<HTMLInputElement>("setting-api-key");
   apiKeyInput.addEventListener("input", () => {
     element<HTMLButtonElement>("settings-save").disabled = !apiKeyInput.value.trim();
@@ -300,11 +296,10 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
       actions.applyCommittedOutcome(event.outcome);
     } else if (event.type === "started") {
       store.onTaskStarted?.();
-    } else if (event.type === "toa-progress" && store.activeAnswer) {
-      const { phase, workers } = event.progress;
-      const summary = workerSummary(store, workers);
-      store.activeAnswer.textContent = phase === "workers" ? summary
-        : `${t(store, "synthesizing")} ${summary}`;
+    } else if (event.type === "subagent") {
+      const { description, status } = event.progress;
+      const state = t(store, status === "running" ? "working" : status === "completed" ? "done" : "failed");
+      setStatus(store, `${t(store, "subagent")} · ${description} · ${state}`, "busy");
     } else if (event.type === "todos" && store.activeAnswer) {
       renderTodoPlan(store, store.activeAnswer, event.todos);
       scrollTimelineToEnd();

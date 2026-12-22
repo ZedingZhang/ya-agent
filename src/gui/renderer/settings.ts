@@ -2,63 +2,10 @@ import type { SettingsUpdate } from "../shared";
 import { element, getBridge } from "./dom";
 import { clearImages, renderImages, renderWorkspaceLabel, visionEnabled } from "./files";
 import { renderMemory } from "./memory";
-import { t, type NumericSettingsField, type RendererStore, type SettingsField } from "./state";
+import { t, type RendererStore, type SettingsField } from "./state";
 import { reportTaskError, setStatus } from "./status";
 import { refreshStorage, renderStorage } from "./storage";
 import type { AppState, Language, SettingsTab, WorkspaceModelSelection } from "./types";
-
-const NUMERIC_FIELDS = {
-  budget: { inputId: "setting-budget", errorId: "setting-budget-error", min: 1_000, max: 16_000, errorKey: "budgetError" },
-  timeout: { inputId: "setting-timeout", errorId: "setting-timeout-error", min: 30, max: 180, errorKey: "timeoutError" },
-} as const;
-
-export function parseBoundedInteger(input: HTMLInputElement, min: number, max: number): number | undefined {
-  const raw = input.value.trim();
-  if (!raw) return undefined;
-  const value = Number(raw);
-  return Number.isInteger(value) && value >= min && value <= max ? value : undefined;
-}
-
-export function setFieldError(inputId: string, errorId: string, message?: string): void {
-  const input = element<HTMLInputElement>(inputId);
-  const error = element<HTMLParagraphElement>(errorId);
-  const invalid = Boolean(message);
-  input.setAttribute("aria-invalid", String(invalid));
-  error.textContent = message ?? "";
-  error.hidden = !invalid;
-}
-
-export function validateNumericField(store: RendererStore, field: "budget" | "timeout"): number | undefined {
-  const spec = NUMERIC_FIELDS[field];
-  const value = parseBoundedInteger(element<HTMLInputElement>(spec.inputId), spec.min, spec.max);
-  setFieldError(spec.inputId, spec.errorId, value === undefined ? t(store, spec.errorKey) : undefined);
-  return value;
-}
-
-export function bindNumericSettings(store: RendererStore, applyLanguage: () => void): void {
-  const bind = (name: keyof typeof NUMERIC_FIELDS, field: NumericSettingsField): void => {
-    const { inputId, errorId, min, max } = NUMERIC_FIELDS[name];
-    const input = element<HTMLInputElement>(inputId);
-    input.addEventListener("input", () => {
-      store.numericSettingsDrafts.add(field);
-      if (input.getAttribute("aria-invalid") === "true" && parseBoundedInteger(input, min, max) !== undefined) {
-        setFieldError(inputId, errorId);
-      }
-    });
-    input.addEventListener("change", () => {
-      store.numericSettingsDrafts.delete(field);
-      void saveSettings(store, applyLanguage, { field });
-    });
-    input.addEventListener("blur", () => {
-      // A reverted edit may blur without firing change.
-      if (!store.numericSettingsDrafts.delete(field)) return;
-      validateNumericField(store, name);
-      fillSettings(store);
-    });
-  };
-  bind("budget", "toaTokenBudget");
-  bind("timeout", "toaTimeout");
-}
 
 export function updateAboutVersionLabel(store: RendererStore, copied = false): void {
   const button = element<HTMLButtonElement>("about-version");
@@ -184,8 +131,6 @@ export function syncWorkspaceControls(store: RendererStore): void {
   if (!local.checked) exec.checked = false;
   exec.disabled = local.disabled || !local.checked;
   element<HTMLSelectElement>("web-mode").disabled = running;
-  element<HTMLInputElement>("toa-enabled").disabled = running;
-  element<HTMLSelectElement>("toa-workers").disabled = running || !element<HTMLInputElement>("toa-enabled").checked;
   renderAccount(store);
 }
 
@@ -201,17 +146,6 @@ export function fillSettings(store: RendererStore): void {
   if (!pending.has("language")) element<HTMLSelectElement>("setting-language").value = store.state.language;
   if (!pending.has("thinkingEnabled")) element<HTMLInputElement>("setting-thinking").checked = store.state.config.thinkingEnabled;
   if (!pending.has("stream")) element<HTMLInputElement>("setting-stream").checked = store.state.stream;
-  const numericFields = [["budget", "toaTokenBudget"], ["timeout", "toaTimeout"]] as const;
-  for (const [name, field] of numericFields) {
-    const { inputId, errorId, errorKey } = NUMERIC_FIELDS[name];
-    const input = element<HTMLInputElement>(inputId);
-    if (input.getAttribute("aria-invalid") === "true") {
-      setFieldError(inputId, errorId, t(store, errorKey));
-    } else if (!pending.has(field) && !store.numericSettingsDrafts.has(field)) {
-      input.value = String(store.state.config[field]);
-      setFieldError(inputId, errorId);
-    }
-  }
   const hideKeychain = store.state.platform !== "darwin";
   for (const id of ["setting-keychain-row", "setting-keychain", "setting-keychain-label"]) element(id).hidden = hideKeychain;
   element<HTMLButtonElement>("settings-save").disabled = !element<HTMLInputElement>("setting-api-key").value.trim();
@@ -281,7 +215,7 @@ export async function saveWorkspaceModelSelection(store: RendererStore, field: W
   }
 }
 
-function captureSettingsEdit(store: RendererStore, field: SettingsField): Partial<SettingsUpdate> | undefined {
+function captureSettingsEdit(field: SettingsField): Partial<SettingsUpdate> {
   switch (field) {
     case "language":
       return { language: element<HTMLSelectElement>("setting-language").value as Language };
@@ -289,11 +223,6 @@ function captureSettingsEdit(store: RendererStore, field: SettingsField): Partia
       return { thinkingEnabled: element<HTMLInputElement>("setting-thinking").checked };
     case "stream":
       return { stream: element<HTMLInputElement>("setting-stream").checked };
-    case "toaTokenBudget":
-    case "toaTimeout": {
-      const value = validateNumericField(store, field === "toaTokenBudget" ? "budget" : "timeout");
-      return value === undefined ? undefined : { [field]: value };
-    }
   }
 }
 
@@ -303,8 +232,7 @@ export async function saveSettings(
   options: { field: SettingsField } | { includeApiKey: true },
 ): Promise<void> {
   const field = "field" in options ? options.field : undefined;
-  const edit = field ? captureSettingsEdit(store, field) : {};
-  if (!edit) return;
+  const edit = field ? captureSettingsEdit(field) : {};
   const revision = ++store.settingsSaveRevision;
   if (field) store.pendingSettingsEdits.set(field, revision);
   const apiKeyInput = element<HTMLInputElement>("setting-api-key");
@@ -320,8 +248,6 @@ export async function saveSettings(
       store.state = await getBridge().saveSettings({
         language: store.state.language,
         thinkingEnabled: store.state.config.thinkingEnabled,
-        toaTokenBudget: store.state.config.toaTokenBudget,
-        toaTimeout: store.state.config.toaTimeout,
         stream: store.state.stream,
         ...edit,
         ...(apiKey.trim() ? { apiKey, keyStorage } : {}),
@@ -333,7 +259,7 @@ export async function saveSettings(
       if (!visionEnabled(store) && store.selectedImages.length > 0) await clearImages(store);
       applyLanguage();
       renderMemory(store);
-      if (revision === store.settingsSaveRevision) setStatus(store, t(store, store.numericSettingsDrafts.size ? "ready" : "saved"));
+      if (revision === store.settingsSaveRevision) setStatus(store, t(store, "saved"));
       else setStatus(store, t(store, "savingSettings"), "busy");
     } catch (error) {
       reportTaskError(store, error);

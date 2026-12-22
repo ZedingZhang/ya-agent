@@ -578,12 +578,6 @@ body.settings-open {
   width: 100%;
 }
 
-.settings-row-control--column {
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-}
-
 @media (min-width: 640px) {
   [data-component="settings-row"] {
     flex-wrap: nowrap;
@@ -598,7 +592,7 @@ body.settings-open {
 /* ── Controls inside Settings ── */
 .settings-screen {
   & select,
-  & input:is([type="number"], [type="password"], [type="text"], [type="date"]) {
+  & input:is([type="password"], [type="text"], [type="date"]) {
     min-height: 32px;
     padding: 5px 10px;
     border-radius: 6px;
@@ -615,38 +609,6 @@ body.settings-open {
     cursor: pointer;
   }
 
-  & input[aria-invalid="true"] {
-    border-color: var(--danger);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 18%, transparent);
-  }
-}
-
-.settings-number-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-
-  & input[type="number"] {
-    width: 96px;
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-  }
-}
-
-.settings-unit {
-  min-width: 40px;
-  color: var(--muted);
-  font-size: 12px;
-  text-align: left;
-  white-space: nowrap;
-}
-
-.settings-field-error {
-  margin: 0;
-  color: var(--danger);
-  font-size: 11.5px;
-  line-height: 16px;
-  text-align: right;
 }
 
 .settings-footnote {
@@ -1253,9 +1215,6 @@ body.settings-open {
     justify-content: flex-start;
   }
 
-  .settings-row-control--column {
-    align-items: flex-start;
-  }
 
   .settings-secret-field {
     flex-wrap: wrap;

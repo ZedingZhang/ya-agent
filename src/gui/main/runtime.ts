@@ -100,8 +100,6 @@ export class DesktopRuntime {
         model: this.controller.config.model,
         thinkingEnabled: this.controller.config.thinkingEnabled,
         reasoningEffort: this.controller.config.reasoningEffort,
-        toaTokenBudget: this.controller.config.toaTokenBudget,
-        toaTimeout: this.controller.config.toaTimeout,
       },
       auditLogCount: logs.length,
       auditLogBytes: this.controller.auditLogTotalBytes(),

@@ -1,11 +1,11 @@
-import { accessSync, constants, existsSync, linkSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createTwoFilesPatch } from "diff";
 import { appendAuditRecord } from "./audit-log";
 import { abortable } from "./cancellation";
 import { DEFAULT_COMMAND_TIMEOUT_SECONDS, MAX_COMMAND_TIMEOUT_SECONDS, runCommand, validateCommand, type CommandResult } from "./commands";
 import { BOT_PERMISSIONS_DIR, dataHome } from "./config";
-import { applyTextEdits, textRevision } from "./edits";
+import { textRevision } from "./edits";
 import { createFileChange } from "./file-diff";
 import { expandHome } from "./fs-utils";
 import { errorMessage } from "./guards";
@@ -14,10 +14,10 @@ import {
 } from "./local-files";
 import {
   LOCAL_RUN_TOOL, LOCAL_TOOLS,
-  type ConfirmEdit, type EditResult, type LocalAction, type LocalActivity,
+  type ConfirmEdit, type LocalAction, type LocalActivity,
   type LocalActivityObserver, type LocalConfirmation, type LocalWorkspaceOptions, type ScopedFolderIO,
 } from "./local-tools";
-import { publishEdit } from "./publish-edit";
+import { editText, writeText } from "./publish-edit";
 import { TODO_TOOL, todoHandler } from "./todos";
 import type { ToolArguments, ToolDefinition, ToolHandler } from "./types";
 
@@ -79,13 +79,29 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     });
   }
 
-  get tools(): ToolDefinition[] { return [...LOCAL_TOOLS, ...(this.commandsEnabled ? [LOCAL_RUN_TOOL] : []), TODO_TOOL]; }
+  get isReadOnly(): boolean { return this.options.readOnly === true; }
+
+  /** A copy for a subagent. Files it reads do not count as read by the main agent, which must read them before editing. */
+  readOnly(): LocalWorkspace<Scope> {
+    return new LocalWorkspace(this.root, () => false, this.onActivity, {
+      ...this.options, readOnly: true, commandsEnabled: false, taskApprovals: undefined, revisions: undefined,
+    });
+  }
+
+  get tools(): ToolDefinition[] {
+    if (this.isReadOnly) return LOCAL_TOOLS.filter((tool) => Object.hasOwn(this.toolHandlers, tool.function.name));
+    return [...LOCAL_TOOLS, ...(this.commandsEnabled ? [LOCAL_RUN_TOOL] : []), TODO_TOOL];
+  }
 
   get toolHandlers(): Record<string, ToolHandler> {
-    return {
+    const reading: Record<string, ToolHandler> = {
       local_list: (arguments_, signal) => this.list(arguments_, signal),
       local_read: (arguments_, signal) => this.read(arguments_, signal),
       local_search: (arguments_, signal) => this.search(arguments_, signal),
+    };
+    if (this.isReadOnly) return reading;
+    return {
+      ...reading,
       local_mkdir: (arguments_) => this.mkdir(arguments_),
       local_write: (arguments_) => this.write(arguments_),
       local_edit: (arguments_) => this.edit(arguments_),
@@ -472,11 +488,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         const action: LocalAction = prior === undefined
           ? { operation: "write", paths: [path], summary: `Create text file: ${path}${newFolder ? `\nCreate missing folder: ${newFolder}` : ""}` }
           : { operation: "write", paths: [path], summary: `Replace text file: ${path}`, diff: limitedDiff(path, prior, content) };
-        const ok = await this.confirmed(action);
-        if (ok && !this.options.scopedFolder && (this.resolveInput(arguments_.path) !== path || this.resolveInput(path) !== path)) {
-          throw new Error("File changed during approval. Read again before writing.");
-        }
-        return ok;
+        return this.confirmed(action);
       };
       return this.options.scopedFolder
         ? await this.options.scopedFolder.write(this.scopedPath(path), content, confirm, this.options.signal)
@@ -495,6 +507,13 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     );
   }
 
+  /** Approval may take minutes; the path must still lead to the file the user saw. */
+  private assertSamePath(input: unknown, path: string): void {
+    if (this.resolveInput(input) !== path || this.resolveInput(path) !== path) {
+      throw new Error("File changed during approval. Read again before changing it.");
+    }
+  }
+
   private async writeUnscoped(
     path: string,
     input: unknown,
@@ -502,58 +521,19 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     confirm: (previous?: string, resolved?: string, newFolder?: string) => Promise<boolean>,
   ): Promise<{ approved: boolean; previous?: string; cleanupWarning?: string }> {
     if (existsSync(path) && statSync(path).isDirectory()) throw new Error(`Path is a directory: ${path}`);
-    const folder = dirname(path);
     const missing: string[] = [];
-    let parent = folder;
+    let parent = dirname(path);
     for (; !existsSync(parent); parent = dirname(parent)) missing.push(parent);
     if (!statSync(parent).isDirectory()) throw new Error(`Parent path is not a directory: ${parent}`);
     if (missing.some(isSensitive)) throw new Error("Creating sensitive directories is blocked in local mode.");
-    const existing = lstatSync(path, { throwIfNoEntry: false });
-    const identity = existing ? statSync(path, { bigint: true }) : undefined;
-    if (identity) {
-      if (identity.ino === 0n) throw new Error(`Cannot verify file identity before writing: ${path}`);
-      // Publishing replaces the file, and a rename needs only directory write permission, so verify
-      // write access on the target without truncating it.
-      try {
-        accessSync(path, constants.W_OK);
-      } catch {
-        throw new Error(`Read-only files cannot be written: ${path}. Ask the user to change its permissions.`);
-      }
-      if (identity.nlink > 1n) {
-        throw new Error("Use local_edit to replace a hard-linked file without altering its other links.");
-      }
-    }
-    const previous = identity ? readText(path) : undefined;
-    const approved = await confirm(previous, undefined, missing[0]);
-    if (!approved) return { approved: false, previous };
-    const checkUnchanged = (): void => {
-      if (this.resolveInput(input) !== path || this.resolveInput(path) !== path) {
-        throw new Error("File changed during approval. Read again before writing.");
-      }
-      const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-      if (!identity) {
-        if (entry) throw new Error("File changed during approval. Read again before writing.");
-        return;
-      }
-      const current = statSync(path, { bigint: true, throwIfNoEntry: false });
-      if (!current?.isFile()) throw new Error("File changed during approval. Read again before writing.");
-      if (current.nlink > 1n) {
-        throw new Error("Use local_edit to replace a hard-linked file without altering its other links.");
-      }
-      if (current.dev !== identity.dev || current.ino !== identity.ino || current.mode !== identity.mode
-          || current.uid !== identity.uid || current.gid !== identity.gid || readText(path) !== previous) {
-        throw new Error("File changed during approval. Read again before writing.");
-      }
-    };
-    checkUnchanged();
-    // publishEdit checks the resolved path again before it writes into a new folder.
-    if (missing.length) mkdirSync(folder, { recursive: true });
-    const metadata = identity && { uid: Number(identity.uid), gid: Number(identity.gid), mode: Number(identity.mode) };
-    // Preserve exclusive creation for new files so a concurrent writer is never overwritten.
-    const { cleanupWarning } = identity
-      ? publishEdit(path, content, metadata, checkUnchanged)
-      : publishEdit(path, content, metadata, checkUnchanged, linkSync, { cleanupStageAfterPublish: true });
-    return { approved: true, previous, cleanupWarning };
+    const check = (): void => this.assertSamePath(input, path);
+    // Linking a new file into place never overwrites one that a concurrent writer created.
+    return writeText(path, content, check, async (previous) => {
+      if (!await confirm(previous, undefined, missing[0])) return false;
+      check();
+      if (missing.length) mkdirSync(dirname(path), { recursive: true });
+      return true;
+    }, linkSync);
   }
 
   edit(arguments_: ToolArguments): Promise<string> {
@@ -565,6 +545,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     const requested = path;
     const { approved, previous, content, count } = await this.runAudited("edit", () => [path], async () => {
       const revision = arguments_.expected_revision ?? this.revisions.get(requested);
+      if (isSensitive(path)) throw new Error("Editing sensitive files is blocked in local mode.");
       if (typeof revision !== "string" || !/^[a-f0-9]{64}$/u.test(revision)) {
         throw new Error("Read the file with local_read before editing it.");
       }
@@ -577,43 +558,13 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       };
       return this.options.scopedFolder
         ? await this.options.scopedFolder.edit(this.scopedPath(path), revision, arguments_.edits, confirm, this.options.signal)
-        : await this.editUnscoped(path, arguments_.path, revision, arguments_.edits, confirm);
+        : await editText(path, revision, arguments_.edits, () => this.assertSamePath(arguments_.path, path),
+          (previous, content, count) => confirm(previous, content, count, path));
     });
     if (approved) this.remember(content, requested, path);
     const changeId = approved ? this.fileChanged(path, previous, content, "edit") : undefined;
     return this.finishMutation("edit", [path], approved,
       { path: this.relativePath(path), applied_edits: count, revision: textRevision(content) }, { replacements: count }, changeId);
-  }
-
-  private async editUnscoped(path: string, input: unknown, revision: string, edits: unknown, confirm: ConfirmEdit): Promise<EditResult> {
-    const previous = readText(path);
-    // Filesystem IDs can exceed Number.MAX_SAFE_INTEGER on Windows.
-    const identity = statSync(path, { bigint: true });
-    if (identity.ino === 0n) throw new Error(`Cannot verify file identity before editing: ${path}`);
-    if (textRevision(previous) !== revision) throw new Error("File revision changed. Read again before editing.");
-    // Publishing replaces the file, and a rename needs only directory write permission, so without
-    // this check Ya would silently rewrite files the user marked read-only.
-    try {
-      accessSync(path, constants.W_OK);
-    } catch {
-      throw new Error(`Read-only files cannot be edited: ${path}. Ask the user to change its permissions.`);
-    }
-    const { content, count } = applyTextEdits(previous, edits, MAX_TEXT_BYTES);
-    const approved = await confirm(previous, content, count, path);
-    if (!approved) return { approved, previous, content, count };
-    const checkUnchanged = (): void => {
-      if (this.resolveInput(input) !== path || this.resolveInput(path) !== path) {
-        throw new Error("File path changed during approval. Read again before editing.");
-      }
-      const current = statSync(path, { bigint: true });
-      if (current.dev !== identity.dev || current.ino !== identity.ino || current.mode !== identity.mode || readText(path) !== previous) {
-        throw new Error("File changed during approval. Read again before editing.");
-      }
-    };
-    checkUnchanged();
-    const metadata = { uid: Number(identity.uid), gid: Number(identity.gid), mode: Number(identity.mode) };
-    publishEdit(path, content, metadata, checkUnchanged);
-    return { approved, previous, content, count };
   }
 
   move(arguments_: ToolArguments): Promise<string> {

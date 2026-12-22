@@ -146,8 +146,6 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
       model: runtime.controller.config.model,
       reasoningEffort: runtime.controller.config.reasoningEffort,
       thinkingEnabled: settings.thinkingEnabled,
-      toaTokenBudget: settings.toaTokenBudget,
-      toaTimeout: settings.toaTimeout,
     }));
     runtime.controller.setLanguage(settings.language);
     installApplicationMenu(runtime.controller.language);
@@ -240,7 +238,7 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
           send({ type: "started" });
         },
         onContent: (content) => send({ type: "content", content }),
-        onToaProgress: (progress) => send({ type: "toa-progress", progress }),
+        onSubagent: (progress) => send({ type: "subagent", progress }),
         onLocalActivity: (activity) => send({ type: "activity", activity }),
         onTodos: (todos) => send({ type: "todos", todos }),
         onCommandEvent: (commandEvent) => send({ type: "command", event: commandEvent }),

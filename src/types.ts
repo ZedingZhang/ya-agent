@@ -62,7 +62,11 @@ export interface ToolDefinition {
 }
 
 export type ToolArguments = Record<string, unknown>;
-export type ToolHandler = (arguments_: ToolArguments, signal?: AbortSignal) => string | Promise<string>;
+export interface ToolHandler {
+  (arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string>;
+  /** Adjacent calls in one reply may run at the same time. */
+  parallel?: boolean;
+}
 
 export interface TokenUsage {
   [key: string]: unknown;
@@ -71,14 +75,9 @@ export interface TokenUsage {
 export type WebMode = "auto" | "on" | "off";
 export type OutputFormat = "auto" | "terminal" | "markdown";
 
-export interface ToaWorkerState {
-  role: "evidence" | "risk";
-  status: "running" | "completed" | "failed" | "timed_out";
-}
-
-export interface ToaProgress {
-  phase: "workers" | "synthesis";
-  workers: ToaWorkerState[];
+export interface SubagentProgress {
+  description: string;
+  status: "running" | "completed" | "failed";
 }
 
 export interface BotProfile {

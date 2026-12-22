@@ -117,8 +117,6 @@
                       <label class="check"><input id="exec-enabled" type="checkbox" disabled><span data-i18n="exec">Allow shell commands (approve each)</span></label>
                       <div id="mcp-control" class="mcp-servers" role="group" aria-label="MCP" hidden></div>
                       <label><span data-i18n="web">Web</span><select id="web-mode"><option value="auto">Auto</option><option value="on">On</option><option value="off">Off</option></select></label>
-                      <label class="check"><input id="toa-enabled" type="checkbox"><span data-i18n="toa">Tree of Agents</span></label>
-                      <label><span data-i18n="workers">Workers</span><select id="toa-workers" disabled><option value="1">1</option><option value="2" selected>2</option></select></label>
                       <label><span data-i18n="imageDetail">Image detail</span><select id="image-detail"><option value="auto" selected>auto</option><option id="image-detail-low" value="low">low</option><option value="high">high</option><option value="original">original</option></select></label>
                     </div>
                   </details>
@@ -258,7 +256,7 @@
                   <div class="settings-tab-header-row">
                     <div class="settings-tab-heading">
                       <h2 class="settings-tab-title" data-i18n="settingsTabGeneral">General</h2>
-                      <p class="settings-tab-description" data-i18n="generalDescription">Customize language, streaming behavior, and Tree of Agents reasoning limits.</p>
+                      <p class="settings-tab-description" data-i18n="generalDescription">Customize language, streaming, and reasoning.</p>
                     </div>
                   </div>
                 </div>
@@ -277,8 +275,8 @@
                       </div>
                       <div data-component="settings-row" data-setting-id="stream">
                         <div data-slot="settings-row-copy">
-                          <label for="setting-stream" data-slot="settings-row-title" data-i18n="stream">Stream simple answers</label>
-                          <p data-slot="settings-row-description" data-i18n="streamDescription">Stream plain chat replies incrementally when local tools, web search, and ToA are off.</p>
+                          <label for="setting-stream" data-slot="settings-row-title" data-i18n="stream">Stream answers</label>
+                          <p data-slot="settings-row-description" data-i18n="streamDescription">Show answers as the model writes them.</p>
                         </div>
                         <div data-slot="settings-row-control">
                           <label class="settings-switch" data-component="switch">
@@ -291,7 +289,7 @@
                   </section>
 
                   <section class="settings-section" aria-labelledby="settings-section-reasoning">
-                    <h3 id="settings-section-reasoning" class="settings-section-title" data-i18n="sectionReasoning">Reasoning &amp; Tree of Agents</h3>
+                    <h3 id="settings-section-reasoning" class="settings-section-title" data-i18n="sectionReasoning">Reasoning</h3>
                     <div data-component="settings-list">
                       <div data-component="settings-row" data-setting-id="thinking">
                         <div data-slot="settings-row-copy">
@@ -303,32 +301,6 @@
                             <input id="setting-thinking" type="checkbox" role="switch">
                             <span data-slot="switch-control" aria-hidden="true"><span data-slot="switch-thumb"></span></span>
                           </label>
-                        </div>
-                      </div>
-                      <div data-component="settings-row" data-setting-id="budget">
-                        <div data-slot="settings-row-copy">
-                          <label for="setting-budget" data-slot="settings-row-title" data-i18n="budget">ToA token budget</label>
-                          <p data-slot="settings-row-description" data-i18n="budgetDescription">Cumulative completion token budget across Tree of Agents workers (1,000–16,000).</p>
-                        </div>
-                        <div data-slot="settings-row-control" class="settings-row-control--column">
-                          <div class="settings-number-field">
-                            <input id="setting-budget" type="number" min="1000" max="16000" step="100" aria-describedby="setting-budget-error">
-                            <span class="settings-unit">tokens</span>
-                          </div>
-                          <p id="setting-budget-error" class="settings-field-error" role="alert" hidden></p>
-                        </div>
-                      </div>
-                      <div data-component="settings-row" data-setting-id="timeout">
-                        <div data-slot="settings-row-copy">
-                          <label for="setting-timeout" data-slot="settings-row-title" data-i18n="timeout">ToA timeout (seconds)</label>
-                          <p data-slot="settings-row-description" data-i18n="timeoutDescription">Maximum wall-clock time for a Tree of Agents run before aborting workers (30–180 s).</p>
-                        </div>
-                        <div data-slot="settings-row-control" class="settings-row-control--column">
-                          <div class="settings-number-field">
-                            <input id="setting-timeout" type="number" min="30" max="180" step="1" aria-describedby="setting-timeout-error">
-                            <span class="settings-unit" data-i18n="secondsUnit">s</span>
-                          </div>
-                          <p id="setting-timeout-error" class="settings-field-error" role="alert" hidden></p>
                         </div>
                       </div>
                     </div>

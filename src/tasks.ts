@@ -49,8 +49,6 @@ export interface CreateTaskInput {
 
 export interface TransitionTaskInput {
   expectedRevision?: number;
-  mode?: "single" | "toa";
-  partial?: boolean;
   error?: string;
 }
 
@@ -167,7 +165,7 @@ export class TaskStore {
   private finishRecord(
     current: StoredTaskRecord,
     status: Exclude<TaskStatus, "running">,
-    details: { endedAt?: string; mode?: "single" | "toa"; partial?: boolean; error?: string } = {},
+    details: { endedAt?: string; error?: string } = {},
   ): StoredTaskRecord {
     const timestamp = nextTimestamp(this.now, current.updated_at);
     const { runtime_id: _runtimeId, runtime_pid: _runtimePid, ...rest } = current;
@@ -178,8 +176,6 @@ export class TaskStore {
       updated_at: timestamp,
       ended_at: details.endedAt ?? timestamp,
       ...(status === "completed" ? { completed_at: timestamp } : {}),
-      ...(details.mode ? { mode: details.mode } : {}),
-      ...(details.partial !== undefined ? { partial: details.partial } : {}),
       ...(details.error ? { error: details.error } : {}),
     };
   }
@@ -258,9 +254,9 @@ export class TaskStore {
 
   async finish(id: string, status: PendingFinish["status"], details: TransitionTaskInput): Promise<TaskRecord> {
     const file = this.path;
-    const { expectedRevision, mode, partial, error } = details;
+    const { expectedRevision, error } = details;
     assertNoSecretFields(details, "transitionTask");
-    const safeDetails = { expectedRevision, mode, partial, error: typeof error === "string" ? redactSecrets(error) : error };
+    const safeDetails = { expectedRevision, error: typeof error === "string" ? redactSecrets(error) : error };
     const update = this.transitionMutation(id, status, safeDetails);
     try {
       return await withTaskStoreLockAsync(file, () => update(file, this.readStoreFile(file)).record);
@@ -294,10 +290,6 @@ export class TaskStore {
     assertNoSecretFields(details, "transitionTask");
     if (typeof id !== "string" || !id.trim()) throw new Error("Task ID is required.");
     if (details.expectedRevision !== undefined) validatePositiveInt(details.expectedRevision, "expectedRevision");
-    if (details.mode !== undefined && details.mode !== "single" && details.mode !== "toa") {
-      throw new Error(`Invalid task mode: ${String(details.mode)}.`);
-    }
-    if (details.partial !== undefined && typeof details.partial !== "boolean") throw new Error("Invalid task partial flag.");
     if (details.error !== undefined && typeof details.error !== "string") throw new Error("Invalid task error message.");
     const sanitizedError = details.error !== undefined ? redactSecrets(details.error) : undefined;
     return (file: string, records: StoredTaskRecord[]) => {
@@ -319,11 +311,7 @@ export class TaskStore {
       if (nextStatus !== "interrupted" && !this.isRecordActive(current)) {
         throw new StaleTaskRecordError(`Stale task record update for ${id}: task is no longer active in this runtime.`);
       }
-      const updated = this.finishRecord(current, nextStatus, {
-        mode: details.mode,
-        partial: details.partial,
-        error: sanitizedError,
-      });
+      const updated = this.finishRecord(current, nextStatus, { error: sanitizedError });
       const nextRecords = [...records];
       nextRecords[index] = updated;
       this.writeStoreFile(file, nextRecords);
