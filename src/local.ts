@@ -1,4 +1,4 @@
-import { existsSync, linkSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createTwoFilesPatch } from "diff";
 import { appendAuditRecord } from "./audit-log";
@@ -9,17 +9,18 @@ import { textRevision } from "./edits";
 import { createFileChange } from "./file-diff";
 import { expandHome } from "./fs-utils";
 import { errorMessage } from "./guards";
+import { readImageUrl } from "./images";
 import {
   MAX_TEXT_BYTES, isSensitive, listDirectory, outsideWorkspace, physicalWorkspacePath, readText, readWindow, readWindowOptions, searchFiles,
 } from "./local-files";
 import {
   LOCAL_RUN_TOOL, LOCAL_TOOLS,
   type ConfirmEdit, type LocalAction, type LocalActivity,
-  type LocalActivityObserver, type LocalConfirmation, type LocalWorkspaceOptions, type ScopedFolderIO,
+  type LocalActivityObserver, type LocalConfirmation, type LocalWorkspaceOptions, type ScopedFolderIO, type UndoStep,
 } from "./local-tools";
 import { editText, writeText } from "./publish-edit";
 import { TODO_TOOL, todoHandler } from "./todos";
-import type { ToolArguments, ToolDefinition, ToolHandler } from "./types";
+import type { AttachImage, ToolArguments, ToolDefinition, ToolHandler } from "./types";
 
 export {
   AUDIT_LOG_MAX_BYTES, MAX_AUDIT_ARCHIVES, appendAuditRecord, auditHistoryEntries, auditLogFiles,
@@ -96,7 +97,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   get toolHandlers(): Record<string, ToolHandler> {
     const reading: Record<string, ToolHandler> = {
       local_list: (arguments_, signal) => this.list(arguments_, signal),
-      local_read: (arguments_, signal) => this.read(arguments_, signal),
+      local_read: (arguments_, signal, attach) => this.read(arguments_, signal, attach),
       local_search: (arguments_, signal) => this.search(arguments_, signal),
     };
     if (this.isReadOnly) return reading;
@@ -371,12 +372,25 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     return this.finishReadOnly("list", path, listDirectory(path, relative));
   }
 
-  read(this: LocalWorkspace<undefined>, arguments_: ToolArguments, signal?: AbortSignal): string;
-  read(arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string>;
-  read(arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string> {
+  read(this: LocalWorkspace<undefined>, arguments_: ToolArguments, signal?: AbortSignal, attach?: AttachImage): string;
+  read(arguments_: ToolArguments, signal?: AbortSignal, attach?: AttachImage): string | Promise<string>;
+  read(arguments_: ToolArguments, signal?: AbortSignal, attach?: AttachImage): string | Promise<string> {
     let path = this.resolveInput(arguments_.path);
     const requested = path;
     if (isSensitive(path)) throw new Error("Reading sensitive files is blocked in local mode.");
+    if (/\.(?:png|jpe?g|gif|webp)$/iu.test(path)) {
+      if (!attach) throw new Error("This model cannot see images. The user can switch to deepseek-flash.");
+      const show = (url: string): string => {
+        this.options.assertAccess?.();
+        attach({ type: "image_url", image_url: { url, detail: "auto" } });
+        this.activity("read", [path], "success");
+        return JSON.stringify({ path: this.relativePath(path), image: "Shown after the tool results." });
+      };
+      return this.options.scopedFolder
+        ? this.options.scopedFolder.image(this.scopedPath(path), this.operationSignal(signal),
+          (resolved) => { path = join(this.root, resolved); }).then(show)
+        : show(readImageUrl(path));
+    }
     const range = readWindowOptions(arguments_.offset, arguments_.limit);
     const finish = (content: string): string => {
       this.activity("read", [path], "success");
@@ -393,8 +407,9 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   search(this: LocalWorkspace<undefined>, arguments_: ToolArguments, signal?: AbortSignal): string;
   search(arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string>;
   search(arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string> {
-    const query = arguments_.query;
-    if (typeof query !== "string" || !query.trim()) throw new Error("A non-empty search query is required.");
+    const { query = "", glob } = arguments_;
+    if (glob !== undefined && (typeof glob !== "string" || !glob.trim())) throw new Error("glob must be a non-empty string.");
+    if (typeof query !== "string" || (!query.trim() && (query || glob === undefined))) throw new Error("A non-empty search query is required.");
     if (arguments_.regex !== undefined && typeof arguments_.regex !== "boolean") throw new Error("regex must be true or false.");
     const regex = arguments_.regex === true;
     let root = this.resolveInput(arguments_.path ?? ".");
@@ -402,15 +417,15 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     if (this.options.scopedFolder) {
       const active = this.operationSignal(signal);
       return this.options.scopedFolder.search(this.scopedPath(root), query, active,
-        (resolved) => { root = join(this.root, resolved); }, regex).then((result) => {
+        (resolved) => { root = join(this.root, resolved); }, regex, glob).then((result) => {
         active?.throwIfAborted();
         return this.finishReadOnly("search", root, result);
       });
     }
     if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error(`Not a directory: ${root}`);
     const result = this.options.searchFolder
-      ? this.options.searchFolder(this.relativePath(root), query, regex)
-      : searchFiles(root, query, regex, (path) => this.relativePath(path), this.options.assertAccess);
+      ? this.options.searchFolder(this.relativePath(root), query, regex, glob)
+      : searchFiles(root, query, regex, (path) => this.relativePath(path), this.options.assertAccess, undefined, glob);
     return this.finishReadOnly("search", root, result);
   }
 
@@ -464,6 +479,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     if (!await confirm()) return false;
     if (this.resolveInput(path) !== path) throw new Error("Folder changed during approval.");
     mkdirSync(path);
+    this.options.undoSteps?.push({ path });
     return true;
   }
 
@@ -494,7 +510,10 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         ? await this.options.scopedFolder.write(this.scopedPath(path), content, confirm, this.options.signal)
         : await this.writeUnscoped(path, arguments_.path, content, confirm);
     });
-    if (approved) this.remember(content, requested, path);
+    if (approved) {
+      this.remember(content, requested, path);
+      this.options.undoSteps?.push({ path, previous, content });
+    }
     const changeId = approved ? this.fileChanged(path, previous, content, "write") : undefined;
     return this.finishMutation(
       "write",
@@ -532,6 +551,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       if (!await confirm(previous, undefined, missing[0])) return false;
       check();
       if (missing.length) mkdirSync(dirname(path), { recursive: true });
+      this.options.undoSteps?.push(...missing.toReversed().map((folder) => ({ path: folder })));
       return true;
     }, linkSync);
   }
@@ -561,7 +581,10 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         : await editText(path, revision, arguments_.edits, () => this.assertSamePath(arguments_.path, path),
           (previous, content, count) => confirm(previous, content, count, path));
     });
-    if (approved) this.remember(content, requested, path);
+    if (approved) {
+      this.remember(content, requested, path);
+      this.options.undoSteps?.push({ path, previous, content });
+    }
     const changeId = approved ? this.fileChanged(path, previous, content, "edit") : undefined;
     return this.finishMutation("edit", [path], approved,
       { path: this.relativePath(path), applied_edits: count, revision: textRevision(content) }, { replacements: count }, changeId);
@@ -619,7 +642,56 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       throw new Error("Move paths changed during approval. Request approval again.");
     }
     renameSync(source, destination);
+    this.options.undoSteps?.push({ path: destination, source });
     return true;
+  }
+
+  /** Call before a tool with hooks, and the result after them: undo then recognizes a file that a hook reformatted. */
+  undoCheckpoint(): () => void {
+    const steps = this.options.undoSteps ?? [];
+    const start = steps.length;
+    return () => {
+      for (const step of steps.slice(start)) {
+        if (step.content === undefined) continue;
+        try { step.content = readText(step.path); } catch { /* undo() will report that the file changed. */ }
+      }
+    };
+  }
+
+  /** Takes changes back, newest first, and reports each one. Anything that changed since stays as it is. */
+  async undo(steps: UndoStep[]): Promise<string[]> {
+    const report: string[] = [];
+    for (const step of steps.toReversed()) {
+      const { path, source } = step;
+      const name = this.relativePath(path);
+      this.revisions.delete(path);
+      let error: string | undefined;
+      try {
+        await this.undoStep(step);
+        report.push(source ? `Moved back: ${name} -> ${this.relativePath(source)}` : `${step.previous === undefined ? "Removed" : "Restored"}: ${name}`);
+      } catch (reason) {
+        error = errorMessage(reason);
+        report.push(`Not undone: ${name} (${error})`);
+      }
+      this.tryAudit("undo", source ? [path, source] : [path], error ? "error" : "success", error);
+    }
+    return report;
+  }
+
+  private async undoStep({ path, source, previous, content }: UndoStep): Promise<void> {
+    const check = (): void => this.assertSamePath(path, path);
+    check();
+    if (source) {
+      if (this.resolveInput(source) !== source || existsSync(source)) throw new Error("the original path is in use");
+      renameSync(path, source);
+    } else if (content === undefined) {
+      rmdirSync(path);
+    } else {
+      const unchanged = previous === undefined ? existsSync(path) && readText(path) === content
+        : (await writeText(path, previous, check, async (current) => current === content, linkSync)).approved;
+      if (!unchanged) throw new Error("it changed after Ya wrote it");
+      if (previous === undefined) rmSync(path);
+    }
   }
 }
 

@@ -6,7 +6,7 @@ import { assertImageInputSupported, loadConfig, ModelConfig, modelId } from "../
 import { expandHome } from "../fs-utils";
 import { imageContentPartsFromSources } from "../images";
 import { LocalWorkspace } from "../local";
-import type { ApprovalDecision, LocalAction, LocalActivity } from "../local-tools";
+import type { ApprovalDecision, LocalAction, LocalActivity, UndoStep } from "../local-tools";
 import {
   createCandidate,
   DuplicateMemoryError,
@@ -18,6 +18,7 @@ import type { RunResult } from "../orchestrator";
 import { runTask } from "../service";
 import { escapeTerminalControls, formatOutput, StreamingMarkdownRenderer } from "../terminal";
 import { formatTodos, type TodoItem } from "../todos";
+import { formatUsage } from "../tokens";
 import type { ChatMessage, ConversationMessage } from "../types";
 import { allowCommand, commandPrefix, commandRulesPath, isCommandAllowed } from "./command-rules";
 import { conversationDirectory, extendTranscript, loadConversation, saveConversation } from "./conversation";
@@ -156,9 +157,16 @@ export interface ChatSession {
   transcript?: ChatMessage[];
   /** File revisions the model has seen, so it can edit a file it read in an earlier turn. */
   revisions: Map<string, string>;
+  /** The file changes of each turn, for /undo. */
+  undoSteps: UndoStep[][];
 }
 
 export async function runAskCommand(task: string, options: AskOptions, io: CliIo, runtime: CliRuntime, session?: ChatSession): Promise<void> {
+  const json = options.format === "json";
+  const { stdout } = io;
+  // With JSON, stdout carries one object and everything written for people goes to stderr.
+  if (json) io = { ...io, stdout: io.stderr };
+  if (options.plan && !options.local) throw new Error("--plan requires --local.");
   if (options.approveMcp && !options.mcp.length) throw new Error("--approve-mcp requires --mcp <server>.");
   if (options.workspace && !options.local) throw new Error("--workspace requires --local.");
   if (options.approve && !options.local) throw new Error("--approve requires --local.");
@@ -197,6 +205,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     const stdoutIsTty = Boolean(io.stdout.isTTY);
     const canStream = options.stream === "auto"
       && options.format !== "markdown"
+      && !json
       && stdoutIsTty;
     const renderer = canStream ? new StreamingMarkdownRenderer(!("NO_COLOR" in process.env)) : undefined;
     const emit = renderer
@@ -210,6 +219,8 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       const tail = renderer?.finish();
       if (tail) write(io.stdout, `${tail}\n`);
     };
+    const undoSteps: UndoStep[] = [];
+    session?.undoSteps.push(undoSteps);
     const workspace: LocalWorkspace | undefined = options.local
       ? new LocalWorkspace(
         resolve(options.workspace ? expandHome(options.workspace) : process.cwd()),
@@ -218,7 +229,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
           return localConfirm(action, action.operation === "run" ? options.approveCommands : options.approve, io, cancellation.signal, workspace?.root);
         },
         (activity) => showLocalActivity(activity, io),
-        { commandsEnabled: options.exec, signal: cancellation.signal, revisions: session?.revisions,
+        { commandsEnabled: options.exec && !options.plan, readOnly: options.plan, signal: cancellation.signal, revisions: session?.revisions, undoSteps,
           onCommandEvent: (event) => { flushStream(); showCommandEvent(event, io); },
           onTodos: (todos) => { flushStream(); showTodos(todos, io); } },
       )
@@ -258,7 +269,9 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       throw error;
     });
     cancellation.signal.throwIfAborted();
-    if (renderer) {
+    if (json) {
+      write(stdout, `${JSON.stringify(result)}\n`);
+    } else if (renderer) {
       const tail = renderer.finish();
       if (tail) write(io.stdout, `${tail}\n`);
     } else {
@@ -266,8 +279,10 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       write(bannerStream, "\n[Ya result]\n\n");
       write(io.stdout, `${formatOutput(result.content, options.format, stdoutIsTty)}\n`);
     }
+    const usage = json ? undefined : formatUsage(result.usage);
+    if (usage) write(io.stderr, `[Ya usage] ${usage}\n`);
     saveTurn(result.content);
-    await collectFeedback(result, !options.feedback, io, cancellation.signal);
+    await collectFeedback(result, json || !options.feedback, io, cancellation.signal);
   } finally {
     process.removeListener("SIGINT", interrupt);
   }

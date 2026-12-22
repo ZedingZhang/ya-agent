@@ -50,7 +50,7 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
     .addOption(new Option("--thinking <state>").choices(["on", "off"]))
     .addOption(new Option("--reasoning-effort <effort>").choices([...REASONING_EFFORTS]))
     .option("--no-feedback", "Do not ask to create a memory candidate")
-    .addOption(new Option("--format <format>").choices(["auto", "terminal", "markdown"]).default("auto"))
+    .addOption(new Option("--format <format>").choices(["auto", "terminal", "markdown", "json"]).default("auto"))
     .addOption(new Option("--web <mode>").choices(["auto", "on", "off"]).default("auto"))
     .addOption(new Option("--stream <mode>").choices(["auto", "off"]).default("auto"))
     .option("--show-memory", "Show approved memory selected for this task", false)
@@ -58,6 +58,7 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
     .option("--approve-mcp", "Approve calls to the selected MCP servers in a non-interactive shell", false)
     .option("--local", "Allow workspace file tools for this task", false)
     .option("--workspace <path>", "Workspace root for --local (default: current directory)")
+    .option("--plan", "Only investigate the workspace and answer with a plan: no file changes, no commands (requires --local)", false)
     .option("--approve", "Allow local file changes without asking", false)
     .option("--max-rounds <count>", "Tool rounds before Ya must answer (default: 60 with --local, otherwise 6)")
     .option("--exec", "Enable approved shell commands for tests, type checks and builds (requires --local)", false)
@@ -68,7 +69,7 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
   taskOptions(program.command("ask").description("Run a task").argument("<task>"))
     .action(async (task: string, options: AskOptions) => runAskCommand(task, options, io, runtime));
 
-  taskOptions(program.command("chat").description("Chat over several turns in a terminal (/new starts over, /exit quits)"))
+  taskOptions(program.command("chat").description("Chat over several turns in a terminal (/new, /undo, /plan, /exit)"))
     .action(async (options: AskOptions) => runChatCommand(options, io, runtime));
 
   program.command("skills").description("Inspect available skills").command("list")

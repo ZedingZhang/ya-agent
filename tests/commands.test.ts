@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_COMMAND_LINES, MAX_COMMAND_OUTPUT_BYTES, runCommand, validateCommand, type CommandEvent, type CommandResult } from "../src/commands";
+import { commandShell, MAX_COMMAND_LINES, MAX_COMMAND_OUTPUT_BYTES, runCommand, validateCommand, type CommandEvent, type CommandResult } from "../src/commands";
 import { ModelConfig } from "../src/config";
 import { DeepSeekClient, type FetchLike } from "../src/deepseek";
 import { auditLogPath, LocalWorkspace, type LocalAction } from "../src/local";
@@ -59,16 +59,27 @@ describe("command execution and verification", () => {
   });
 
   it("limits command lines, and refuses multiline commands on Windows where cmd.exe runs only the first", async () => {
-    expect(() => validateCommand(Array.from({ length: MAX_COMMAND_LINES }, () => "echo ok").join("\n"), "linux")).not.toThrow();
-    expect(() => validateCommand(Array.from({ length: MAX_COMMAND_LINES + 1 }, () => "echo ok").join("\n"), "linux")).toThrow(/at most 50/u);
-    expect(() => validateCommand("echo one\necho two", "win32")).toThrow(/single line/u);
-    expect(() => validateCommand("\necho hidden", "win32")).toThrow(/single line/u);
-    expect(() => validateCommand("echo one && echo two\n", "win32")).not.toThrow();
+    expect(() => validateCommand(Array.from({ length: MAX_COMMAND_LINES }, () => "echo ok").join("\n"), "Git Bash")).not.toThrow();
+    expect(() => validateCommand(Array.from({ length: MAX_COMMAND_LINES + 1 }, () => "echo ok").join("\n"), "Git Bash")).toThrow(/at most 50/u);
+    expect(() => validateCommand("echo one\necho two", "cmd.exe")).toThrow(/single line/u);
+    expect(() => validateCommand("\necho hidden", "cmd.exe")).toThrow(/single line/u);
+    expect(() => validateCommand("echo one && echo two\n", "cmd.exe")).not.toThrow();
+  });
+
+  it("runs exactly the given text in sh or Git Bash, over several lines and with stdin", async () => {
+    // A Windows machine without Git Bash uses cmd.exe.
+    if (commandShell().name === "cmd.exe") return;
+    const text = `a\\\\b \\" "q" \\\\srv\\x $HOME %PATH% *.ts {a,b}\nsecond line\\`;
+    expect((await execute(`printf '%s' '${text}'`)).stdout).toBe(text);
+    expect(await execute("echo one\nexit 3")).toMatchObject({ exitCode: 3, stdout: "one\n" });
+    expect((await execute("cat; echo \"$EXTRA\"", { input: "from stdin ", env: { EXTRA: "a b" } })).stdout).toBe("from stdin a b\n");
+  });
+
+  it("still runs cmd.exe commands on Windows without Git Bash", async () => {
     if (process.platform !== "win32") return;
-    const confirm = vi.fn(() => true);
-    const workspace = new LocalWorkspace(root, confirm, undefined, { commandsEnabled: true });
-    await expect(workspace.run({ command: "echo one\nexit /b 3" })).rejects.toThrow(/single line/u);
-    expect(confirm).not.toHaveBeenCalled();
+    const shell = { name: "cmd.exe", path: join(process.env.SystemRoot!, "System32", "cmd.exe") } as const;
+    writeFileSync(join(root, "say.cjs"), "console.log(process.argv[2])");
+    expect(await execute(`${nodeCommand("say.cjs")} "a b" && exit /b 3`, { shell })).toMatchObject({ exitCode: 3, stdout: "a b\n" });
   });
 
   it("passes runTask cancellation to commands without a separate workspace signal", async () => {
@@ -216,7 +227,10 @@ describe("command execution and verification", () => {
     writeFileSync(join(root, "public-env.cjs"), `const names = new Set(${JSON.stringify(Object.keys(expected))}); console.log(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([name]) => names.has(name.toUpperCase())).map(([name,value]) => [name.toUpperCase(),value]))));`);
     const result = await execute(nodeCommand("public-env.cjs"));
     expect(result.status).toBe("success");
-    expect(JSON.parse(result.stdout)).toEqual(expected);
+    const received = JSON.parse(result.stdout) as Record<string, string>;
+    // Git Bash puts its own programs first.
+    expect(received.PATH!.endsWith(expected.PATH!) || commandShell().name === "Git Bash").toBe(true);
+    expect({ ...received, PATH: "" }).toEqual({ ...expected, PATH: "" });
     expect((await execute('node --version')).stdout.trim()).toBe(process.version);
   });
 

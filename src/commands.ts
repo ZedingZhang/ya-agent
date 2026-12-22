@@ -1,6 +1,8 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { TerminalControlFilter } from "./terminal";
 
@@ -22,7 +24,33 @@ const COMMAND_ENVIRONMENT_NAMES = new Set([
   "NVM_DIR", "NVM_HOME", "NVM_SYMLINK", "PNPM_HOME", "COREPACK_HOME", "NPM_CONFIG_CACHE", "NPM_CONFIG_PREFIX",
 ]);
 
-export function validateCommand(command: unknown, platform: NodeJS.Platform = process.platform): asserts command is string {
+export interface CommandShell {
+  name: "/bin/sh" | "Git Bash" | "cmd.exe";
+  path: string;
+}
+
+/** Windows uses Git for Windows' bash when it is installed, because models write sh syntax more reliably than cmd.exe syntax. */
+export function commandShell(): CommandShell {
+  if (process.platform !== "win32") return { name: "/bin/sh", path: "/bin/sh" };
+  // A bash.exe found directly on PATH could be WSL, which sees another filesystem.
+  const { PATH = "", ProgramFiles, LOCALAPPDATA } = process.env;
+  const bash = [
+    ...PATH.split(";").filter((entry) => isAbsolute(entry) && /[\\/]Git[\\/]cmd[\\/]?$/iu.test(entry)).map((entry) => join(entry, "..")),
+    ...(ProgramFiles ? [join(ProgramFiles, "Git")] : []),
+    ...(LOCALAPPDATA ? [join(LOCALAPPDATA, "Programs", "Git")] : []),
+  ].map((git) => join(git, "bin", "bash.exe")).find((path) => existsSync(path));
+  return bash ? { name: "Git Bash", path: bash } : { name: "cmd.exe", path: join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe") };
+}
+
+function shellArguments({ name }: CommandShell, command: string): string[] {
+  if (name === "/bin/sh") return ["-c", command];
+  // cmd /s strips the outer quotes; preserve quoted executables/paths inside them.
+  if (name === "cmd.exe") return ["/d", "/s", "/c", `"${command}"`];
+  // Node's own quoting would turn \\ into \ here, so bash would run something other than the approved command.
+  return ["-c", `"${command.replace(/[\\"]/gu, "\\$&")}"`];
+}
+
+export function validateCommand(command: unknown, shell: CommandShell["name"] = commandShell().name): asserts command is string {
   if (typeof command !== "string" || !command.trim() || command.length > 8_192) {
     throw new Error("Command must be a non-empty string with at most 8192 characters.");
   }
@@ -39,8 +67,8 @@ export function validateCommand(command: unknown, platform: NodeJS.Platform = pr
   }
   // cmd.exe /c runs only the first line and drops the rest, so a multiline command would report the
   // exit status of work the user did not approve on its own.
-  if (platform === "win32" && command.trimEnd().includes("\n")) {
-    throw new Error("On Windows a command must be a single line: cmd.exe runs only the first line. Join steps with &&.");
+  if (shell === "cmd.exe" && command.trimEnd().includes("\n")) {
+    throw new Error("Without Git Bash, a Windows command must be a single line: cmd.exe runs only the first line. Join steps with &&.");
   }
 }
 
@@ -70,6 +98,12 @@ export interface CommandOptions {
   timeoutSeconds: number;
   signal?: AbortSignal;
   onEvent?: (event: CommandEvent) => void;
+  /** Default: the shell that commandShell() finds. */
+  shell?: CommandShell;
+  /** Text for stdin, which is otherwise closed. */
+  input?: string;
+  /** Added to the inherited environment. */
+  env?: Record<string, string>;
 }
 
 class OutputTail {
@@ -94,7 +128,8 @@ class OutputTail {
 /** Runs an explicitly approved shell command. cwd confinement is not a sandbox. */
 export function runCommand(options: CommandOptions): Promise<CommandResult> {
   options.signal?.throwIfAborted();
-  validateCommand(options.command);
+  const shell = options.shell ?? commandShell();
+  validateCommand(options.command, shell.name);
   if (!Number.isInteger(options.timeoutSeconds) || options.timeoutSeconds < 1 || options.timeoutSeconds > MAX_COMMAND_TIMEOUT_SECONDS) {
     throw new Error(`Command timeout must be an integer from 1 to ${MAX_COMMAND_TIMEOUT_SECONDS} seconds.`);
   }
@@ -106,9 +141,6 @@ export function runCommand(options: CommandOptions): Promise<CommandResult> {
   const environment = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => COMMAND_ENVIRONMENT_NAMES.has(name.toUpperCase())));
   const windows = process.platform === "win32";
-  const shell = windows ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe") : "/bin/sh";
-  // cmd /s strips the outer quotes; preserve quoted executables/paths inside them.
-  const args = windows ? ["/d", "/s", "/c", `"${options.command}"`] : ["-c", options.command];
   emit({ type: "start", id, command: options.command, cwd: options.displayCwd });
 
   return new Promise<CommandResult>((resolve) => {
@@ -127,10 +159,15 @@ export function runCommand(options: CommandOptions): Promise<CommandResult> {
         pending[stream] = new OutputTail();
       }
     };
-    const child = spawn(shell, args, {
-      cwd: options.cwd, env: environment, stdio: ["ignore", "pipe", "pipe"],
+    const child = spawn(shell.path, shellArguments(shell, options.command), {
+      cwd: options.cwd, env: { ...environment, ...options.env }, stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       windowsHide: true, windowsVerbatimArguments: windows, detached: !windows,
-    });
+      // Verbatim arguments leave the program name unquoted, too.
+      ...(windows ? { argv0: `"${shell.path}"` } : {}),
+    }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
+    // A command may exit without reading its input.
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(options.input);
     let stopped: "timed_out" | "cancelled" | undefined;
     let failure: string | undefined;
     let killPromise: Promise<void> | undefined;

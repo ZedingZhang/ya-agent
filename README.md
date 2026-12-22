@@ -97,7 +97,11 @@ ya ask --format markdown "Create a concise table" > answer.md
 
 # Multi-turn: follow up on the last answer here, or chat interactively
 ya ask -c "Now make it shorter"
-ya chat --local --exec
+ya chat --local --exec   # /undo takes back file changes, /plan toggles plan mode
+
+# Plan without changing anything, or get JSON for a script
+ya ask --local --plan "How should we add pagination?"
+ya ask --format json "Explain recursion" > answer.json
 
 # Vision input (deepseek-flash)
 ya ask --image ./chart.png --image-detail high "Read this chart"

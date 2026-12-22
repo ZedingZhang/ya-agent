@@ -39,18 +39,29 @@ export type ConfirmEdit = (previous: string, content: string, count: number, pat
 export interface ScopedFolderIO {
   list(directory: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string>;
   read(file: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string>;
-  search(directory: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void, regex?: boolean): Promise<string>;
+  /** Returns the image as a data URL. */
+  image(file: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string>;
+  search(directory: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void, regex?: boolean, glob?: string): Promise<string>;
   write(file: string, content: string, confirm: (previous: string | undefined, path: string) => Promise<boolean>, signal?: AbortSignal): Promise<{ approved: boolean; previous?: string }>;
   mkdir(path: string, confirm: (path: string) => Promise<boolean>, signal?: AbortSignal): Promise<boolean>;
   edit(path: string, revision: string, edits: unknown, confirm: ConfirmEdit, signal?: AbortSignal): Promise<EditResult>;
   move(source: string, destination: string, confirm: (source: string, destination: string) => Promise<boolean>, signal?: AbortSignal): Promise<boolean>;
 }
 
+/** One applied file change, with what is needed to take it back. A move goes from `source` to `path`. */
+export interface UndoStep {
+  path: string;
+  source?: string;
+  previous?: string;
+  /** What Ya wrote, or undefined for a new folder or a move. */
+  content?: string;
+}
+
 export interface LocalWorkspaceOptions<Scope extends ScopedFolderIO | undefined = undefined> {
   scopedFolder?: Scope;
   assertAccess?: () => void;
   assertPreviewAccess?: () => void;
-  searchFolder?: (relativeDirectory: string, query: string, regex: boolean) => string;
+  searchFolder?: (relativeDirectory: string, query: string, regex: boolean, glob?: string) => string;
   commandsEnabled?: boolean;
   /** Offers only the tools that list, read and search. */
   readOnly?: boolean;
@@ -64,6 +75,8 @@ export interface LocalWorkspaceOptions<Scope extends ScopedFolderIO | undefined 
   taskApprovals?: Set<string>;
   /** Revision of each file as the model last saw it; a chat passes one map to all its turns. */
   revisions?: Map<string, string>;
+  /** Collects the applied file changes for undo(). Not available for a desktop folder. */
+  undoSteps?: UndoStep[];
 }
 
 function tool(
@@ -90,9 +103,9 @@ function tool(
 
 export const LOCAL_RUN_TOOL = tool(
   "local_run",
-  "Run an approved shell command to check, test, or build the project. On Windows use one line of cmd.exe syntax (join steps with &&); on macOS/Linux use /bin/sh syntax. stdin is closed: use non-interactive, one-shot commands, not watch modes. Returns status, exit code, stdout and stderr tails (64 KiB each), truncation flags and duration. cwd must be inside the workspace; this is not a sandbox. Commands run with the user's permissions after separate approval.",
+  "Run an approved shell command to check, test, or build the project. Use the syntax of the shell named in your instructions; cmd.exe takes only one line (join steps with &&), and Git Bash needs // before the flags of Windows programs, as in taskkill //F. stdin is closed: use non-interactive, one-shot commands, not watch modes. Returns status, exit code, stdout and stderr tails (64 KiB each), truncation flags and duration. cwd must be inside the workspace; this is not a sandbox. Commands run with the user's permissions after separate approval.",
   {
-    command: { type: "string", minLength: 1, maxLength: 8_192, description: `At most ${MAX_COMMAND_LINES} lines, one on Windows. Consecutive blank or whitespace-only lines are refused.` },
+    command: { type: "string", minLength: 1, maxLength: 8_192, description: `At most ${MAX_COMMAND_LINES} lines, one with cmd.exe. Consecutive blank or whitespace-only lines are refused.` },
     cwd: { type: "string", description: "Working directory relative to the workspace (default: .)." },
     timeout_seconds: { type: "integer", minimum: 1, maximum: MAX_COMMAND_TIMEOUT_SECONDS, description: "Timeout in seconds (default: 120, max: 600)." },
   },
@@ -106,7 +119,7 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
   tool("local_list", "List up to 200 entries in a directory inside the authorized workspace.", pathProperty),
   tool(
     "local_read",
-    `Read a UTF-8 text file up to 1 MiB inside the authorized workspace. Returns exact content. Read a file before editing it. At most ${MAX_READ_LINES} lines or 256 KiB are returned per call; a partial result adds startLine, endLine, totalLines and truncated, so read the rest with offset. Sensitive files are blocked.`,
+    `Read a UTF-8 text file up to 1 MiB inside the authorized workspace. Returns exact content. Read a file before editing it. At most ${MAX_READ_LINES} lines or 256 KiB are returned per call; a partial result adds startLine, endLine, totalLines and truncated, so read the rest with offset. A JPEG, PNG, GIF or WebP file is shown to you as an image, if the model supports images. Sensitive files are blocked.`,
     {
       ...pathProperty,
       offset: { type: "integer", minimum: 1, description: "First line to return, counted from 1 (default: 1)." },
@@ -116,13 +129,13 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "local_search",
-    `Search file names and lines of non-sensitive UTF-8 text files inside the authorized workspace; at most ${MAX_SEARCH_RESULTS} results. By default query is a case-insensitive substring. With regex: true it is a case-sensitive regular expression run in linear time: no lookarounds or backreferences, so write [Tt]odo for either case. Skips paths matched by .gitignore files at or below the search root, plus node_modules, dist, .next, .venv and __pycache__; choose one of them as path to search inside it.`,
+    `Search file names and lines of non-sensitive UTF-8 text files inside the authorized workspace; at most ${MAX_SEARCH_RESULTS} results. By default query is a case-insensitive substring. With regex: true it is a case-sensitive regular expression run in linear time: no lookarounds or backreferences, so write [Tt]odo for either case. With glob and no query, lists the matching files. Skips paths matched by .gitignore files at or below the search root, plus node_modules, dist, .next, .venv and __pycache__; choose one of them as path to search inside it.`,
     {
       query: { type: "string" },
       regex: { type: "boolean", description: "Treat query as a regular expression (default: false)." },
+      glob: { type: "string", description: "Only search files that match, such as *.ts, src/**/*.test.ts or *.{ts,tsx}. A pattern with / is relative to path." },
       ...pathProperty,
     },
-    ["query"],
   ),
   tool("local_mkdir", "Create one directory inside the workspace. Its parent must already exist. The client asks the user before writing.", pathProperty, ["path"]),
   tool(

@@ -25,6 +25,18 @@ describe("local_search", () => {
   });
   afterEach(() => home.cleanup());
 
+  it("limits a search to files that match glob, and lists them without a query", () => {
+    for (const path of ["a.ts", "src/b.ts", "src/c.tsx", "src/deep/d.test.ts", "src/e.md"]) put(path, "needle");
+    expect(paths(search("needle", { glob: "*.ts" }))).toEqual(["a.ts", "src/b.ts", "src/deep/d.test.ts"]);
+    expect(paths(search("needle", { glob: "*.{tsx,md}" }))).toEqual(["src/c.tsx", "src/e.md"]);
+    expect(paths(search("needle", { glob: "./src/*.ts" }))).toEqual(["src/b.ts"]);
+    expect(paths(search("needle", { glob: "deep/**/*.ts", path: "src" }))).toEqual(["src/deep/d.test.ts"]);
+    expect(search("", { glob: "src/**/*.test.ts" }).map(({ match }) => match)).toEqual(["filename"]);
+    expect(() => search("")).toThrow("non-empty search query");
+    expect(() => search("x", { glob: "!*.ts" })).toThrow("cannot start with");
+    expect(() => search("x", { glob: "{a,b}".repeat(20) })).toThrow("too many");
+  });
+
   it("matches case-sensitive regular expressions in lines and file names", () => {
     put("src/parser.ts", "export function parseConfig() {}\nconst PARSE_LIMIT = 3;\n// parse later\n");
     put("src/report-2024.md", "nothing here\n");

@@ -2,6 +2,7 @@ import { fork } from "node:child_process";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolve, sep } from "node:path";
 import { dataHome } from "../config";
+import { readImageUrl } from "../images";
 import { isSensitive, listDirectory, readRegularText, searchFiles } from "../local-files";
 import type { ConfirmEdit, EditResult, ScopedFolderIO } from "../local-tools";
 import { folderPathResolver } from "./scoped-path";
@@ -10,8 +11,8 @@ import { moveInGrantedFolder, publishNewFile } from "./folder-move";
 import { FOLDER_CHECK_TIMEOUT_MS, FolderGrants, folderIdentityExecutable, nativeIdentity, type FolderGrant } from "./folder-grants";
 
 type Operation =
-  | { kind: "probe" | "list" | "read"; path: string }
-  | { kind: "search"; path: string; query: string; regex?: boolean }
+  | { kind: "probe" | "list" | "read" | "image"; path: string }
+  | { kind: "search"; path: string; query: string; regex?: boolean; glob?: string }
   | { kind: "write"; path: string; content: string }
   | { kind: "mkdir"; path: string }
   | { kind: "edit"; path: string; expectedRevision: string; edits: unknown }
@@ -63,8 +64,12 @@ export class GrantedFolderIO implements ScopedFolderIO {
     return runWorker(this.request({ kind: "read", path }), signal, undefined, onResolved);
   }
 
-  search(path: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void, regex = false): Promise<string> {
-    return runWorker(this.request({ kind: "search", path, query, regex }), signal, undefined, onResolved);
+  image(path: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string> {
+    return runWorker(this.request({ kind: "image", path }), signal, undefined, onResolved);
+  }
+
+  search(path: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void, regex = false, glob?: string): Promise<string> {
+    return runWorker(this.request({ kind: "search", path, query, regex, glob }), signal, undefined, onResolved);
   }
 
   async write(path: string, content: string, confirm: (previous: string | undefined, path: string) => Promise<boolean>, signal?: AbortSignal): Promise<{ approved: boolean; previous?: string }> {
@@ -253,7 +258,8 @@ async function execute(request: FolderRequest, confirm?: ConfirmWorker): Promise
       checkAccess();
       return { value: "valid" };
     }
-    if (operation.kind === "list" || operation.kind === "read" || operation.kind === "search") {
+    const file = operation.kind === "read" || operation.kind === "image";
+    if (file || operation.kind === "list" || operation.kind === "search") {
       if (isSensitive(resolve(root, path))) throw new Error("Access to sensitive paths is blocked.");
       path = relative(root, resolvePhysical(path)) || ".";
       if (isAbsolute(displayPath)) displayPath = path;
@@ -282,15 +288,15 @@ async function execute(request: FolderRequest, confirm?: ConfirmWorker): Promise
       if (!confirm) throw new Error("File approval is required.");
       return { value: await mutate(operation, root, resolvePhysical, identityExecutable, verifyCwd, checkAccess, confirm) };
     }
-    const file = operation.kind === "read";
     const directory = file ? dirname(path) : path;
     process.chdir(directory);
     const check = (): void => { verifyCwd(directory); checkAccess(); };
     check();
     if (isSensitive(file ? join(realpathSync.native("."), basename(path)) : realpathSync.native("."))) throw new Error("Access to sensitive paths is blocked.");
     const value = operation.kind === "search"
-      ? searchFiles(path, operation.query, operation.regex === true, (entry) => join(displayPath, relative(path, entry)), checkAccess, verifyCwd)
-      : file ? readRegularText(basename(path)) : listDirectory(".", displayPath);
+      ? searchFiles(path, operation.query, operation.regex === true, (entry) => join(displayPath, relative(path, entry)), checkAccess, verifyCwd, operation.glob)
+      : operation.kind === "image" ? readImageUrl(basename(path))
+        : file ? readRegularText(basename(path)) : listDirectory(".", displayPath);
     check();
     return { path: displayPath, value };
   } finally { closeSync(fd); }

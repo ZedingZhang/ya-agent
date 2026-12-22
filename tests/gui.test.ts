@@ -438,6 +438,13 @@ describe("GUI controller", () => {
         { path: join("drafts", "nested", "一.txt"), match: "text", line: 2, text: "needle" },
         { path: join("drafts", "z.txt"), match: "text", line: 1, text: "needle" },
       ]);
+      expect(JSON.parse(await files.search(".", "", undefined, undefined, false, "drafts/*.txt")).results).toEqual([
+        { path: join("drafts", "z.txt"), match: "filename" },
+      ]);
+      const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+      writeFileSync(join(folder, "shot.png"), png);
+      expect(await files.image("shot.png")).toBe(`data:image/png;base64,${png.toString("base64")}`);
+      await expect(files.image("outside-subdirectory.txt")).rejects.toThrow("Not a JPEG");
       grants.revoke("bot");
       await expect(files.search(".", "needle")).rejects.toThrow("Folder access has changed");
     } finally {

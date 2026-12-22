@@ -3,7 +3,7 @@ import { ModelConfig } from "../src/config";
 import { loadAccountCredential, saveAccountCredential } from "../src/credentials";
 import { DeepSeekClient, type FetchLike } from "../src/deepseek";
 import { ACCOUNT_API_URL } from "../src/messages";
-import type { ChatMessage, ToolDefinition } from "../src/types";
+import type { ChatMessage, ToolDefinition, ToolArguments } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -60,12 +60,12 @@ describe("DeepSeek account inference", () => {
     const fetcher = vi.fn<FetchLike>()
       .mockResolvedValueOnce(Response.json({ content: [thinking, { type: "tool_use", id: "call-1", name: "lookup", input: { name: "item" } }] }))
       .mockResolvedValueOnce(Response.json({ content: [{ type: "text", text: "Found it" }] }));
-    const lookup = vi.fn(() => "Tool result");
+    const lookup = vi.fn((_arguments: ToolArguments) => "Tool result");
     const reply = await new DeepSeekClient(credential, fetcher).runWithTools([
       { role: "user", content: "Find item" },
     ], new ModelConfig({ thinkingEnabled: true }), 500, [tool], { lookup });
     expect(reply.content).toBe("Found it");
-    expect(lookup).toHaveBeenCalledExactlyOnceWith({ name: "item" });
+    expect(lookup.mock.calls.map(([arguments_]) => arguments_)).toEqual([{ name: "item" }]);
     const messages = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).messages;
     expect(messages[1]).toEqual({ role: "assistant", content: [thinking, { type: "tool_use", id: "call-1", name: "lookup", input: { name: "item" } }] });
     expect(messages[2]).toEqual({ role: "user", content: [{ type: "tool_result", tool_use_id: "call-1", content: "Tool result" }] });
@@ -313,10 +313,10 @@ describe("DeepSeek account streamed tool loop", () => {
         { type: "message_stop" },
       ]);
     });
-    const handler = vi.fn(() => "item found");
+    const handler = vi.fn((_arguments: ToolArguments) => "item found");
     const reply = await new DeepSeekClient(credential, fetcher).runWithTools([{ role: "user", content: "Find item" }], new ModelConfig(), 500, [tool], { lookup: handler });
     expect(reply.content).toBe("Found it");
-    expect(handler).toHaveBeenCalledWith({ name: "item" });
+    expect(handler.mock.calls[0]?.[0]).toEqual({ name: "item" });
     expect(bodies[0]).toMatchObject({ stream: true });
     expect(bodies[1]!.messages).toEqual([
       { role: "user", content: [{ type: "text", text: "Find item" }] },

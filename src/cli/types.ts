@@ -50,6 +50,7 @@ export interface AskOptions {
   showMemory: boolean;
   local: boolean;
   workspace?: string;
+  plan?: boolean;
   approve: boolean;
   exec: boolean;
   approveCommands: boolean;

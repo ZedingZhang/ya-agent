@@ -1,7 +1,8 @@
-import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { expandHome } from "./fs-utils";
-import type { ImageDetail, UserImageContentPart } from "./types";
+import { openRegularFile } from "./local-files";
+import type { ChatMessage, ImageDetail, UserImageContentPart } from "./types";
 
 export const MAX_IMAGES_PER_REQUEST = 600;
 export const MAX_IMAGE_URL_LENGTH = 8_192;
@@ -61,6 +62,25 @@ function assertInlineTotal(bytes: number): void {
   if (bytes > MAX_INLINE_IMAGE_TOTAL_BYTES) {
     throw new Error("Local and data-URL images may total at most 32 MiB so the encoded request stays below DeepSeek's 48 MiB body limit.");
   }
+}
+
+/** Refuses another image once a request would exceed DeepSeek's count or size limit. */
+export function assertInlineImages(messages: ChatMessage[]): void {
+  const parts = messages.flatMap(({ content }) => Array.isArray(content) ? content.filter((part) => part.type !== "text") : []);
+  assertImageCount(parts.length);
+  assertInlineTotal(parts.reduce((total, part) => total + (part.type === "image_url" && part.image_url.url.startsWith("data:") ? part.image_url.url.length * 3 / 4 : 0), 0));
+}
+
+/** Reads an image for local_read and returns it as a data URL. */
+export function readImageUrl(name: string): string {
+  const fd = openRegularFile(name);
+  try {
+    if (fstatSync(fd).size > MAX_INLINE_IMAGE_BYTES) throw new Error("Images larger than 32 MiB cannot be read.");
+    const bytes = readFileSync(fd);
+    const mimeType = detectImageMimeType(bytes);
+    if (!mimeType) throw new Error("Not a JPEG, PNG, GIF or WebP image.");
+    return `data:${mimeType};base64,${bytes.toString("base64")}`;
+  } finally { closeSync(fd); }
 }
 
 export function inspectImageFile(source: string): ImageFileInfo {
