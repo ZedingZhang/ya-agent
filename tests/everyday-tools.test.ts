@@ -242,3 +242,29 @@ describe("slash commands in ya chat", () => {
     expect(JSON.stringify(requests[0]!.messages)).toContain("Group decisions first.");
   });
 });
+
+describe("long conversations", () => {
+  it("go on from a summary in ya chat", async () => {
+    const long = (letter: string) => letter.repeat(250_000);
+    const { code, requests } = await run(["chat"], [{ content: "One" }, { content: "Notes" }, { content: "Two" }, { content: "Three" }], [long("a"), long("b"), "next", "/exit"]);
+    expect(code).toBe(0);
+    expect(requests).toHaveLength(4);
+    expect(JSON.stringify(requests[2]!.messages)).not.toContain("aaaa");
+    const last = requests[3]!.messages.filter(({ role }) => role !== "system").map(({ content }) => String(content).slice(-5));
+    expect(last).toEqual(["Notes", "bbbbb", "Two", "next"].map((text) => text.slice(-5)));
+  });
+});
+
+describe("terminal bell", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  const write = call("local_write", { path: "a.txt", content: "new" });
+
+  it("rings before an approval and at the end, but not in a quick exchange", async () => {
+    expect((await run(["ask", "go"], [write, { content: "Done" }], ["y", "n"])).stderr).not.toContain("\x07");
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now += 10_000);
+    const { stderr } = await run(["ask", "go", "--no-feedback"], [write, { content: "Done" }], ["y"]);
+    expect(stderr.split("\x07")).toHaveLength(3);
+    expect((await run(["ask", "go"], [{ content: "Done" }])).stderr).not.toContain("\x07");
+  });
+});

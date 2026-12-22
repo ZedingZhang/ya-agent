@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../src/cli";
-import { conversationPath, extendTranscript, loadConversation, MAX_SAVED_TURNS, saveConversation } from "../src/cli/conversation";
+import { conversationPath, loadConversation, MAX_SAVED_TURNS, saveConversation } from "../src/cli/conversation";
 import type { CliIo } from "../src/cli/types";
 import { DeepSeekClient, type FetchLike, type ModelReply } from "../src/deepseek";
 import type { ChatMessage, ConversationMessage } from "../src/types";
@@ -140,22 +140,6 @@ describe("CLI conversations", () => {
     expect(saved.map((message) => message.role)).toEqual(["user", "assistant", "user", "assistant"]);
     expect(saved[1]!.content).toContain("stopped before a final answer");
     expect(JSON.stringify(saved)).not.toContain("alpha");
-  });
-
-  it("shortens a long transcript without separating tool results from their calls", () => {
-    const turn = (index: number): ChatMessage[] => [
-      { role: "user", content: `task ${index}` },
-      { role: "assistant", content: "", tool_calls: [{ id: String(index), function: { name: "look", arguments: "x".repeat(300) } }] },
-      { role: "tool", tool_call_id: String(index), content: "found" },
-      { role: "assistant", content: `answer ${index}` },
-    ];
-    const earlier = [0, 1, 2, 3].flatMap(turn);
-    const dialogue: ConversationMessage[] = [{ role: "user", content: "all tasks" }, { role: "assistant", content: "all answers" }];
-    expect(extendTranscript(earlier, turn(4), dialogue)).toEqual([...earlier, ...turn(4)]);
-    const short = extendTranscript(earlier, turn(4), dialogue, 2_000);
-    expect(short.slice(0, 2)).toEqual(dialogue);
-    expect(short[2]!.role).toBe("user");
-    expect(short.slice(2)).toEqual([...earlier, ...turn(4)].slice(2 - short.length));
   });
 
   it("refuses chat without an interactive terminal", async () => {

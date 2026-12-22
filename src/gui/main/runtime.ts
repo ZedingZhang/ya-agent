@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, net, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { app, net, Notification, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import type { DeepSeekCredential } from "../../credentials";
 import { DeepSeekClient, type FetchLike } from "../../deepseek";
 import type { ImageFileInfo } from "../../images";
@@ -20,6 +20,14 @@ import { assertTrustedSender, isTrustedRendererUrl } from "./validators";
 export const LOCAL_ACTION_TIMEOUT_MS = 120_000;
 /** A question can need more thought than an approval, and waiting for it risks nothing. */
 export const QUESTION_TIMEOUT_MS = 600_000;
+
+/** The text shows on the lock screen too, so it says nothing about the task. */
+const NOTICES = {
+  approval: { en: "An action needs your approval.", "zh-CN": "有一项操作等待你批准。" },
+  question: { en: "A bot is asking you a question.", "zh-CN": "Bot 有一个问题要问你。" },
+  done: { en: "The task is done.", "zh-CN": "任务已完成。" },
+  failed: { en: "The task stopped with an error.", "zh-CN": "任务出错，已停止。" },
+};
 
 export interface PendingActionEntry {
   resolve: (approved: ApprovalDecision) => void;
@@ -58,6 +66,8 @@ export class DesktopRuntime {
   taskRunning = false;
   activeTaskController?: AbortController;
   activeTaskPromise?: Promise<RunResult>;
+  /** Kept so that a click still reaches the window. */
+  private notification?: Notification;
   rendererGeneration = 0;
   folderBrowserRequest?: AbortController;
   folderSelectionRevision = 0;
@@ -114,6 +124,24 @@ export class DesktopRuntime {
     if (this.mainWindow && !this.mainWindow.isDestroyed() && !this.mainWindow.webContents.isDestroyed()) {
       this.mainWindow.webContents.send("task:event", event);
     }
+  }
+
+  /** Reaches a user who is looking at another window. */
+  notify(notice: keyof typeof NOTICES): void {
+    const window = this.mainWindow;
+    if (!window || window.isDestroyed() || window.isFocused()) return;
+    // The taskbar or Dock also shows it where the system does not display notifications.
+    window.flashFrame(true);
+    if (!Notification.isSupported()) return;
+    this.notification?.close();
+    this.notification = new Notification({ title: "Ya", body: NOTICES[notice][this.controller.language] });
+    this.notification.on("click", () => {
+      if (window.isDestroyed()) return;
+      if (window.isMinimized()) window.restore();
+      window.show();
+      window.focus();
+    });
+    this.notification.show();
   }
 
   rejectPendingActions(error: Error): void {

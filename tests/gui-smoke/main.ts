@@ -42,6 +42,8 @@ mkdirSync(profile);
 app.setPath("userData", profile);
 
 const runtime = new DesktopRuntime();
+// The hidden window never has focus; a test run must not show system notifications.
+runtime.notify = () => undefined;
 
 app.whenReady().then(async () => {
   installApplicationMenu(runtime.controller.language);

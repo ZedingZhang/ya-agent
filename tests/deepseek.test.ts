@@ -7,7 +7,8 @@ import {
   MAX_TOOL_CALL_ROUNDS,
   MAX_TOOL_ROUNDS_LIMIT,
   TRUNCATED_ANSWER_NOTICE,
-  elideOldToolResults,
+  MAX_CONTEXT_CHARS,
+  startsWithSummary,
   type FetchLike,
 } from "../src/deepseek";
 import type { ChatMessage, ToolCall, ToolDefinition, ToolHandler, ToolArguments } from "../src/types";
@@ -668,33 +669,58 @@ describe("DeepSeek streamed tool loop", () => {
   });
 });
 
-describe("tool result eliding", () => {
-  it("replaces the oldest tool results until half the limit is left, and then leaves the prefix alone", () => {
-    const messages: ChatMessage[] = [
-      { role: "user", content: "x".repeat(500) },
-      { role: "tool", tool_call_id: "1", content: "a".repeat(1_600) },
-      { role: "tool", tool_call_id: "2", content: "b".repeat(1_600) },
-      { role: "tool", tool_call_id: "3", content: "c".repeat(1_600) },
-    ];
-    elideOldToolResults(messages, 4_000);
-    expect(messages[0]!.content).toBe("x".repeat(500));
-    expect(JSON.parse(String(messages[1]!.content))).toMatchObject({ elided: true });
-    expect(JSON.parse(String(messages[2]!.content))).toMatchObject({ elided: true });
-    expect(messages[3]!.content).toBe("c".repeat(1_600));
-    const once = structuredClone(messages);
-    elideOldToolResults(messages, 4_000);
-    expect(messages).toEqual(once);
+describe("summaries of a full context", () => {
+  const long = (letter: string) => letter.repeat(MAX_CONTEXT_CHARS * 0.4);
+  const user = (content: string): ChatMessage => ({ role: "user", content });
+  const system: ChatMessage = { role: "system", content: "rules" };
+  /** Calls the tool in each round until the results run out; answers a request for a summary with one. */
+  const run = async (messages: ChatMessage[], results: string[], earlier?: { from: number; to: number }) => {
+    const requests: Array<{ messages: ChatMessage[]; tool_choice?: string }> = [];
+    let round = 0;
+    const fetcher: FetchLike = async (_url, init) => {
+      const request = payloadFrom(init) as unknown as typeof requests[number];
+      requests.push(request);
+      const usage = { prompt_tokens: 1 };
+      if (String(request.messages.at(-1)!.content).startsWith("The context is full.")) return jsonResponse({ choices: [{ message: { role: "assistant", content: `Notes ${requests.length}` } }], usage });
+      const message = round < results.length ? { role: "assistant", content: "", tool_calls: [{ id: `c${round++}`, type: "function", function: { name: "look", arguments: "{}" } }] } : { role: "assistant", content: "done" };
+      return jsonResponse({ choices: [{ message }], usage });
+    };
+    const transcript: ChatMessage[] = [];
+    const look: ToolHandler = () => results[round - 1]!;
+    const reply = await new DeepSeekClient("key", fetcher).runWithTools(messages, new ModelConfig(), 100,
+      [{ type: "function", function: { name: "look", description: "", parameters: { type: "object", properties: {} } } }], { look }, 10, undefined, undefined, transcript, earlier);
+    return { reply, requests, transcript, sizes: requests.map((request) => request.messages.length) };
+  };
+
+  it("replaces old results during a turn, and keeps the guidance, the request and the unanswered result", async () => {
+    const { reply, requests, transcript } = await run([system, user("task")], [long("a"), long("b"), long("c")]);
+    expect(requests).toHaveLength(5);
+    // The request for the summary repeats the context, so the provider can serve it from its cache.
+    expect(requests[3]!.messages.slice(0, 6)).toEqual(requests[2]!.messages);
+    expect(requests[3]!.tool_choice).toBe("none");
+    const after = requests[4]!.messages;
+    expect(after.map(({ role }) => role)).toEqual(["system", "user", "user", "assistant", "tool"]);
+    expect(after[1]!.content).toMatch(/^\[Ya: summary[^\n]*\nNotes 4$/u);
+    expect(after[2]!.content).toBe("task");
+    expect(after[4]!.content).toBe(long("c"));
+    expect(reply.usage).toMatchObject({ prompt_tokens: 5 });
+    expect(startsWithSummary(transcript)).toBe(true);
+    expect(transcript.slice(1)).toEqual([...after.slice(3), { role: "assistant", content: "done" }]);
   });
 
-  it("keeps results the model has not answered yet", () => {
-    const messages: ChatMessage[] = [
-      { role: "tool", tool_call_id: "1", content: "a".repeat(400) },
-      { role: "assistant", content: "" },
-      { role: "tool", tool_call_id: "2", content: "b".repeat(900) },
-      { role: "tool", tool_call_id: "3", content: "c".repeat(900) },
-    ];
-    elideOldToolResults(messages, 1_000);
-    expect(messages.map((message) => String(message.content)[0])).toEqual(["{", undefined, "b", "c"]);
+  it("replaces the earlier conversation before a new turn starts", async () => {
+    const messages = [system, user("profile"), user(long("a")), { role: "assistant", content: long("b") } as ChatMessage, user(long("c")), user("memory"), user("task")];
+    const { requests, transcript } = await run(messages, [], { from: 2, to: 5 });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.messages.map(({ content }) => String(content).split("\n").at(-1))).toEqual(["rules", "profile", "Notes 1", "memory", "task"]);
+    expect(startsWithSummary(transcript)).toBe(true);
+    // A summary from an earlier turn does not make this turn replace the turns after it.
+    const next = await run([system, transcript[0]!, user("later"), user("task")], [], { from: 1, to: 3 });
+    expect(startsWithSummary(next.transcript)).toBe(false);
+  });
+
+  it("does not summarize when little would go away", async () => {
+    expect((await run([system, user(long("a").repeat(3))], ["small", "small"])).requests).toHaveLength(3);
   });
 });
 

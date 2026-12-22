@@ -26,7 +26,7 @@ Review the matching count and estimated size, then choose **Delete selected reco
 
 Each bot keeps its full transcript locally across restarts. Its model history draws on user requests and completed replies. A request that failed before receiving an answer is still eligible, so you can sign in and ask Ya to continue. To resend an earlier image, select it again.
 
-While the app is running, a bot's later turns also see its earlier tool calls and their results, including those of a turn that failed or that you stopped. This record stays in memory and is never saved. After a restart, past about 600,000 characters, or when you delete one of these turns, the model gets the saved requests and replies instead. Changing or revoking the bot's folder access also clears its record.
+While the app is running, a bot's later turns also see its earlier tool calls and their results, including those of a turn that failed or that you stopped. This record stays in memory and is never saved. When it gets too long, the model [replaces it with a summary](cli-and-tools.md#long-conversations). After a restart, or when you delete one of these turns, the model gets the saved requests and replies instead. Changing or revoking the bot's folder access also clears its record.
 
 Short histories are sent verbatim. Past dialogue has a 32 KiB budget measured in UTF-8 text plus a per-message allowance. Once the history exceeds it, up to 24 KiB goes to recent turns. Ya also keeps an excerpt of the opening exchange and looks up older tasks by the words in your request. Rare terms carry more weight and ties favor newer matches. Excerpts stay in chronological order, and `[…]` marks cuts within a message.
 
@@ -44,6 +44,8 @@ Every bot starts with **no local directory access**, including bots imported fro
 4. Pick another folder to replace the grant, or use **Revoke access** to remove it.
 
 File changes require approval. **Allow all file changes in this task** in the approval panel applies the current change and every later one of the same task without asking again; the next task asks again. To refuse and say why, write what the bot should do instead in the field above the buttons, then click **Deny** or press Enter. This works for commands and MCP calls too. Enter never approves.
+
+**Notifications:** when another window has focus, Ya shows a system notification if an action needs your approval, the bot asks a question, or the task ends, and marks its taskbar or Dock icon. The text never mentions the content of the task. Turn notifications off in your system's settings.
 
 **Questions from the bot:** with local tools on, the bot can ask you to decide something in the same panel. Pick a suggested answer, write your own, or click **Skip** to leave it to the bot. A question waits 10 minutes, then the task stops.
 

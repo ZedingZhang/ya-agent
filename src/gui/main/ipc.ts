@@ -300,6 +300,7 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
           runtime.pendingActions.set(id, { resolve: resolvePromise, reject, timer });
           try {
             event.sender.send("task:event", { type: "local-action", id, action });
+            runtime.notify(action.operation === "ask" ? "question" : "approval");
           } catch (error) {
             clearTimeout(timer);
             runtime.pendingActions.delete(id);
@@ -307,8 +308,11 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
           }
         }),
       });
-      return await runtime.activeTaskPromise;
+      const result = await runtime.activeTaskPromise;
+      runtime.notify("done");
+      return result;
     } catch (error) {
+      if (!taskController.signal.aborted) runtime.notify("failed");
       if (error instanceof FolderAccessChangedError) return { folderAccessChanged: error.access };
       throw error;
     } finally {
