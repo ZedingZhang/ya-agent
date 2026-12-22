@@ -55,7 +55,7 @@ describe("cross-process memory transactions", () => {
     writeFileSync(join(home.path, "memory.json"), "[]");
     writeFileSync(join(workspace, `${module}.py`),
       `with open(${JSON.stringify(join(workspace, "shadow-imported"))}, 'w') as marker: marker.write('executed')\nraise RuntimeError('workspace module executed')\n`);
-    const env = { ...process.env, YA_HOME: home.path };
+    const env: NodeJS.ProcessEnv = { ...process.env, YA_HOME: home.path };
     delete env.PYTHONPATH;
     delete env.YA_MEMORY_PYTHON;
     if (pythonPath === "relative") env.PYTHONPATH = ".";
@@ -94,7 +94,7 @@ describe("cross-process memory transactions", () => {
       writeFileSync(join(store, "memory.json"), "[]");
     }
     if (configuration === "state") copyFileSync(process.execPath, join(store, "python.exe"));
-    const env = { ...process.env, YA_HOME: localStore ? configuration : store, PATH: `.${delimiter}${process.env.PATH ?? ""}` };
+    const env: NodeJS.ProcessEnv = { ...process.env, YA_HOME: localStore ? configuration : store, PATH: `.${delimiter}${process.env.PATH ?? ""}` };
     delete env.YA_MEMORY_PYTHON;
     const result = spawnSync(process.execPath, ["-e", `
       const assert = require('node:assert/strict');

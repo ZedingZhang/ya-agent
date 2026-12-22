@@ -2,7 +2,6 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ModelConfig,
-  VALID_MODELS,
   assertImageInputSupported,
   configPath,
   isVisionModel,

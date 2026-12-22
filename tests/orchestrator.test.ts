@@ -38,16 +38,10 @@ class FakeClient implements AgentClient {
     return reply("answer");
   }
 
-  async runWithTools(
-    messages: ChatMessage[],
-    _config: ModelConfig,
-    _maxTokens: number,
-    tools?: ToolDefinition[],
-    handlers?: Record<string, ToolHandler>,
-  ): Promise<ModelReply> {
+  runWithTools: AgentClient["runWithTools"] = async (messages, _config, _maxTokens, tools, handlers) => {
     this.calls.push({ messages, tools, handlers });
     return reply("answer");
-  }
+  };
 }
 
 /** Auto mode streams through the tool loop: send that call (the one with onContent) to the stubbed completeStream draft. */

@@ -44,12 +44,13 @@ describe("macOS account Keychain storage", () => {
   });
 
   const passwordCalls = () => security.mock.calls.filter(([file]) => file === "/usr/bin/security");
-  function passwordResponses(...responses: Array<typeof execFileSync>) {
+  type Execute = (...args: Parameters<typeof execFileSync>) => ReturnType<typeof execFileSync>;
+  function passwordResponses(...responses: Execute[]) {
     const original = security.getMockImplementation()!;
-    security.mockImplementation((...args: Parameters<typeof execFileSync>) => {
+    security.mockImplementation(((...args) => {
       const response = args[0] === "/usr/bin/security" ? responses.shift() : undefined;
       return (response ?? original)(...args);
-    });
+    }) as Execute as typeof execFileSync);
   }
 
   function legacy(token = "legacy-synthetic-token") {

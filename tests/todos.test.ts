@@ -18,7 +18,7 @@ describe("todo_write", () => {
       { content: "Fix the parser", status: "in_progress" },
       { content: "Run the suite", status: "pending" },
     ] });
-    const expected = [
+    const expected: TodoItem[] = [
       { content: "Read the failing test", status: "completed" },
       { content: "Fix the parser", status: "in_progress" },
       { content: "Run the suite", status: "pending" },

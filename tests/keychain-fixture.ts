@@ -80,7 +80,7 @@ export function securityInvocation(args: readonly string[] | null | undefined, o
 }
 
 /** Keep account/UI unit tests away from the developer's real Keychain. */
-export function mockKeychain(original: typeof execFileSync): typeof execFileSync {
+export function mockKeychain(original: typeof execFileSync) {
   const entries = new Map<string, string>();
   return vi.fn(((...arguments_: Parameters<typeof execFileSync>) => {
     const [file, args] = arguments_;

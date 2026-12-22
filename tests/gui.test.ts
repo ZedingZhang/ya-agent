@@ -504,8 +504,7 @@ describe("GUI controller", () => {
   });
 
   it.each([false, true])("settles Stop while tracking an approved write (stalled worker: %s)", async (stalled) => {
-    const child = new ChildProcess();
-    child.connected = true;
+    const child = Object.assign(new ChildProcess(), { connected: true });
     let approvalSent!: () => void;
     const committing = new Promise<void>((resolve) => { approvalSent = resolve; });
     child.send = (message) => { if (message === true) approvalSent(); return true; };
