@@ -55,6 +55,8 @@ export interface RunTaskOptions {
   botProfile?: BotProfile;
   /** Earlier turns. Without a bot profile they can include tool calls and results from `transcript`. */
   history?: ChatMessage[];
+  /** With a bot profile: the turns after `history`, including tool calls and results from `transcript`. */
+  recentTurns?: ChatMessage[];
   /** Receives every message this turn adds, also when the task fails or is cancelled. */
   transcript?: ChatMessage[];
   /** Tool rounds before Ya asks for a final answer (default: 60 with a workspace, otherwise 6). */
@@ -148,7 +150,7 @@ export async function runTask(
     const dialogue = history as ConversationMessage[];
     const context = options.botProfile ? {
       botProfile: options.botProfile,
-      history: compactBotHistory(dialogue, task),
+      history: [...compactBotHistory(dialogue, task), ...(options.recentTurns ?? [])],
       memoryQuery: options.memoryQuery ?? historyRecallQuery(task, dialogue),
     } : history;
     const mcp = mcpServers.length ? await connectMcpServers(mcpServers, options.mcp!.confirm, options.signal, options.mcp!.fetch) : undefined;

@@ -21,7 +21,7 @@ import { appendAuditRecord, LocalWorkspace } from "../src/local";
 import { DeepSeekClient } from "../src/deepseek";
 import { TaskStore, runTask } from "../src/service";
 import { discoverSkills } from "../src/skills";
-import type { ConversationMessage, UserImageContentPart } from "../src/types";
+import type { ChatMessage, ConversationMessage, UserImageContentPart } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
 import { clearAccountCredential, saveAccountCredential } from "../src/credentials";
 
@@ -850,6 +850,27 @@ describe("GUI controller", () => {
     controller.revokeFolder("bot");
   });
 
+  it("edits a file that the bot read in an earlier turn", async () => {
+    const folder = join(home.path, "workspace");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "notes.txt"), "draft");
+    const edit = { path: "notes.txt", edits: [{ old_text: "draft", new_text: "final" }] };
+    const controller = new GuiController(async (_key, task, _config, options = {}) => {
+      const tools = options.localWorkspace!.toolHandlers;
+      return { content: String(await (task === "read" ? tools.local_read!({ path: "notes.txt" }) : tools.local_edit!(edit))), usage: {} };
+    });
+    controller.setSessionApiKey("test-key");
+    controller.activeBotId = "bot";
+    const { folderGrantVersion } = await controller.grantFolder("bot", folder);
+    const run = (task: string, revisions: Map<string, string>) =>
+      controller.run({ task, sessionId: "bot", local: true, folderGrantVersion, revisions }, { onLocalAction: () => true });
+    const revisions = new Map<string, string>();
+    await run("read", revisions);
+    await expect(run("edit", new Map())).rejects.toThrow("Read the file with local_read");
+    await run("edit", revisions);
+    expect(readFileSync(join(folder, "notes.txt"), "utf8")).toBe("final");
+  });
+
   it("binds local tools to the active bot and rechecks grants after approval", async () => {
     const first = join(home.path, "first");
     const second = join(home.path, "second");
@@ -943,7 +964,11 @@ describe("GUI controller", () => {
     key.mockRestore();
     controller.setSessionApiKey("test-key");
     const history: ConversationMessage[] = [{ role: "user", content: "Create ya.md" }];
-    await controller.run({ task: "继续", history });
+    const recentTurns: ChatMessage[] = [{ role: "tool", tool_call_id: "1", content: "Read" }];
+    const transcript: ChatMessage[] = [];
+    await controller.run({ task: "继续", history, recentTurns, transcript });
+    expect(calls[0]?.[3]?.recentTurns).toBe(recentTurns);
+    expect(calls[0]?.[3]?.transcript).toBe(transcript);
     expect(calls[0]?.[1]).toBe("继续");
     expect(calls[0]?.[3]?.history).toEqual(history);
     await controller.run({ task: "New conversation" });

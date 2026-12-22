@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { compactBotHistory } from "../bot-history";
+import { compactBotHistory, MAX_TRANSCRIPT_CHARS } from "../bot-history";
 import { dataHome } from "../config";
 import { elideOldToolResults } from "../deepseek";
 import { atomicWriteFileSync, expandHome } from "../fs-utils";
@@ -10,9 +10,6 @@ import type { ChatMessage, ConversationMessage } from "../types";
 
 /** Older turns are dropped from the file; the model only sees a compacted recent window anyway. */
 export const MAX_SAVED_TURNS = 200;
-
-/** Roughly a third of DeepSeek's 1M-token context, which leaves room for the next turn. */
-export const MAX_TRANSCRIPT_CHARS = 600_000;
 
 /**
  * The messages the next chat turn continues from. Past the limit, old tool results go first; then the oldest

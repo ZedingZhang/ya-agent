@@ -20,7 +20,7 @@ import {
   type ListTasksOptions, type RunTaskOptions, type TaskRecord,
 } from "../service";
 import type { TodoItem } from "../todos";
-import type { BotProfile, ConversationMessage, SubagentProgress, UserImageContentPart, WebMode } from "../types";
+import type { BotProfile, ChatMessage, ConversationMessage, SubagentProgress, UserImageContentPart, WebMode } from "../types";
 import { FolderAccessChangedError, FolderGrants, type FolderGrant } from "./folder-grants";
 import { GrantedFolderIO } from "./folder-io";
 import { loadLoginShellPath } from "./shell-path";
@@ -39,6 +39,10 @@ export interface GuiTaskOptions {
   botProfile?: BotProfile;
   task: string;
   history?: ConversationMessage[];
+  recentTurns?: ChatMessage[];
+  transcript?: ChatMessage[];
+  /** Revision of each file as the bot last saw it. */
+  revisions?: Map<string, string>;
   memoryQuery?: string;
   webMode?: WebMode;
   mcpServers?: string[];
@@ -233,7 +237,7 @@ export class GuiController {
       if (!access.validWorkspace || !grant || grant.version !== options.folderGrantVersion || grant.version !== access.folderGrantVersion) {
         throw new FolderAccessChangedError(access);
       }
-      localWorkspace = this.workspaceForBot(options.sessionId, grant, callbacks, options.exec === true);
+      localWorkspace = this.workspaceForBot(options.sessionId, grant, callbacks, options.exec === true, options.revisions);
       if (options.exec) await this.loadCommandPath();
     }
     callbacks.signal?.throwIfAborted();
@@ -245,6 +249,8 @@ export class GuiController {
       ...(options.sessionId ? { sessionId: options.sessionId } : {}),
       botProfile: options.botProfile,
       history: options.history,
+      recentTurns: options.recentTurns,
+      transcript: options.transcript,
       memoryQuery: options.memoryQuery,
       webMode: options.webMode ?? "auto",
       onSubagent: callbacks.onSubagent,
@@ -277,7 +283,7 @@ export class GuiController {
     return selectRelevantCardsAsync(task);
   }
 
-  private workspaceForBot(botId: string, grant: FolderGrant, callbacks: GuiRunCallbacks = {}, commandsEnabled = false): TaskWorkspace {
+  private workspaceForBot(botId: string, grant: FolderGrant, callbacks: GuiRunCallbacks = {}, commandsEnabled = false, revisions?: Map<string, string>): TaskWorkspace {
     const assertGrant = (): void => {
       const current = this.grants.read(botId);
       if (current?.version !== grant.version || current.path !== grant.path || current.identity !== grant.identity) {
@@ -286,6 +292,7 @@ export class GuiController {
     };
     return new LocalWorkspace(grant.path, callbacks.onLocalAction ?? (() => false), callbacks.onLocalActivity, {
       signal: callbacks.signal,
+      revisions,
       onFileChange: callbacks.onFileChange,
       onTodos: callbacks.onTodos,
       ...(commandsEnabled ? { commandsEnabled, onCommandEvent: callbacks.onCommandEvent } : {}),

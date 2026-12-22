@@ -147,6 +147,26 @@ describe("conversation context in model requests", () => {
     expect(messages.at(-1)).toEqual({ role: "user", content: [{ type: "text", text: task }, ...images] });
   });
 
+  it("sends a bot's recent turns in full after its compacted history", async () => {
+    const requests: ChatMessage[][] = [];
+    const recentTurns: ChatMessage[] = [
+      { role: "user", content: "Read the log" },
+      { role: "assistant", content: "", tool_calls: [{ id: "call-1", type: "function", function: { name: "local_read", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "call-1", content: "x".repeat(2 * BOT_HISTORY_BYTES) },
+      { role: "assistant", content: "Read it" },
+    ];
+    const transcript: ChatMessage[] = [];
+    await runTask("test-key", "Continue", new ModelConfig(), {
+      botProfile: { name: "Reviewer", instructions: "" }, history, recentTurns, transcript, webMode: "off",
+      clientFactory: (key) => new DeepSeekClient(key, async (_input, init) => {
+        requests.push(JSON.parse(String(init?.body)).messages);
+        return Response.json({ choices: [{ message: { role: "assistant", content: "Done" } }] });
+      }),
+    });
+    expect(requests[0]!.slice(2)).toEqual([...history, ...recentTurns, { role: "user", content: "Continue" }]);
+    expect(transcript).toEqual([{ role: "user", content: "Continue" }, { role: "assistant", content: "Done" }]);
+  });
+
   it("does not carry another request's history into a run without history", async () => {
     const requests: ChatMessage[][] = [];
     const clientFactory = (key: DeepSeekCredential) => new DeepSeekClient(key, async (_input, init) => {
