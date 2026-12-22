@@ -159,7 +159,7 @@ describe("undo", () => {
     expect(text("a.txt")).toBe("old");
     expect(stderr).toContain("Restored: a.txt");
     expect(stderr).toContain("No file changes to undo.");
-    expect(JSON.stringify(requests.at(-1)!.messages)).toContain("the user ran /undo");
+    expect(JSON.stringify(requests.at(-1)!.messages)).toContain("the user undid your last file changes");
   });
 });
 

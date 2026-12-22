@@ -16,6 +16,9 @@ const mocks = vi.hoisted(() => ({
   cards: vi.fn(),
   saveWorkspaceModelSelection: vi.fn(),
   userData: "",
+  undo: vi.fn(),
+  folder: {} as { workspace?: string; folderGrantVersion?: string },
+  messageBox: vi.fn(),
 }));
 
 vi.mock("electron", () => ({
@@ -38,7 +41,7 @@ vi.mock("electron", () => ({
     on: (name: string, handler: (...args: any[]) => any) => mocks.listeners.set(name, handler),
   },
   screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1200, height: 800 } }) },
-  dialog: {}, net: {}, shell: {},
+  dialog: { showMessageBox: mocks.messageBox }, net: {}, shell: {},
 }));
 
 vi.mock("../src/account", () => ({ loginDeepSeek: mocks.login, logoutDeepSeek: mocks.logout }));
@@ -58,7 +61,8 @@ vi.mock("../src/gui/controller", () => ({
     assertActiveBot() {}
     auditLogs() { return []; }
     auditLogTotalBytes() { return 0; }
-    folderState() { return { workspace: undefined, validWorkspace: undefined }; }
+    folderState() { return { workspace: undefined, validWorkspace: undefined, ...mocks.folder }; }
+    undo = mocks.undo;
     apiKey() { return mocks.accountCredential() ?? "test-key"; }
     cards = mocks.cards;
     run = mocks.run;
@@ -86,6 +90,8 @@ describe("GUI pending action lifecycle", () => {
     mocks.accountCredential.mockReset().mockReturnValue(undefined);
     mocks.cards.mockReset().mockResolvedValue([]);
     mocks.saveWorkspaceModelSelection.mockReset();
+    mocks.undo.mockReset();
+    mocks.messageBox.mockReset();
     mocks.run.mockReset().mockImplementation(async (_options, callbacks) => {
       await callbacks.onLocalAction({ operation: "mkdir", paths: ["notes"], summary: "Create" });
       return "done";
@@ -416,6 +422,8 @@ describe("GUI pending action lifecycle", () => {
   it("validates execution opt-in at the IPC boundary", async () => {
     await expect(mocks.handlers.get("task:run")!(event, { ...options, exec: "true" })).rejects.toThrow("Invalid command");
     await expect(mocks.handlers.get("task:run")!(event, { ...options, local: false, exec: true })).rejects.toThrow("require local tools");
+    await expect(mocks.handlers.get("task:run")!(event, { ...options, plan: "true" })).rejects.toThrow("Invalid plan mode");
+    await expect(mocks.handlers.get("task:run")!(event, { ...options, local: false, plan: true })).rejects.toThrow("requires local tools");
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
@@ -440,6 +448,39 @@ describe("GUI pending action lifecycle", () => {
     mocks.run.mockResolvedValue("done");
     await expect(mocks.handlers.get("task:run")!(event, { ...options, history })).rejects.toThrow("Invalid conversation history");
     expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("undoes a bot's last file changes only after the user confirms", async () => {
+    mocks.userData = mkdtempSync(join(tmpdir(), "ya-gui-main-"));
+    const folder = resolve("project");
+    const undo = () => mocks.handlers.get("workspace:undo")!(event, "writer");
+    try {
+      mocks.folder = { workspace: folder, folderGrantVersion: "v1" };
+      mocks.handlers.get("bot-history:import")!(event, null);
+      await expect(undo()).resolves.toBe("none");
+      const steps = [{ path: join(folder, "a.txt"), content: "a" }, { path: join(folder, "b.txt"), content: "b" }];
+      mocks.run.mockImplementationOnce(async (value) => { value.undoSteps.push(...steps); return "done"; });
+      const task = { task: "Write", webMode: "off", sessionId: "writer", turnId: "t1", botProfile: { name: "Writer", instructions: "" } };
+      await mocks.handlers.get("task:run")!(event, task);
+      mocks.messageBox.mockResolvedValueOnce({ response: 1 });
+      await expect(undo()).resolves.toBe("cancelled");
+      expect(mocks.undo).not.toHaveBeenCalled();
+      expect(mocks.messageBox.mock.calls[0]![1].detail).toMatch(/^b\.txt\na\.txt\n/u);
+      mocks.messageBox.mockImplementationOnce(async () => {
+        await expect(mocks.handlers.get("task:run")!(event, task)).rejects.toThrow("already running");
+        return { response: 0 };
+      }).mockResolvedValueOnce({ response: 0 });
+      mocks.undo.mockResolvedValueOnce(["Not undone: b.txt (it changed after Ya wrote it)", "Removed: a.txt"]);
+      await expect(undo()).resolves.toEqual({ undone: 1, failed: 1 });
+      expect(mocks.undo.mock.calls[0]!.slice(0, 2)).toEqual(["writer", steps]);
+      expect(mocks.messageBox.mock.calls[2]![1].detail).toContain("b.txt");
+      await expect(undo()).resolves.toBe("none");
+    } finally {
+      mocks.folder = {};
+      const { app } = await import("electron");
+      vi.mocked(app.on).mock.calls.filter(([name]) => String(name) === "will-quit").forEach(([, close]) => (close as () => void)());
+      rmSync(mocks.userData, { recursive: true, force: true });
+    }
   });
 
   it("gives a bot's next turn the tool calls of its earlier turns, also after a failure", async () => {

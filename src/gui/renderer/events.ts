@@ -6,7 +6,7 @@ import { checkSelectedFolder, clearImages } from "./files";
 import { createMemory, pruneMemory, refreshMemory, renderMemory } from "./memory";
 import { createBot, loadBotPage, loadSessionHistory, persistSessions, scheduleSessionSave } from "./sessions";
 import {
-  fillSettings, saveSettings, signInDeepSeek,
+  fillSettings, keepTaskOptions, saveSettings, signInDeepSeek,
   signOutDeepSeek, updateAboutVersionLabel, updateApiKeyToggleLabel,
 } from "./settings";
 import { clearSettingsSearch, renderSettingsSearch, revealSettingTarget, setHighlightedSearchResult } from "./settings-search";
@@ -66,15 +66,9 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     actions.setNavigationPending(true);
     const timeline = element("timeline");
     const fromBottom = timeline.scrollHeight - timeline.scrollTop;
-    const local = element<HTMLInputElement>("local-enabled");
-    const enabled = local.checked;
-    const exec = element<HTMLInputElement>("exec-enabled");
-    const execEnabled = exec.checked;
     try {
       await loadBotPage(bot, bot.before);
-      actions.renderBot();
-      local.checked = enabled;
-      exec.checked = execEnabled;
+      keepTaskOptions(store, actions.renderBot);
       timeline.scrollTop = timeline.scrollHeight - fromBottom;
     } catch (error) {
       setStatus(store, errorText(error), "error");
@@ -122,6 +116,8 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
   onClick("send-button", () => void actions.runTask());
   onClick("stop-button", () => void stopTask());
   on("local-enabled", "change", actions.syncWorkspaceControls);
+  on("plan-enabled", "change", actions.syncWorkspaceControls);
+  onClick("undo-changes", () => void actions.undoChanges());
   on("task-input", "keydown", (event) => {
     if (!event.isComposing && (event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();

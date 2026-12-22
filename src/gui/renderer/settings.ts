@@ -1,6 +1,7 @@
 import type { SettingsUpdate } from "../shared";
 import { element, getBridge } from "./dom";
 import { clearImages, renderImages, renderWorkspaceLabel, visionEnabled } from "./files";
+import { interpolate } from "./i18n";
 import { renderMemory } from "./memory";
 import { t, type RendererStore, type SettingsField } from "./state";
 import { reportTaskError, setStatus } from "./status";
@@ -112,6 +113,15 @@ export function renderAccount(store: RendererStore): void {
   element<HTMLButtonElement>("account-logout").textContent = t(store, store.state.accountError ? "accountClear" : "accountLogout");
 }
 
+/** Shows a bot again without resetting the options chosen for the next task. */
+export function keepTaskOptions(store: RendererStore, render: () => void): void {
+  const boxes = ["local-enabled", "exec-enabled", "plan-enabled"].map((id) => element<HTMLInputElement>(id));
+  const checked = boxes.map((box) => box.checked);
+  render();
+  boxes.forEach((box, index) => { box.checked = checked[index]!; });
+  syncWorkspaceControls(store);
+}
+
 export function syncWorkspaceControls(store: RendererStore): void {
   const running = document.body.classList.contains("task-running");
   element<HTMLButtonElement>("send-button").disabled = running || store.workspaceModelSaving || store.navigationPending;
@@ -128,8 +138,15 @@ export function syncWorkspaceControls(store: RendererStore): void {
   local.disabled = running || store.navigationPending || !store.state.validWorkspace;
   // Commands are opt-in per task and only run inside the granted folder.
   const exec = element<HTMLInputElement>("exec-enabled");
-  if (!local.checked) exec.checked = false;
-  exec.disabled = local.disabled || !local.checked;
+  const plan = element<HTMLInputElement>("plan-enabled");
+  if (!local.checked) plan.checked = false;
+  plan.disabled = local.disabled || !local.checked;
+  if (!local.checked || plan.checked) exec.checked = false;
+  exec.disabled = plan.disabled || plan.checked;
+  // The options are in a closed menu, so the message box shows that plan mode is on.
+  element<HTMLTextAreaElement>("task-input").placeholder = interpolate(t(store, plan.checked ? "planPlaceholder" : "taskPlaceholder"),
+    { name: store.currentBot?.title ?? "Ya" });
+  element<HTMLButtonElement>("undo-changes").disabled = running || store.navigationPending || !store.state.validWorkspace;
   element<HTMLSelectElement>("web-mode").disabled = running;
   renderAccount(store);
 }

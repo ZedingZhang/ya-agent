@@ -9,7 +9,7 @@ import { atomicWriteFileSync } from "../fs-utils";
 import { isRecord } from "../guards";
 import { loadApiKey, saveApiKey } from "../keychain";
 import { LocalWorkspace, type TaskWorkspace } from "../local";
-import type { ApprovalDecision, LocalActivity } from "../local-tools";
+import type { ApprovalDecision, LocalActivity, LocalWorkspaceOptions, UndoStep } from "../local-tools";
 import {
   cardsToPrune, createCandidate, listCardsAsync, pruneCards,
   selectRelevantCardsAsync, setStatus, type MemoryCard, type MemoryKind, type MemoryMatch,
@@ -43,6 +43,8 @@ export interface GuiTaskOptions {
   transcript?: ChatMessage[];
   /** Revision of each file as the bot last saw it. */
   revisions?: Map<string, string>;
+  /** Collects the file changes this task makes. */
+  undoSteps?: UndoStep[];
   memoryQuery?: string;
   webMode?: WebMode;
   mcpServers?: string[];
@@ -50,6 +52,8 @@ export interface GuiTaskOptions {
   local?: boolean;
   folderGrantVersion?: string;
   exec?: boolean;
+  /** Offers only the tools that read, and asks for a plan. */
+  plan?: boolean;
   images?: UserImageContentPart[];
 }
 
@@ -237,7 +241,9 @@ export class GuiController {
       if (!access.validWorkspace || !grant || grant.version !== options.folderGrantVersion || grant.version !== access.folderGrantVersion) {
         throw new FolderAccessChangedError(access);
       }
-      localWorkspace = this.workspaceForBot(options.sessionId, grant, callbacks, options.exec === true, options.revisions);
+      localWorkspace = this.workspaceForBot(options.sessionId, grant, callbacks, {
+        readOnly: options.plan, commandsEnabled: options.exec && !options.plan, revisions: options.revisions, undoSteps: options.undoSteps,
+      });
       if (options.exec) await this.loadCommandPath();
     }
     callbacks.signal?.throwIfAborted();
@@ -283,7 +289,8 @@ export class GuiController {
     return selectRelevantCardsAsync(task);
   }
 
-  private workspaceForBot(botId: string, grant: FolderGrant, callbacks: GuiRunCallbacks = {}, commandsEnabled = false, revisions?: Map<string, string>): TaskWorkspace {
+  private workspaceForBot(botId: string, grant: FolderGrant, callbacks: GuiRunCallbacks = {},
+    options: Pick<LocalWorkspaceOptions, "readOnly" | "commandsEnabled" | "revisions" | "undoSteps"> = {}): TaskWorkspace {
     const assertGrant = (): void => {
       const current = this.grants.read(botId);
       if (current?.version !== grant.version || current.path !== grant.path || current.identity !== grant.identity) {
@@ -291,11 +298,11 @@ export class GuiController {
       }
     };
     return new LocalWorkspace(grant.path, callbacks.onLocalAction ?? (() => false), callbacks.onLocalActivity, {
+      ...options,
       signal: callbacks.signal,
-      revisions,
       onFileChange: callbacks.onFileChange,
       onTodos: callbacks.onTodos,
-      ...(commandsEnabled ? { commandsEnabled, onCommandEvent: callbacks.onCommandEvent } : {}),
+      onCommandEvent: callbacks.onCommandEvent,
       scopedFolder: new GrantedFolderIO(this.grants, botId, grant),
       assertPreviewAccess: assertGrant,
       assertAccess: () => {
@@ -303,6 +310,15 @@ export class GuiController {
         assertGrant();
       },
     });
+  }
+
+  /** Takes back file changes in the bot's folder and reports each one. The caller asks the user first. */
+  async undo(botId: string, steps: UndoStep[], revisions: Map<string, string>): Promise<string[]> {
+    this.assertActiveBot(botId);
+    const { validWorkspace } = await this.folderAccess();
+    const grant = this.grants.read(botId);
+    if (!grant || validWorkspace !== grant.path) throw new Error("Folder access has changed.");
+    return this.workspaceForBot(botId, grant, {}, { revisions }).undo(steps);
   }
 
   async workspaceEntries(botId: string, path = ".", folderGrantVersion?: string, signal?: AbortSignal): Promise<WorkspaceListing> {

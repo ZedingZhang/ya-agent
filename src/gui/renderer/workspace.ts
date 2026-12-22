@@ -9,7 +9,7 @@ import { interpolate } from "./i18n";
 import { refreshActivityMemory, refreshMemory } from "./memory";
 import { createBot, loadBotPage, persistSessions, scheduleSessionSave } from "./sessions";
 import {
-  clearSearchReveal, fillSettings, renderShortcutsPlatform, resetApiKeyVisibility,
+  clearSearchReveal, fillSettings, keepTaskOptions, renderShortcutsPlatform, resetApiKeyVisibility,
   saveWorkspaceModelSelection, selectSettingsTab, syncWorkspaceControls,
   updateAboutVersionLabel, updateApiKeyToggleLabel,
 } from "./settings";
@@ -69,7 +69,7 @@ export function createWorkspaceActions(store: RendererStore) {
 
   const renderPageTitle = (): void => {
     const page = document.querySelector<HTMLButtonElement>(".tab.active")?.dataset.page;
-    element<HTMLTextAreaElement>("task-input").placeholder = interpolate(t(store, "taskPlaceholder"), { name: store.currentBot?.title ?? "Ya" });
+    syncControls();
     element<HTMLElement>("welcome-hint").textContent = store.currentBot?.instructions || t(store, "welcomeHint");
     element<HTMLHeadingElement>("page-title").textContent = page === "settings" ? t(store, "settings")
       : page === "memory" ? t(store, "memory") : store.currentBot?.title ?? "Ya";
@@ -196,6 +196,7 @@ export function createWorkspaceActions(store: RendererStore) {
     element<HTMLButtonElement>("learn-button").disabled = !store.lastAnswer && !store.currentBot.hasEarlierAnswer;
     element<HTMLInputElement>("local-enabled").checked = Boolean(store.state.validWorkspace);
     element<HTMLInputElement>("exec-enabled").checked = false;
+    element<HTMLInputElement>("plan-enabled").checked = false;
     store.activities = store.currentBot.activities;
     store.pendingAction = undefined;
     renderActivities(store);
@@ -320,6 +321,21 @@ export function createWorkspaceActions(store: RendererStore) {
     }
   };
 
+  const undoChanges = async (): Promise<void> => {
+    if (document.body.classList.contains("task-running") || store.navigationPending) return;
+    setNavigationPending(true);
+    try {
+      const outcome = await getBridge().undoChanges(store.currentBot.id);
+      if (outcome === "cancelled") return;
+      setStatus(store, outcome === "none" ? t(store, "undoNone")
+        : interpolate(t(store, outcome.failed ? "undoPartly" : "undoDone"), { count: outcome.undone, failed: outcome.failed }));
+    } catch (error) {
+      reportTaskError(store, error);
+    } finally {
+      setNavigationPending(false);
+    }
+  };
+
   const setRunning = (running: boolean): void => {
     element<HTMLTextAreaElement>("task-input").disabled = running;
     document.body.classList.toggle("task-running", running);
@@ -343,6 +359,7 @@ export function createWorkspaceActions(store: RendererStore) {
     const local = element<HTMLInputElement>("local-enabled").checked;
     const folderGrantVersion = local ? store.displayedGrantVersion : undefined;
     const exec = local && element<HTMLInputElement>("exec-enabled").checked;
+    const plan = local && element<HTMLInputElement>("plan-enabled").checked;
     const mcpServers = selectedMcpServers();
     const webMode = element<HTMLSelectElement>("web-mode").value as WebMode;
     if (taskImages.length > 0 && !visionEnabled(store)) {
@@ -385,9 +402,7 @@ export function createWorkspaceActions(store: RendererStore) {
       // Keep an uninterrupted workday bounded too. Retain extra pages the user explicitly opened.
       if (!store.currentBot.expandedHistory && store.currentBot.turns.length >= 2 * BOT_PAGE_SIZE) {
         await loadBotPage(store.currentBot);
-        renderBot();
-        element<HTMLInputElement>("local-enabled").checked = local;
-        element<HTMLInputElement>("exec-enabled").checked = exec;
+        keepTaskOptions(store, renderBot);
       }
       const options: RendererTaskOptions = {
         sessionId: store.currentBot.id,
@@ -399,6 +414,7 @@ export function createWorkspaceActions(store: RendererStore) {
         stream: store.state.stream,
         local,
         ...(exec ? { exec } : {}),
+        ...(plan ? { plan } : {}),
         imageIds: taskImages.map((image) => image.id),
         imageDetail: element<HTMLSelectElement>("image-detail").value as ImageDetail,
         folderGrantVersion,
@@ -422,7 +438,7 @@ export function createWorkspaceActions(store: RendererStore) {
           setStatus(store, t(store, "folderMissing"));
           return;
         }
-        result = await getBridge().runTask({ ...options, local: false, exec: false, folderGrantVersion: undefined });
+        result = await getBridge().runTask({ ...options, local: false, exec: false, plan: false, folderGrantVersion: undefined });
         if ("folderAccessChanged" in result) throw new Error("Unexpected folder check for an ordinary chat.");
       }
       const { turn, answer } = beginTurn();
@@ -567,7 +583,7 @@ export function createWorkspaceActions(store: RendererStore) {
     clearPendingAction: (expired?: boolean) => clearPendingAction(store, expired),
     closeSettings,
     decideLocalAction: (approved: ApprovalDecision) => decideLocalAction(store, approved),
-    deleteSelectedHistory: () => deleteSelectedHistory(store, { renderBot, renderNavigation }),
+    deleteSelectedHistory: () => deleteSelectedHistory(store, { renderBot: () => keepTaskOptions(store, renderBot), renderNavigation }),
     fillSettings: () => fillSettings(store),
     persistSessions: (bot?: DesktopBot, turn?: ConversationTurn) => persistSessions(store, bot, turn),
     refreshStorage: () => refreshStorage(store),
@@ -589,6 +605,7 @@ export function createWorkspaceActions(store: RendererStore) {
     storageSelection: () => storageSelection(store),
     switchPage,
     syncWorkspaceControls: syncControls,
+    undoChanges,
     updateFolderAccess: (revoke: boolean) => updateFolderAccess(store, revoke, setNavigationPending, syncControls),
     applyCommittedOutcome,
   };

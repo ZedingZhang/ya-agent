@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { relative } from "node:path";
 import { app, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import { loginDeepSeek, logoutDeepSeek } from "../../account";
 import { isVisionModel, ModelConfig, VALID_MODELS } from "../../config";
@@ -10,9 +11,11 @@ import { DuplicateMemoryError, MemoryLimitError, type MemoryKind } from "../../m
 import { FolderAccessChangedError } from "../folder-grants";
 import { installApplicationMenu } from "../menu";
 import type { ChatMessage } from "../../types";
-import type { SelectedImage, TaskEvent, TaskTransportEvent } from "../shared";
+import type { SelectedImage, TaskEvent, TaskTransportEvent, UndoOutcome } from "../shared";
 import { DesktopRuntime, LOCAL_ACTION_TIMEOUT_MS } from "./runtime";
 import { restoreBotIds, validateSettings, validateTaskOptions, validateWorkspaceModelSelection, validBotId } from "./validators";
+
+const MAX_UNDO_PATHS = 15;
 
 export function registerDesktopIpc(runtime: DesktopRuntime): void {
   const handle = <A extends unknown[]>(
@@ -76,6 +79,39 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
     runtime.controller.assertActiveBot(botId);
     ++runtime.folderSelectionRevision;
     return runtime.controller.revokeFolder(botId);
+  });
+
+  handle("workspace:undo", async (_event, botId: unknown): Promise<UndoOutcome> => {
+    assertIdle("Finish the running task before undoing file changes.");
+    runtime.controller.assertActiveBot(botId);
+    const { workspace, folderGrantVersion } = runtime.controller.folderState();
+    const changes = workspace ? runtime.liveTurns.lastChanges(botId, folderGrantVersion) : undefined;
+    if (!workspace || !changes || !runtime.mainWindow) return "none";
+    const chinese = runtime.controller.language === "zh-CN";
+    // Blocks tasks, and folder and bot changes, until the files are settled.
+    runtime.taskRunning = true;
+    try {
+      const paths = [...new Set(changes.steps.toReversed().map(({ path }) => relative(workspace, path)))];
+      const shown = paths.slice(0, MAX_UNDO_PATHS);
+      if (paths.length > shown.length) shown.push(chinese ? `……以及另外 ${paths.length - shown.length} 项` : `…and ${paths.length - shown.length} more`);
+      const { response } = await dialog.showMessageBox(runtime.mainWindow, {
+        type: "question", cancelId: 1, defaultId: 1,
+        buttons: chinese ? ["撤销", "取消"] : ["Undo", "Cancel"],
+        message: chinese ? "撤销此 Bot 最近一轮的文件变更？" : "Undo this bot's last file changes?",
+        detail: `${shown.join("\n")}\n\n${chinese ? "Ya 新建的文件会被删除。之后又被修改过的文件会保留，命令造成的变更不会撤销。"
+          : "Files that Ya created are deleted. Files changed since then are kept, and changes made by commands are not undone."}`,
+      });
+      if (response !== 0) return "cancelled";
+      const report = await runtime.controller.undo(botId, changes.steps, changes.revisions);
+      changes.done(report);
+      const failed = report.filter((line) => line.startsWith("Not undone"));
+      if (failed.length) {
+        await dialog.showMessageBox(runtime.mainWindow, {
+          type: "warning", message: chinese ? "部分变更没有撤销" : "Some changes were not undone", detail: failed.slice(0, MAX_UNDO_PATHS).join("\n"),
+        });
+      }
+      return { undone: report.length - failed.length, failed: failed.length };
+    } finally { runtime.taskRunning = false; }
   });
 
   handle("workspace:check", (_event, botId: unknown) =>

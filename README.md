@@ -141,6 +141,7 @@ See the [CLI, tools, configuration, and memory reference](docs/cli-and-tools.md)
 | Scoped workspace file tools & approval diffs | Yes (per-bot folder grant) | Yes (`--local`, optional `--approve`) |
 | Approved shell command execution (`local_run`) | Yes (per-task opt-in, each command approved) | Yes (`--local --exec`, optional `--approve-commands`) |
 | Task plan for multi-step work (`todo_write`) | Yes (shown above the answer) | Yes (printed to `stderr`) |
+| Plan mode & undo of file changes | Yes | Yes (`--plan`, `/undo` in `ya chat`) |
 | DeepSeek account sign-in & vision input | Yes | Yes |
 | Web search, subagents & thinking controls | Yes | Yes |
 | Octop Memory review & pruning | Yes | Yes (`ya memory ...`) |

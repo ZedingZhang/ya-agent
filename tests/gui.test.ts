@@ -871,6 +871,21 @@ describe("GUI controller", () => {
     expect(readFileSync(join(folder, "notes.txt"), "utf8")).toBe("final");
   });
 
+  it("offers only reading tools in plan mode, even with commands allowed", async () => {
+    const folder = join(home.path, "workspace");
+    mkdirSync(folder);
+    const runner = vi.fn<TaskRunner>(async () => ({ content: "", usage: {} }));
+    const controller = new GuiController(runner, async () => undefined);
+    controller.setSessionApiKey("test-key");
+    controller.activeBotId = "bot";
+    const { folderGrantVersion } = await controller.grantFolder("bot", folder);
+    await controller.run({ task: "Plan it", sessionId: "bot", local: true, exec: true, plan: true, folderGrantVersion });
+    const workspace = runner.mock.calls[0]![3]!.localWorkspace!;
+    expect(workspace.isReadOnly).toBe(true);
+    expect(workspace.commandsEnabled).toBe(false);
+    expect(Object.keys(workspace.toolHandlers)).toEqual(["local_list", "local_read", "local_search"]);
+  });
+
   it("binds local tools to the active bot and rechecks grants after approval", async () => {
     const first = join(home.path, "first");
     const second = join(home.path, "second");

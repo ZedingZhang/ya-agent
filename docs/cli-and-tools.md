@@ -188,7 +188,7 @@ The file tools **cannot delete files**. Every change displays an absolute path a
 ya ask --local --plan "How should we add pagination to the user list?"
 ```
 
-With `--plan`, the model can list, read and search the workspace, use the web tools and start subagents, but gets no tool that changes files or runs commands, even with `--exec`. It answers with a plan. In `ya chat`, type `/plan` to turn the mode off and then ask Ya to carry the plan out. MCP servers you select stay available, with their usual approvals.
+With `--plan`, the model can list, read and search the workspace, use the web tools and start subagents, but gets no tool that changes files or runs commands, even with `--exec`. It answers with a plan. In `ya chat`, type `/plan` to turn the mode off and then ask Ya to carry the plan out. MCP servers you select stay available, with their usual approvals. The desktop app has the same mode in Task options.
 
 ### Hooks
 

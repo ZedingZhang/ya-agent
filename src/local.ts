@@ -470,6 +470,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         ? await this.options.scopedFolder.mkdir(this.scopedPath(path), confirm, this.options.signal)
         : await this.mkdirUnscoped(path, confirm);
     });
+    if (approved) this.options.undoSteps?.push({ path });
     return this.finishMutation("mkdir", [path], approved);
   }
 
@@ -479,7 +480,6 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     if (!await confirm()) return false;
     if (this.resolveInput(path) !== path) throw new Error("Folder changed during approval.");
     mkdirSync(path);
-    this.options.undoSteps?.push({ path });
     return true;
   }
 
@@ -612,6 +612,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
         ? await this.options.scopedFolder.move(this.scopedPath(source), this.scopedPath(destination), confirm, this.options.signal)
         : await this.moveUnscoped(arguments_, source, destination, confirm);
     });
+    if (approved) this.options.undoSteps?.push({ path: destination, source });
     return this.finishMutation("move", [source, destination], approved,
       { source: this.relativePath(source), destination: this.relativePath(destination) });
   }
@@ -642,18 +643,17 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       throw new Error("Move paths changed during approval. Request approval again.");
     }
     renameSync(source, destination);
-    this.options.undoSteps?.push({ path: destination, source });
     return true;
   }
 
   /** Call before a tool with hooks, and the result after them: undo then recognizes a file that a hook reformatted. */
-  undoCheckpoint(): () => void {
+  undoCheckpoint(): () => Promise<void> {
     const steps = this.options.undoSteps ?? [];
     const start = steps.length;
-    return () => {
+    return async () => {
       for (const step of steps.slice(start)) {
         if (step.content === undefined) continue;
-        try { step.content = readText(step.path); } catch { /* undo() will report that the file changed. */ }
+        try { step.content = await this.options.scopedFolder?.read(this.scopedPath(step.path)) ?? readText(step.path); } catch { /* undo() will report that the file changed. */ }
       }
     };
   }
@@ -679,6 +679,18 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   }
 
   private async undoStep({ path, source, previous, content }: UndoStep): Promise<void> {
+    const folder = this.options.scopedFolder;
+    if (folder) {
+      this.assertAccess();
+      // The desktop worker checks the grant and the path, and refuses a path that now leads elsewhere.
+      const [name, origin] = [this.scopedPath(path), source && this.scopedPath(source)];
+      const undone = origin ? await folder.move(name, origin, async (from, to) => from === name && to === origin)
+        : content !== undefined && previous !== undefined
+          ? (await folder.write(name, previous, async (current, resolved) => resolved === name && current === content)).approved
+          : await folder.remove(name, content);
+      if (!undone) throw new Error("it changed after Ya wrote it");
+      return;
+    }
     const check = (): void => this.assertSamePath(path, path);
     check();
     if (source) {

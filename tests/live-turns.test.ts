@@ -75,6 +75,24 @@ describe("live desktop turns", () => {
     expect(context().recentTurns).toEqual([]);
   });
 
+  it("hands out the changes of the last turn that changed files, once and only in the same folder", () => {
+    run(1, "first");
+    context("first").undoSteps.push({ path: "a.txt" });
+    run(2, "first");
+    expect(turns.lastChanges(profile.id, "second")).toBeUndefined();
+    const changes = turns.lastChanges(profile.id, "first")!;
+    expect(changes.steps).toEqual([{ path: "a.txt" }]);
+    changes.done(["Removed: a.txt"]);
+    expect(turns.lastChanges(profile.id, "first")).toBeUndefined();
+    expect(JSON.stringify(context("first").recentTurns.at(-1))).toContain("Removed: a.txt");
+    context("first").undoSteps.push({ path: "b.txt" });
+    store.deleteEntries(store.entries().map(({ id }) => id));
+    expect(context("first").recentTurns).toEqual([]);
+    expect(turns.lastChanges(profile.id, "first")?.steps).toEqual([{ path: "b.txt" }]);
+    context("second");
+    expect(turns.lastChanges(profile.id, "second")).toBeUndefined();
+  });
+
   it("hands the oldest turns back to the saved text past the limit", () => {
     const limit = 3 * JSON.stringify({ id: "t1", messages: full(1) }).length;
     for (const i of [1, 2, 3]) run(i, undefined, limit);

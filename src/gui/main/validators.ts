@@ -68,6 +68,8 @@ export function validateTaskOptions(value: unknown): RendererTaskOptions {
   if (!isImageDetail(imageDetail)) throw new Error("Invalid image detail.");
   if (value.exec !== undefined && typeof value.exec !== "boolean") throw new Error("Invalid command execution setting.");
   if (value.exec && !value.local) throw new Error("Shell commands require local tools.");
+  if (value.plan !== undefined && typeof value.plan !== "boolean") throw new Error("Invalid plan mode setting.");
+  if (value.plan && !value.local) throw new Error("Plan mode requires local tools.");
   const history = value.history === undefined ? [] : value.history;
   if (!Array.isArray(history)) throw new Error("Invalid conversation history.");
   const messages = history.map((message): ConversationMessage => {
@@ -87,6 +89,7 @@ export function validateTaskOptions(value: unknown): RendererTaskOptions {
     stream: Boolean(value.stream),
     local: Boolean(value.local),
     ...(value.exec ? { exec: true } : {}),
+    ...(value.plan ? { plan: true } : {}),
     folderGrantVersion: typeof value.folderGrantVersion === "string" ? value.folderGrantVersion : undefined,
     imageIds,
     imageDetail,
