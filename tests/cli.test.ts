@@ -75,7 +75,7 @@ function fakeClient(content = "## Title\n\n**bold**"): DeepSeekClient {
       return modelReply(content);
     },
     runWithTools: async () => modelReply(content),
-  } as unknown as DeepSeekClient;
+  } satisfies Partial<DeepSeekClient> as unknown as DeepSeekClient;
 }
 
 function context(io: CliIo, client = fakeClient()) {
@@ -179,7 +179,7 @@ describe("CLI", () => {
   it("prefers a signed-in account over an environment API key for inference", async () => {
     const capture = fakeIo();
     const credential = { kind: "account", token: "account-token" } as const;
-    const createClient = vi.fn(() => fakeClient());
+    const createClient = vi.fn((_credential: unknown) => fakeClient());
     expect(await main(["ask", "test", "--web", "off", "--no-feedback"], { io: capture.io, runtime: {
       loadAccountCredential: () => credential, loadApiKey: () => "api-key", createClient,
     } })).toBe(0);

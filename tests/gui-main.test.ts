@@ -181,7 +181,7 @@ describe("GUI pending action lifecycle", () => {
     const state = await mocks.handlers.get("account:login")!(event);
     expect(state.accountSignedIn).toBe(true);
     expect(JSON.stringify(state)).not.toContain("private-account-token");
-    expect(mocks.login.mock.calls[0][0].signal.aborted).toBe(false);
+    expect(mocks.login.mock.calls[0]![0].signal.aborted).toBe(false);
   });
 
   it.each(["account:login", "account:cancel", "account:logout"])("rejects an untrusted %s request", async (channel) => {

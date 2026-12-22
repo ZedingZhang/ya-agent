@@ -16,7 +16,7 @@ function setupSettings() {
     language: "en",
     stream: true,
     config: { thinkingEnabled: false },
-    validWorkspace: true,
+    validWorkspace: "/workspace",
     platform: "linux",
   } as AppState;
   store.state = state;

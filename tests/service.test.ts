@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BOT_HISTORY_BYTES } from "../src/bot-history";
 import { ModelConfig } from "../src/config";
+import type { DeepSeekCredential } from "../src/credentials";
 import { DeepSeekClient, type FetchLike } from "../src/deepseek";
 import { GuiController } from "../src/gui/controller";
 import { LocalWorkspace } from "../src/local";
@@ -148,7 +149,7 @@ describe("conversation context in model requests", () => {
 
   it("does not carry another request's history into a run without history", async () => {
     const requests: ChatMessage[][] = [];
-    const clientFactory = (key: string) => new DeepSeekClient(key, async (_input, init) => {
+    const clientFactory = (key: DeepSeekCredential) => new DeepSeekClient(key, async (_input, init) => {
       requests.push(JSON.parse(String(init?.body)).messages);
       return Response.json({ choices: [{ message: { role: "assistant", content: "answer" } }] });
     });

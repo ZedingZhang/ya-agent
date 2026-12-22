@@ -6,6 +6,10 @@ import { createFileChange, MAX_FILE_DIFF_CHARS, MAX_FILE_DIFF_LINES, type FileCh
 import { LocalWorkspace } from "../src/local";
 import { tempHome, type TempHome } from "./helpers";
 
+function applyChange(before: string, { path, hunks }: FileChange): string | false {
+  return applyPatch(before, formatPatch({ oldFileName: path, newFileName: path, oldHeader: undefined, newHeader: undefined, hunks }));
+}
+
 describe("file diff snapshots", () => {
   it("keeps scattered edits, exact line numbers and neutral context without inflating counts", () => {
     const before = Array.from({ length: 40 }, (_, index) => `line ${index + 1}\n`).join("");
@@ -16,7 +20,7 @@ describe("file diff snapshots", () => {
     expect(change.hunks[0]).toMatchObject({ oldStart: 5, newStart: 5 });
     expect(change.hunks[1]).toMatchObject({ oldStart: 27, newStart: 27 });
     expect(change.hunks[0]?.lines).toContain(" line 5");
-    expect(applyPatch(before, formatPatch({ oldFileName: change.path, newFileName: change.path, hunks: change.hunks }))).toBe(after);
+    expect(applyChange(before, change)).toBe(after);
   });
 
   it.each([
@@ -39,7 +43,7 @@ describe("file diff snapshots", () => {
     expect(lines).toContain("-old\r");
     expect(lines).toContain("+new\r");
     expect(lines).toContain("\\ No newline at end of file");
-    expect(applyPatch(before, formatPatch({ oldFileName: change.path, newFileName: change.path, hunks: change.hunks }))).toBe(after);
+    expect(applyChange(before, change)).toBe(after);
   });
 
   it("bounds stored lines while reporting complete statistics", () => {

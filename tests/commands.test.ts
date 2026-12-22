@@ -52,7 +52,7 @@ describe("command execution and verification", () => {
 
   it.skipIf(process.platform === "win32")("allows bounded multiline commands without changing their text", async () => {
     const command = "echo first\n\n\techo last";
-    const confirm = vi.fn(() => false);
+    const confirm = vi.fn((_action: LocalAction) => false);
     const workspace = new LocalWorkspace(root, confirm, undefined, { commandsEnabled: true });
     await workspace.run({ command });
     expect(confirm.mock.calls[0]?.[0].summary).toContain(`Run command (3 lines):\n${command}\nDirectory:`);
