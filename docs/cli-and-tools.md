@@ -24,7 +24,7 @@ ya chat --local --exec   # interactive; /new, /undo, /plan, /model, /<skill>, /e
 
 - Each `ya ask` that reaches an answer, or stops after the model has started working, saves its turn as the conversation for the current directory (the `--workspace` root with `--local`). Without `-c/--continue`, a new conversation replaces the previous one. With it, earlier turns are sent as history.
 - `ya chat` takes the same options as `ya ask` and needs an interactive terminal. Every message runs as one `ya ask --continue` turn, so local tools, approvals, web, MCP and subagents work the same way. Ctrl+C cancels the running turn; at the message prompt it quits. `ya chat -c` resumes the saved conversation. The post-answer memory feedback prompt is skipped in chat.
-- Within one `ya chat` session, later turns also see earlier tool calls and their results, including those of a turn that failed or that you cancelled with Ctrl+C, so “continue” picks up where it stopped. This record stays in memory. Past about 600,000 characters, Ya first removes old tool results and then replaces the oldest turns with their compacted text.
+- Within one `ya chat` session, later turns also see earlier tool calls and their results, including those of a turn that failed or that you cancelled with Ctrl+C, so “continue” picks up where it stopped. This record stays in memory. When it gets too long, the model [replaces it with a summary](#long-conversations).
 - The saved file holds only the text of your messages and Ya’s answers, not tool output or images. `ya ask -c` and the first turn of `ya chat -c` start from that text, compacted to about 32 KiB as for desktop bots. The file keeps at most the last 200 turns.
 - Conversations are stored as `<YA_HOME>/cli-conversations/<hash of the directory>.json` with owner-only permissions. `/new` in `ya chat` deletes the current one; delete the folder to remove all of them.
 
@@ -51,6 +51,8 @@ ya ask --format json "Create a concise table" > answer.json
 - **Web search and page reading:** unless `--web off`, the model gets `web_search` to find pages and `web_fetch` to read one. With an API key, `web_search` uses [DeepSeek's search API](https://api-docs.deepseek.com/guides/search/), which returns the 5 best results with a summary and **costs $0.75 per 1,000 searches that find something**, on top of model tokens. With DeepSeek account sign-in it uses DuckDuckGo, which is free but returns only titles and links. With the default `--web auto` it decides for itself whether a request needs them; `--web on` also requires at least one search; `--web off` removes both tools. `web_fetch` returns the page title and readable text, preferring the `<main>` or `<article>` element, at most 40,000 characters per call; the model passes `nextOffset` to read further. It follows up to 5 redirects, reads at most 2 MiB, gives up after 20 seconds, and accepts only text content (HTML, plain text, JSON, XML). It refuses local and private network addresses (loopback, private ranges, link-local, cloud metadata) for the URL and every redirect, checked on the address actually connected to. It does not use system proxy settings. DuckDuckGo often blocks automated searches. If it asks for a human check instead of returning results, `web_search` reports that as an error.
 - **Task plan:** every local workspace task (`--local`) also gives the model `todo_write`. For multi-step work it sends its whole checklist (at most 30 steps, each `pending`, `in_progress` or `completed`, at most one in progress), and each update is printed to `stderr` as `[Plan done/total]` followed by the steps, so the answer on `stdout` stays clean. The tool only records the plan; it reads and changes nothing and needs no approval. The list is not saved after the task.
 - **Questions from the model:** in an interactive terminal, a `--local` task also gives the model `ask_user`, for a decision that neither the files nor a sensible default can settle. Answer with the number of a suggestion or in your own words. Enter skips the question, and the model goes on with its best judgment. Subagents and non-interactive runs cannot ask.
+
+- **Terminal bell:** in an interactive terminal, Ya rings the bell when it waits for an approval or an answer, or finishes, and more than 10 seconds have passed since your last input. Most terminals can mute the bell or show it as a flash or a badge.
 
 ## Models, thinking, and API timeouts
 
@@ -160,7 +162,7 @@ ya ask --image file-api-EXISTING_ID "Read this uploaded image"
 When web tools or a local workspace are available, the model also gets a `task` tool. It hands a self-contained question, such as "find every caller of this function", to a subagent that works in its own context and returns only a report. This keeps long searches out of the main conversation. The model decides when to use it, so no flag or confirmation is needed.
 
 - **Read-only:** a subagent can list, read and search workspace files, and use the web tools unless `--web off`. It cannot write, edit, move, run commands, call MCP tools or skills, or start further subagents. Before editing a file that a subagent read, the main agent must read it itself.
-- **Context:** a subagent sees the prompt written for it and the workspace's `AGENTS.md`. It does not see the conversation, long-term memory or attached images.
+- **Context:** a subagent sees the prompt written for it and your [instruction files](#instruction-files). It does not see the conversation, long-term memory or attached images.
 - **Limits:** up to 4 subagents run at the same time, each for at most 30 tool rounds. Subagents use the same model and thinking settings as the task.
 - **Progress and cost:** progress appears on `stderr` as `[Subagent] <description>: <status>`, and in the desktop status line. Reported token usage includes completed subagents. If one fails, the main agent gets the error and can continue. Stopping the task stops its subagents.
 
@@ -211,7 +213,21 @@ Hooks run your own commands before or after Ya's tool calls, for example to prot
 - The file is in Ya's home and never read from a workspace, so a cloned repository cannot bring hooks. If it is not valid, tasks stop with an error instead of running without their hooks.
 - If a hook changes a file Ya just wrote, the model must read it again before its next edit.
 
-**Project instructions:** when a task has workspace tools (`--local` in the CLI, or a desktop folder grant), Ya reads `AGENTS.md` and then `CLAUDE.md` from the workspace root and gives them to the model before the conversation. A `CLAUDE.md` identical to `AGENTS.md` is included once. Together they are capped at 32 KiB; the model can read the rest with `local_read`. Files are read through the same grant and sensitive-file rules as other reads. Only the workspace root is checked. The instructions guide conventions, commands and style; they cannot change permissions or approvals.
+### Instruction files
+
+Ya gives these files to the model as guidance on conventions, commands and style. They cannot change permissions or approvals.
+
+- **Personal:** `<YA_HOME>/AGENTS.md` applies to every task, also without `--local`, in the desktop app and in subagents. Use it for preferences such as the language of answers.
+- **Project:** when a task has workspace tools (`--local` in the CLI, or a desktop folder grant), Ya reads `AGENTS.md` and then `CLAUDE.md` from the workspace root before the conversation. They take precedence over the personal file.
+- **Folders:** the first time a task reads a file in a folder below the root, or lists the folder, the result also carries the `AGENTS.md` and `CLAUDE.md` of that folder and of the folders between it and the root. Folders inside `node_modules` are left out, and searches do not load any.
+
+A `CLAUDE.md` identical to the `AGENTS.md` next to it is included once. Personal, project and folder instructions are each capped at 32 KiB; the model can read the rest of a workspace file with `local_read`. Workspace files are read through the same grant and sensitive-file rules as other reads.
+
+### Long conversations
+
+When the text of a request passes about 400,000 characters, the model first writes a summary of it. The summary replaces the earlier turns and tool results. The instruction files, your current request and the latest tool results stay as they are. This works in the middle of a long task and between turns, in the CLI, the desktop app and subagents.
+
+The summary is one extra model request that takes a moment, and its tokens count in the usage line. Details that it leaves out are gone for the model, which can read files again. Saved conversations keep your original messages and Ya's answers.
 
 ### Confinement, search, and audit logs
 
@@ -267,7 +283,7 @@ ya ask --local --exec --approve --approve-commands --no-feedback "Fix the bug an
   - Default timeout is **120 seconds** (the model can request an integer from **1 to 600 seconds**).
   - Each tool result retains the last **64 KiB** of `stdout` and `stderr`, with explicit truncation flags.
   - Tasks with local workspace tools, in the CLI or a desktop folder grant, allow up to **60 tool rounds** for inspection, repair, and verification (other tasks retain the 6-round limit). Set another limit, up to 500, with `--max-rounds <count>`. Final answers must report the checks performed and any failures, denied commands, or incomplete checks.
-  - Tool rounds stream from DeepSeek, so a long generation is bounded by the 90-second idle timeout rather than a total deadline. Each single-agent turn may produce up to **65,536** output tokens, thinking included. Once tool results exceed about 400,000 characters, the oldest are replaced with a short note until about half of that is left, and the model reruns the tool if it still needs that output.
+  - Tool rounds stream from DeepSeek, so a long generation is bounded by the 90-second idle timeout rather than a total deadline. Each single-agent turn may produce up to **65,536** output tokens, thinking included. A context that gets too long is [summarized](#long-conversations).
   - A reply cut off at the output limit is never executed as a tool call; the model is asked to continue in smaller steps. A final answer cut off at the limit ends with a notice that it may be incomplete.
   - When the round limit is reached, Ya asks for a final answer with the tool definitions still attached but `tool_choice: none`, so the request stays valid for the account (Messages API) endpoint while no further tool can run.
 

@@ -22,6 +22,8 @@ Ya（丫丫）是一个面向 DeepSeek 的桌面端与 CLI Agent，**用长期�
 - **子代理：** 模型可以把调研交给最多四个并行的只读子代理。它们各有独立上下文，只交回报告。CLI 和桌面端都会显示进度。
 - **技能（Skills）** 让桌面 bot 和 CLI 复用 `SKILL.md` 中的工作流程。把个人技能放在 `~/.ya/skills/<名称>/SKILL.md`，项目技能放在已授权工作区的 `.agents/skills/<名称>/SKILL.md`。用 `$技能名` 开头可直接调用，也可以让 Ya 按需选择。运行 `ya skills list` 可查看个人技能。[编写与使用示例](docs/cli-and-tools.md#agent-skills)
 - **MCP 工具** 支持每个任务同时连接最多 8 个本地或远程服务。桌面端在「任务选项」勾选服务，CLI 可重复使用 `ya ask --mcp <服务名>`。调用前会展示工具名和参数供确认。[配置与用法](docs/cli-and-tools.md#mcp-tools)
+- **指令文件：** `~/.ya/AGENTS.md` 对所有任务生效；工作区任务还会读取工作区根目录和所涉及子目录中的 `AGENTS.md` 与 `CLAUDE.md`。[详细说明](docs/cli-and-tools.md#instruction-files)
+- **长对话：** 上下文过长时，模型会先写一份总结，再接着往下做。[详细说明](docs/cli-and-tools.md#long-conversations)
 - **桌面端与 CLI 共用底层**：两端共享配置、认证、长期记忆与跨进程任务记录；Electron 渲染进程没有 Node.js 或直接文件访问权限，仅通过窄化 preload IPC 桥接与主进程通信。
 
 ## 快速开始

@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   undo: vi.fn(),
   folder: {} as { workspace?: string; folderGrantVersion?: string },
   messageBox: vi.fn(),
+  notices: [] as Array<{ body: string; click: () => void }>,
+  focused: true,
 }));
 
 vi.mock("electron", () => ({
@@ -35,6 +37,18 @@ vi.mock("electron", () => ({
     focus() {}
     loadFile() { return Promise.resolve(); }
     isDestroyed() { return false; }
+    isFocused() { return mocks.focused; }
+    isMinimized() { return false; }
+    show() {}
+    flashFrame = vi.fn();
+  },
+  Notification: class {
+    static isSupported() { return true; }
+    private click = () => {};
+    constructor(private readonly options: { body: string }) {}
+    on(_event: string, click: () => void) { this.click = click; }
+    show() { mocks.notices.push({ body: this.options.body, click: this.click }); }
+    close() {}
   },
   ipcMain: {
     handle: (name: string, handler: (...args: any[]) => any) => mocks.handlers.set(name, handler),
@@ -52,6 +66,7 @@ vi.mock("../src/credentials", async (importOriginal) => ({
 vi.mock("../src/gui/controller", () => ({
   LANGUAGES: ["en"],
   GuiController: class {
+    language = "en";
     config = { model: "deepseek-v4-pro", reasoningEffort: "high" };
     saveWorkspaceModelSelection(selection: { field: string; model?: string; reasoningEffort?: string }) {
       mocks.saveWorkspaceModelSelection(selection);
@@ -85,6 +100,8 @@ describe("GUI pending action lifecycle", () => {
     mocks.handlers.clear();
     mocks.listeners.clear();
     mocks.windows.length = 0;
+    mocks.notices.length = 0;
+    mocks.focused = true;
     mocks.login.mockReset().mockResolvedValue(undefined);
     mocks.logout.mockReset().mockResolvedValue(true);
     mocks.accountCredential.mockReset().mockReturnValue(undefined);
@@ -463,6 +480,35 @@ describe("GUI pending action lifecycle", () => {
       await task;
       expect(decision).toEqual(expected);
     });
+
+  it("notifies a user who looks elsewhere about approvals and the end of the task, not about their own stop", async () => {
+    const finish = async () => {
+      const task = start();
+      await vi.waitFor(() => expect(sender.send.mock.calls.at(-1)?.[1]).toMatchObject({ type: "local-action" }));
+      respond(true);
+      await task;
+    };
+    await finish();
+    expect(mocks.notices).toEqual([]);
+    mocks.focused = false;
+    await finish();
+    expect(mocks.notices.map(({ body }) => body)).toEqual(["An action needs your approval.", "The task is done."]);
+    const focus = vi.spyOn(mocks.windows[0], "focus");
+    mocks.notices.at(-1)!.click();
+    expect(focus).toHaveBeenCalled();
+    expect(mocks.windows[0].flashFrame).toHaveBeenLastCalledWith(true);
+    mocks.windows[0].emit("focus");
+    expect(mocks.windows[0].flashFrame).toHaveBeenLastCalledWith(false);
+    mocks.run.mockRejectedValueOnce(new Error("offline"));
+    await expect(start()).rejects.toThrow("offline");
+    expect(mocks.notices.at(-1)!.body).toBe("The task stopped with an error.");
+    mocks.run.mockImplementationOnce(async () => {
+      mocks.handlers.get("task:cancel")!(event);
+      throw new Error("Task cancelled by the user.");
+    });
+    await expect(start()).rejects.toThrow();
+    expect(mocks.notices).toHaveLength(3);
+  });
 
   it("waits longer for an answer than for an approval", async () => {
     mocks.run.mockImplementationOnce(async (_options, callbacks) => callbacks.onLocalAction({ operation: "ask", paths: [], summary: "Which one?" }));

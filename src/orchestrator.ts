@@ -2,14 +2,14 @@ import type { McpToolSet } from "./mcp";
 import { historyRecallQuery } from "./bot-history";
 import type { TaskWorkspace } from "./local";
 import { assertImageInputSupported, dataHome, ModelConfig } from "./config";
-import { MAX_CODING_TOOL_CALL_ROUNDS, type ModelReply } from "./deepseek";
+import { contextChars, MAX_CODING_TOOL_CALL_ROUNDS, MAX_CONTEXT_CHARS, type EarlierTurns, type ModelReply } from "./deepseek";
 import { commandShell, type CommandResult } from "./commands";
 import { assertImageCount } from "./images";
 import { formatRelevantCards, relevantContext, selectRelevantCardsAsync } from "./memory";
 import type { BotProfile, ChatMessage, ConversationMessage, SubagentProgress, TokenUsage, ToolDefinition, ToolHandler, UserImageContentPart, WebMode } from "./types";
 import { search, WEB_SEARCH_TOOL } from "./web";
 import { fetchPage, WEB_FETCH_TOOL } from "./web-fetch";
-import { loadProjectInstructions } from "./project-instructions";
+import { loadProjectInstructions, withFolderInstructions } from "./project-instructions";
 import { sumUsage } from "./tokens";
 import { loadHooks, withHooks } from "./hooks";
 import { ASK_USER_TOOL, askUserHandler, type AskUser } from "./ask-user";
@@ -106,6 +106,7 @@ export interface AgentClient {
     onContent?: (content: string, round: number) => void,
     /** Receives the messages the loop adds, also when it fails or is cancelled. */
     transcript?: ChatMessage[],
+    earlier?: EarlierTurns,
   ): Promise<ModelReply>;
 }
 
@@ -203,6 +204,7 @@ interface AgentRunOptions {
   signal?: AbortSignal;
   mcp?: McpToolSet;
   ask?: AskUser;
+  historyLength?: number;
   delegate?: ToolHandler;
   onContent?: (content: string, round: number) => void;
   maxToolRounds?: number;
@@ -214,7 +216,7 @@ async function runAgent(
   context: AgentContext,
   config: ModelConfig,
   maxTokens: number,
-  { instruction = "", localWorkspace, signal, mcp, ask, delegate, onContent, maxToolRounds, transcript }: AgentRunOptions = {},
+  { instruction = "", localWorkspace, signal, mcp, ask, historyLength = 0, delegate, onContent, maxToolRounds, transcript }: AgentRunOptions = {},
 ): Promise<ModelReply> {
   // In auto mode the model decides whether to search; off removes the tools, on also requires a search.
   const useWeb = context.webMode !== "off";
@@ -237,7 +239,7 @@ async function runAgent(
   if (ask) attach([ASK_USER_TOOL], { ask_user: askUserHandler(ask) });
   if (localWorkspace) {
     if (!localWorkspace.isReadOnly) completeInstruction += `\n${LOCAL_PROMPT}`;
-    attach(localWorkspace.tools, localWorkspace.toolHandlers);
+    attach(localWorkspace.tools, withFolderInstructions(localWorkspace.toolHandlers, localWorkspace));
     if (localWorkspace.commandsEnabled) {
       completeInstruction += `\n${COMMAND_PROMPT}\nCurrent platform: ${process.platform}. Shell: ${commandShell().name}. Workspace: ${localWorkspace.root}`;
     }
@@ -260,6 +262,7 @@ async function runAgent(
     signal,
     onContent,
     transcript,
+    { from: context.fixed, to: context.fixed + historyLength },
   );
 }
 
@@ -338,7 +341,7 @@ export async function singleAgent(
     shown += chunk;
     onContent(chunk);
   });
-  const toolless = webMode === "off" && !skilled.loadSkill && !mcp && !localWorkspace;
+  const toolless = webMode === "off" && !skilled.loadSkill && !mcp && !localWorkspace && contextChars(skilled.messages) <= MAX_CONTEXT_CHARS;
   const usages: TokenUsage[] = [];
   const delegate = webMode !== "off" || localWorkspace
     ? subagents(client, config, skilled, usages, localWorkspace, signal, onSubagent) : undefined;
@@ -346,7 +349,7 @@ export async function singleAgent(
     ? client.completeStream(skilled.messages, config, SINGLE_AGENT_MAX_TOKENS, stream)
     : runAgent(client, skilled, config, SINGLE_AGENT_MAX_TOKENS, { instruction: localWorkspace?.isReadOnly ? `\n${PLAN_PROMPT}` : "", localWorkspace, signal, mcp, delegate,
       // Without files to work on, the model can put its question in the answer.
-      ask: localWorkspace && onQuestion, onContent: stream, maxToolRounds, transcript })).finally(() => localWorkspace?.stopCommands());
+      ask: localWorkspace && onQuestion, historyLength: history.length, onContent: stream, maxToolRounds, transcript })).finally(() => localWorkspace?.stopCommands());
   if (transcript && transcript.at(-1)?.role !== "assistant") transcript.push(reply.assistantMessage);
   if (onContent) {
     // Show what streaming did not deliver, such as a truncation notice or an unstreamed answer.

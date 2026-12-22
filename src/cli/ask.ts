@@ -4,6 +4,7 @@ import type { UserQuestion } from "../ask-user";
 import { abortable } from "../cancellation";
 import type { CommandEvent } from "../commands";
 import { assertImageInputSupported, loadConfig, ModelConfig, modelId } from "../config";
+import { startsWithSummary } from "../deepseek";
 import { expandHome } from "../fs-utils";
 import { imageContentPartsFromSources } from "../images";
 import { LocalWorkspace } from "../local";
@@ -22,7 +23,7 @@ import { formatTodos, type TodoItem } from "../todos";
 import { formatUsage } from "../tokens";
 import type { ChatMessage, ConversationMessage } from "../types";
 import { allowCommand, commandPrefix, commandRulesPath, isCommandAllowed } from "./command-rules";
-import { conversationDirectory, extendTranscript, loadConversation, saveConversation } from "./conversation";
+import { conversationDirectory, loadConversation, saveConversation } from "./conversation";
 import { parseInteger, write } from "./io";
 import type { AskOptions, CliIo, CliRuntime } from "./types";
 
@@ -177,11 +178,23 @@ export interface ChatSession {
   undoSteps: UndoStep[][];
 }
 
+const BELL_AFTER_MS = 10_000;
+
 export async function runAskCommand(task: string, options: AskOptions, io: CliIo, runtime: CliRuntime, session?: ChatSession): Promise<void> {
   const json = options.format === "json";
   const { stdout } = io;
   // With JSON, stdout carries one object and everything written for people goes to stderr.
   if (json) io = { ...io, stdout: io.stderr };
+  // Rings the terminal bell when Ya needs a user who may have looked away. A quick exchange stays silent.
+  let lastSeen = Date.now();
+  const ring = (): void => {
+    if (io.stderr.isTTY && Date.now() - lastSeen >= BELL_AFTER_MS) write(io.stderr, "\x07");
+  };
+  const { prompt } = io;
+  io = { ...io, prompt: async (...question) => {
+    ring();
+    try { return await prompt(...question); } finally { lastSeen = Date.now(); }
+  } };
   if (options.plan && !options.local) throw new Error("--plan requires --local.");
   if (options.approveMcp && !options.mcp.length) throw new Error("--approve-mcp requires --mcp <server>.");
   if (options.workspace && !options.local) throw new Error("--workspace requires --local.");
@@ -204,7 +217,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     const turns: ConversationMessage[] = [...history, { role: "user", content: task }, { role: "assistant", content: answer }];
     if (session) {
       session.history = turns;
-      session.transcript = extendTranscript(earlier, transcript, turns);
+      session.transcript = startsWithSummary(transcript) ? transcript : [...earlier, ...transcript];
     }
     try {
       saveConversation(directory, turns);
@@ -304,6 +317,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     saveTurn(result.content);
     await collectFeedback(result, json || !options.feedback, io, cancellation.signal);
   } finally {
+    if (!cancellation.signal.aborted) ring();
     process.removeListener("SIGINT", interrupt);
   }
 }

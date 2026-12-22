@@ -62,6 +62,7 @@ export async function createDesktopWindow(
     runtime.activeLoginController?.abort(new Error("DeepSeek sign-in cancelled by renderer exit."));
     runtime.detachTaskRenderer(new Error("The renderer exited while running a task."));
   });
+  window.on("focus", () => window.flashFrame(false));
   window.on("closed", () => {
     runtime.activeLoginController?.abort(new Error("DeepSeek sign-in cancelled by window close."));
     runtime.mainWindow = undefined;

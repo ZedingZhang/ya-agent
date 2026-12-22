@@ -25,10 +25,10 @@ describe("live desktop turns", () => {
     store.save({ activeId: profile.id, sidebarCollapsed: false, bots: [{ profile, turns: [turn] }] });
   };
   const context = (folder?: string) => turns.context(store, profile.id, "continue", folder);
-  const run = (i: number, folder?: string, limit?: number): void => {
+  const run = (i: number, folder?: string): void => {
     context(folder);
     save(i);
-    turns.add(profile.id, `t${i}`, full(i), limit);
+    turns.add(profile.id, `t${i}`, full(i));
   };
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "ya-live-turns-"));
@@ -93,9 +93,16 @@ describe("live desktop turns", () => {
     expect(turns.lastChanges(profile.id, "second")).toBeUndefined();
   });
 
-  it("hands the oldest turns back to the saved text past the limit", () => {
-    const limit = 3 * JSON.stringify({ id: "t1", messages: full(1) }).length;
-    for (const i of [1, 2, 3]) run(i, undefined, limit);
-    expect(context()).toMatchObject({ history: [0, 1, 2].flatMap(saved), recentTurns: full(3) });
+  it("drops the turns that a summary replaces, and the summary with any of them", () => {
+    run(1);
+    run(2);
+    context();
+    save(3);
+    const summary: ChatMessage[] = [{ role: "user", content: "[Ya: summary of the earlier conversation, which was removed to keep the context small]\nNotes" }, ...full(3)];
+    turns.add(profile.id, "t3", summary);
+    run(4);
+    expect(context()).toMatchObject({ history: saved(0), recentTurns: [...summary, ...full(4)] });
+    store.deleteEntries([store.entries()[1]!.id]);
+    expect(context()).toMatchObject({ history: [0, 2, 3, 4].flatMap(saved), recentTurns: [] });
   });
 });

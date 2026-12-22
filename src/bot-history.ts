@@ -2,8 +2,6 @@ import type { ConversationMessage } from "./types";
 
 // Budget only past dialogue. The profile, approved memory and current input have their own place in the request.
 export const BOT_HISTORY_BYTES = 32 * 1024;
-/** Limit for turns kept with their tool results: roughly a third of DeepSeek's 1M-token context, which leaves room for the next turn. */
-export const MAX_TRANSCRIPT_CHARS = 600_000;
 const RECENT_BYTES = BOT_HISTORY_BYTES * 3 / 4;
 const OLDER_TURN_BYTES = 1024;
 export const MAX_OLDER_TOPICS = 8;

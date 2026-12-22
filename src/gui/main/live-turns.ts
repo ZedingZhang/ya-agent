@@ -1,4 +1,4 @@
-import { MAX_TRANSCRIPT_CHARS } from "../../bot-history";
+import { startsWithSummary } from "../../deepseek";
 import { undoNotice, type UndoStep } from "../../local-tools";
 import type { ChatMessage } from "../../types";
 import type { BotHistoryStore } from "./bot-history";
@@ -47,13 +47,11 @@ export class LiveTurns {
     };
   }
 
-  add(botId: string, id: string, messages: ChatMessage[], limit = MAX_TRANSCRIPT_CHARS): void {
+  add(botId: string, id: string, messages: ChatMessage[]): void {
     const turns = this.bots.get(botId)?.turns;
     if (!turns) return;
+    // The summarized turns keep their IDs: deleting one of them must also remove the summary.
+    if (startsWithSummary(messages)) for (const turn of turns) turn.messages = [];
     turns.push({ id, messages });
-    let size = JSON.stringify(turns).length;
-    if (size <= limit) return;
-    // Dropping half at once is rare, so the prompt prefix stays the same for the provider's cache.
-    while (turns.length > 1 && size > limit / 2) size -= JSON.stringify(turns.shift()).length;
   }
 }
