@@ -20,12 +20,13 @@
       <nav id="app-navigation" class="sidebar-navigation">
         <button id="new-bot" class="new-bot nav-button" type="button" aria-keyshortcuts="Control+N Meta+N">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-          <span class="nav-label" data-i18n="newBot">New bot</span><span class="shortcut">⌘ / Ctrl N</span>
+          <span class="nav-label" data-i18n="newBot">New bot</span><span id="new-bot-shortcut" class="shortcut">Ctrl N</span>
         </button>
         <button id="workspace-tab" class="nav-button tab active" type="button" data-page="workspace" aria-controls="page-workspace" aria-current="page">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9H13a8.5 8.5 0 0 1 8 8v.5Z"/></svg>
           <span class="nav-label" data-i18n="conversations">Bots</span>
         </button>
+        <input id="bot-search" class="bot-search" type="search" autocomplete="off" spellcheck="false" data-i18n-placeholder="searchBots" data-i18n-label="searchBots" hidden>
         <div id="bot-list" class="sidebar-scroll" role="group" aria-labelledby="workspace-tab"></div>
         <div class="sidebar-footer">
           <button id="memory-tab" class="nav-button tab" type="button" data-page="memory" aria-controls="page-memory">
@@ -98,9 +99,39 @@
                 <div class="welcome-badge" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3Z"/></svg></div>
                 <h2 data-i18n="welcome">What would you like to work on?</h2>
                 <p id="welcome-hint">Send a message to get started.</p>
+                <button id="home-folder" class="primary home-folder" type="button" data-i18n="homeFolder">Choose a project folder…</button>
+                <div id="home-examples-folder" class="home-examples" hidden>
+                  <button type="button" data-i18n="exampleTour">Explain this project's structure and main modules</button>
+                  <button type="button" data-i18n="exampleReview">Look for likely bugs in the code and list them by severity</button>
+                  <button type="button" data-i18n="exampleTests">Add tests for the parts that have none</button>
+                  <button type="button" data-i18n="exampleReadme">Update the README to match the code</button>
+                </div>
+                <div id="home-examples-chat" class="home-examples">
+                  <button type="button" data-i18n="exampleError">Explain this error and how to fix it:</button>
+                  <button type="button" data-i18n="exampleCompare">Compare two libraries and recommend one:</button>
+                </div>
               </div>
             </div>
             <div class="composer-area">
+              <button id="jump-to-latest" class="jump-to-latest" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg><span data-i18n="jumpToLatest">Jump to latest</span></button>
+              <section id="approval-panel" class="approval-card" role="region" aria-labelledby="approval-heading" hidden>
+                <p id="action-empty" class="approval-notice"></p>
+                <div id="action-content" class="approval-content" hidden>
+                  <div class="approval-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.2 7.8-8 9-4.8-1.2-8-4.5-8-9V6Z"/></svg><h2 id="approval-heading"></h2><span id="action-stats" class="change-stats"></span></div>
+                  <div id="action-summary" class="action-summary" tabindex="-1"></div>
+                  <div id="action-paths" class="action-paths"></div>
+                  <div id="action-diff" class="action-diff"></div>
+                  <div id="action-options" class="action-options"></div>
+                  <div class="action-buttons">
+                    <input id="action-reply" class="action-reply" type="text" maxlength="4000" autocomplete="off">
+                    <button id="action-deny" class="secondary" type="button" aria-describedby="action-summary action-paths">Deny</button>
+                    <button id="action-approve-task" class="secondary" type="button" aria-describedby="action-summary action-paths"></button>
+                    <button id="action-approve" class="primary" type="button" aria-describedby="action-summary action-paths">Approve</button>
+                  </div>
+                </div>
+              </section>
+              <div id="run-status" class="run-status" hidden><span id="run-step" class="run-step"></span><span id="run-time" class="run-time"></span></div>
+              <ul id="queued-messages" class="queued-messages" hidden></ul>
               <div class="composer">
                 <label for="task-input" class="sr-only" data-i18n="task">Task</label>
                 <textarea id="task-input" rows="3" placeholder="Message Ya…"></textarea>
@@ -108,14 +139,12 @@
                 <div class="composer-toolbar">
                   <button id="choose-images" class="icon-button" type="button" data-i18n-label="attachImages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11-8.5 8.5a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8L15 6"/></svg></button>
                   <label class="composer-select"><span class="sr-only" data-i18n="model">Model</span><select id="task-model"><option value="deepseek-flash">DeepSeek-V4.1-Flash-1214</option><option value="deepseek-v4-pro">DeepSeek-V4-Pro-0813</option></select></label>
-                  <label class="composer-select"><span class="sr-only" data-i18n="reasoning">Reasoning effort</span><select id="task-reasoning"><option value="low">low</option><option value="high" selected>high</option><option value="max">max</option></select></label>
+                  <label class="composer-select"><span class="sr-only" data-i18n="reasoning">Reasoning effort</span><select id="task-reasoning"><option value="low" data-i18n="reasoningLow">Reasoning: low</option><option value="high" data-i18n="reasoningHigh" selected>Reasoning: high</option><option value="max" data-i18n="reasoningMax">Reasoning: max</option></select></label>
+                  <label class="composer-select"><span class="sr-only" data-i18n="mode">Permissions</span><select id="task-mode" data-i18n-label="mode"><option value="off" data-i18n="modeOff">Chat only</option><option value="plan" data-i18n="modePlan">Plan, read-only</option><option value="edit" data-i18n="modeEdit" selected>Edit files</option><option value="exec" data-i18n="modeExec">Edit + commands</option></select></label>
                   <details id="task-options" class="task-options">
                     <summary class="icon-button" data-i18n-label="taskOptions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h3m4 0h9"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></summary>
                     <div class="task-controls">
                       <h3 data-i18n="taskOptions">Task options</h3>
-                      <label class="check"><input id="local-enabled" type="checkbox" checked><span data-i18n="local">Enable local tools</span></label>
-                      <label class="check"><input id="exec-enabled" type="checkbox" disabled><span data-i18n="exec">Allow shell commands (approve each)</span></label>
-                      <label class="check"><input id="plan-enabled" type="checkbox" disabled><span data-i18n="planMode">Plan mode: only read files and propose a plan</span></label>
                       <div id="mcp-control" class="mcp-servers" role="group" aria-label="MCP" hidden></div>
                       <label><span data-i18n="web">Web</span><select id="web-mode"><option value="auto">Auto</option><option value="on">On</option><option value="off">Off</option></select></label>
                       <label><span data-i18n="imageDetail">Image detail</span><select id="image-detail"><option value="auto" selected>auto</option><option id="image-detail-low" value="low">low</option><option value="high">high</option><option value="original">original</option></select></label>
@@ -123,10 +152,14 @@
                   </details>
                   <span class="control-spacer"></span>
                   <button id="stop-button" class="danger" type="button" hidden data-i18n="stop">Stop</button>
-                  <button id="send-button" class="primary send-button" type="button" data-i18n-label="send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12 6-6 6 6M12 6v13"/></svg></button>
+                  <button id="send-button" class="primary send-button" type="button" data-i18n-label="send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12 6-6 6 6M12 6v13"/></svg><span class="queue-label" data-i18n="queueSend">Queue</span></button>
                 </div>
               </div>
             </div>
+            <section id="peek" class="peek" aria-labelledby="page-title" hidden>
+              <div class="peek-bar"><p id="peek-note"></p><button id="peek-back" class="secondary" type="button"></button></div>
+              <div id="peek-timeline" class="timeline" tabindex="0" aria-labelledby="page-title"></div>
+            </section>
           </section>
 
           <aside id="details-drawer" class="details-drawer" hidden aria-label="Workspace details">
@@ -145,7 +178,6 @@
             </section>
             <section id="drawer-changes" class="changes-panel" hidden aria-labelledby="drawer-changes-tab"><div class="panel-heading"><span id="changes-summary" class="muted"></span><button id="undo-changes" class="secondary" type="button" data-i18n="undoChanges" disabled>Undo last changes…</button></div><div id="change-list" class="change-list"></div></section>
             <div id="drawer-activity" class="context-panel" hidden>
-              <section class="context-section action-panel" id="approval-panel" role="region" aria-labelledby="approval-heading"><h2 id="approval-heading" data-i18n="pendingAction">Pending action</h2><p id="action-empty" class="empty" data-i18n="noAction">No action is waiting for approval.</p><div id="action-content" hidden><div id="action-summary" class="action-summary" tabindex="-1"></div><div id="action-paths" class="action-paths"></div><pre id="action-diff" class="action-diff"></pre><div id="action-options" class="action-options"></div><input id="action-reply" class="action-reply" type="text" maxlength="4000" autocomplete="off"><div class="button-row"><button id="action-deny" class="secondary" type="button" data-i18n="deny" aria-describedby="action-summary">Deny</button><button id="action-approve-task" class="secondary" type="button" aria-describedby="action-summary"></button><button id="action-approve" class="primary" type="button" data-i18n="approve" aria-describedby="action-summary">Approve</button></div></div></section>
               <section class="context-section grow"><h2 data-i18n="activity">Activity</h2><div id="activity-list" class="activity-list"><p class="empty" data-i18n="noActivity">No local activity for this task.</p></div></section>
             </div>
           </aside>
@@ -238,7 +270,7 @@
                   <div class="settings-tab-header-row">
                     <div class="settings-tab-heading">
                       <h2 class="settings-tab-title" data-i18n="settingsTabGeneral">General</h2>
-                      <p class="settings-tab-description" data-i18n="generalDescription">Customize language, streaming, and reasoning.</p>
+                      <p class="settings-tab-description" data-i18n="generalDescription">Customize language, appearance, streaming, and reasoning.</p>
                     </div>
                   </div>
                 </div>
@@ -253,6 +285,15 @@
                         </div>
                         <div data-slot="settings-row-control">
                           <select id="setting-language"><option value="en">English</option><option value="zh-CN">简体中文</option></select>
+                        </div>
+                      </div>
+                      <div data-component="settings-row" data-setting-id="theme">
+                        <div data-slot="settings-row-copy">
+                          <label for="setting-theme" data-slot="settings-row-title" data-i18n="theme">Appearance</label>
+                          <p data-slot="settings-row-description" data-i18n="themeDescription">Use light or dark colors, or follow the system.</p>
+                        </div>
+                        <div data-slot="settings-row-control">
+                          <select id="setting-theme"><option value="system" data-i18n="themeSystem">System</option><option value="light" data-i18n="themeLight">Light</option><option value="dark" data-i18n="themeDark">Dark</option></select>
                         </div>
                       </div>
                       <div data-component="settings-row" data-setting-id="stream">

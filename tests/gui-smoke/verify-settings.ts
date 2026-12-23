@@ -139,6 +139,17 @@ export async function verifySettingsExperience(runtime: DesktopRuntime, window: 
       await settingsSaveQueue;
       if ((await bridge.state()).language !== 'zh-CN' || element('settings-back').textContent.trim() !== '返回应用') return 'autosave-language';
 
+      for (const theme of ['dark', 'light', 'system']) {
+        element('setting-theme').value = theme;
+        element('setting-theme').dispatchEvent(new Event('change'));
+        await settingsSaveQueue;
+        if ((await bridge.state()).theme !== theme) return 'autosave-theme';
+        const deadline = Date.now() + 3000;
+        const applied = () => theme === 'system' || matchMedia('(prefers-color-scheme: ' + theme + ')').matches;
+        while (!applied() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+        if (!applied()) return 'theme-not-applied';
+      }
+
       element('setting-stream').click();
       await settingsSaveQueue;
       if ((await bridge.state()).stream !== !initialStream) return 'autosave-stream';

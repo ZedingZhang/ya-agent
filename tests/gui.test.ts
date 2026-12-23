@@ -139,13 +139,14 @@ describe("GUI controller", () => {
     expect(controller.stream).toBe(true);
     controller.setLanguage("zh-CN");
     controller.setStream(false);
-    expect(loadPreferences()).toMatchObject({ language: "zh-CN", stream: false });
-    expect(new GuiController()).toMatchObject({ language: "zh-CN", stream: false });
+    controller.setTheme("dark");
+    expect(loadPreferences()).toEqual({ language: "zh-CN", theme: "dark", stream: false });
+    expect(new GuiController()).toMatchObject({ language: "zh-CN", theme: "dark", stream: false });
   });
 
   it("falls back safely when a preference file is malformed", () => {
     writeFileSync(preferencesPath(), "not json", "utf8");
-    expect(loadPreferences()).toEqual({ language: "en", stream: true });
+    expect(loadPreferences()).toEqual({ language: "en", theme: "system", stream: true });
   });
 
   it("persists only picker grants per bot and ignores legacy workspace preferences", async () => {
@@ -1077,7 +1078,7 @@ const x = 1;
       { kind: "text", text: " and " },
       { kind: "link", text: "link", url: "https://example.com" },
     ]);
-    expect(blocks[2]).toEqual({ kind: "list", items: ["item"] });
+    expect(blocks[2]).toEqual({ kind: "list", items: [{ text: "item" }] });
     expect(blocks[3]).toEqual({ kind: "quote", text: "quote" });
     expect(blocks[4]).toEqual({ kind: "code", lines: ["const x = 1;"] });
     expect(blocks[5]).toEqual({ kind: "table", headers: ["Name", "Value"], rows: [["Ya", "Agent"]] });
@@ -1104,7 +1105,31 @@ const x = 1;
     expect(parseMarkdownBlocks("```sql\nSELECT 1;\n   ## Recovered heading\n- **bold item**")).toEqual([
       { kind: "code", lines: ["SELECT 1;"] },
       { kind: "heading", level: 2, text: "Recovered heading" },
-      { kind: "list", items: ["**bold item**"] },
+      { kind: "list", items: [{ text: "**bold item**" }] },
+    ]);
+  });
+
+  it("keeps list numbers, nesting, and task states", () => {
+    expect(parseMarkdownBlocks("1. first\n2. second\n   - inner\n     1. deep\n   - [x] done\n3. third")).toEqual([
+      { kind: "list", start: 1, items: [
+        { text: "first" },
+        { text: "second", lists: [{ kind: "list", items: [
+          { text: "inner", lists: [{ kind: "list", start: 1, items: [{ text: "deep" }] }] },
+          { text: "done", checked: true },
+        ] }] },
+        { text: "third" },
+      ] },
+    ]);
+    // Blank lines keep one list; other content splits it without restarting the numbers.
+    expect(parseMarkdownBlocks("1. a\n\n2. b\n```\ncode\n```\n3. c")).toEqual([
+      { kind: "list", start: 1, items: [{ text: "a" }, { text: "b" }] },
+      { kind: "code", lines: ["code"] },
+      { kind: "list", start: 3, items: [{ text: "c" }] },
+    ]);
+    expect(parseMarkdownBlocks("- [ ] todo\n- [link](https://example.com)\n1. next\n---")).toEqual([
+      { kind: "list", items: [{ text: "todo", checked: false }, { text: "[link](https://example.com)" }] },
+      { kind: "list", start: 1, items: [{ text: "next" }] },
+      { kind: "hr" },
     ]);
   });
 

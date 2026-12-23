@@ -14,11 +14,11 @@ function readMetadata(value: unknown, id: string): BotMetadata {
   if (!isRecord(value) || typeof value.title !== "string" || typeof value.draft !== "string"
     || typeof value.updatedAt !== "number" || !Number.isFinite(value.updatedAt)) throw new Error("Invalid bot profile.");
   return { id, title: value.title.trim() || "Ya", instructions: typeof value.instructions === "string" ? value.instructions : "",
-    draft: value.draft, updatedAt: value.updatedAt, activities: savedActivities(value.activities) };
+    draft: value.draft, updatedAt: value.updatedAt, activities: savedActivities(value.activities), ...(value.pinned === true ? { pinned: true } : {}) };
 }
 
 function decodeTurn(row: Row): ConversationTurn {
-  const details = JSON.parse(String(row.details)) as Pick<ConversationTurn, "images" | "commands" | "partial" | "committedActivities">;
+  const details = JSON.parse(String(row.details)) as Pick<ConversationTurn, "images" | "commands" | "partial" | "committedActivities" | "steps" | "durationMs" | "tokens">;
   const status = row.status as ConversationTurn["status"];
   return {
     ...details, turnId: String(row.turn_id), task: String(row.task), answer: String(row.answer),

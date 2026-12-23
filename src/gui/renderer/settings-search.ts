@@ -22,6 +22,7 @@ const PAGE_KEYWORDS: Array<[SettingsTab, string]> = [
 
 const SETTING_SPECS: Array<[id: string, tab: SettingsTab, target: string | undefined, title: TextKey, keywords: string, darwinOnly?: boolean]> = [
   ["setting.language", "general", "language", "language", "language locale english chinese zh-cn menu 语言 英文 中文 菜单"],
+  ["setting.theme", "general", "theme", "theme", "theme appearance color light dark system night mode 外观 主题 颜色 浅色 深色 夜间 系统"],
   ["setting.stream", "general", "stream", "stream", "stream streaming answers simple chat replies 流式 输出 简单回答"],
   ["setting.thinking", "general", "thinking", "thinking", "thinking reasoning extended deepseek 思考 推理"],
   ["setting.account", "providers", "account", "deepseekAccount", "deepseek platform account oauth login sign in out 开放平台 账号 登录 退出"],

@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createTwoFilesPatch } from "diff";
 import { describe, expect, it } from "vitest";
 import { createFileChange } from "../src/file-diff";
 import { formatActivityAuditWarning, renderActivities } from "../src/gui/renderer/approvals";
-import { diffDisplayLines, fileChangeText } from "../src/gui/renderer/diff-view";
+import { diffDisplayLines, fileChangeText, patchHunks } from "../src/gui/renderer/diff-view";
 import { interpolate, translate } from "../src/gui/renderer/i18n";
 import { createRendererStore } from "../src/gui/renderer/state";
 import { savedActivities, validSavedCommand, validSavedFileChange } from "../src/gui/transcript";
@@ -113,6 +114,25 @@ describe("GUI renderer modules", () => {
     expect(rows[0]).toEqual({ kind: "hunk", text: "@@ -1,1 +1,2 @@" });
     expect(rows.at(-1)).toMatchObject({ kind: "addition", newLine: 2, text: "two" });
     expect(fileChangeText(change, "en")).toContain("--- src/a.ts\n+++ src/a.ts");
+  });
+
+  it("reads the hunks of a proposed change from its patch", () => {
+    const patch = createTwoFilesPatch("a.sql", "a.sql", "-- old\nkeep\nlast", "++ new\nkeep\nlast", "", "", { context: 3 });
+    const { hunks, truncated } = patchHunks(patch);
+    expect(truncated).toBe(false);
+    // Changed lines that look like file headers stay content.
+    expect(hunks).toEqual([{ oldStart: 1, oldLines: 3, newStart: 1, newLines: 3,
+      lines: ["--- old", "+++ new", " keep", " last", "\\ No newline at end of file"] }]);
+    expect(patchHunks("@@ -1 +1,2 @@\n a\n+b\n... diff truncated ...\n")).toEqual({ truncated: true,
+      hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, lines: [" a", "+b"] }] });
+    expect(patchHunks('{ "query": "- not a patch" }')).toEqual({ hunks: [], truncated: false });
+  });
+
+  it("hides carriage returns only in a file that uses CRLF throughout", () => {
+    const text = (before: string, after: string): string[] =>
+      diffDisplayLines(patchHunks(createTwoFilesPatch("a", "a", before, after))).slice(1).map((line) => line.text);
+    expect(text("a\r\nb\r\n", "a\r\nc\r\n")).toEqual(["a", "b", "c"]);
+    expect(text("a\r\n", "a\n")).toEqual(["a\r", "a"]);
   });
 
   it("ranks settings search queries across English and Chinese labels", () => {

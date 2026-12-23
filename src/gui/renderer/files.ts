@@ -2,6 +2,7 @@ import { el, element, errorText, formatBytes, getBridge } from "./dom";
 import { interpolate } from "./i18n";
 import { t, type RendererStore } from "./state";
 import { reportTaskError, setStatus } from "./status";
+import { resetTaskMode, restoreTaskMode } from "./task-mode";
 import type { FolderAccess } from "./types";
 
 const VISION_MODEL = "deepseek-flash";
@@ -20,6 +21,10 @@ export function renderWorkspaceLabel(store: RendererStore): void {
     ? `${store.state.workspace} · ${t(store, "sessionFolder")}` : store.state.workspace ?? t(store, "noWorkspace");
   element<HTMLDivElement>("file-toolbar").hidden = !store.state.workspace;
   element<HTMLButtonElement>("revoke-folder").hidden = !store.state.workspace;
+  const usable = Boolean(store.state.validWorkspace);
+  element("home-folder").hidden = usable;
+  element("home-examples-folder").hidden = !usable;
+  element("home-examples-chat").hidden = usable;
 }
 
 export function renderImages(store: RendererStore): void {
@@ -73,10 +78,9 @@ export async function clearImages(store: RendererStore): Promise<void> {
 }
 
 export function applyFolderAvailability(store: RendererStore, access: FolderAccess, onSyncControls: () => void): void {
-  if (!store.state.validWorkspace && access.validWorkspace) {
-    element<HTMLInputElement>("local-enabled").checked = true;
-  }
+  const restored = !store.state.validWorkspace && access.validWorkspace;
   Object.assign(store.state, access);
+  if (restored) restoreTaskMode(store);
   onSyncControls();
 }
 
@@ -155,7 +159,7 @@ export async function updateFolderAccess(
     if (!access) return;
     Object.assign(store.state, access);
     store.currentDirectory = ".";
-    element<HTMLInputElement>("local-enabled").checked = Boolean(store.state.validWorkspace);
+    resetTaskMode(store);
     renderWorkspaceLabel(store);
     void renderFiles(store, onSyncControls);
   } catch (error) {

@@ -6,7 +6,7 @@ import { isRecord } from "../../guards";
 import type { ApprovalDecision } from "../../local-tools";
 import { isImageDetail, MAX_IMAGES_PER_REQUEST } from "../../images";
 import type { ConversationMessage } from "../../types";
-import { LANGUAGES, type Language } from "../controller";
+import { LANGUAGES, THEMES, type Theme, type Language } from "../controller";
 import type { RendererTaskOptions, SettingsUpdate, WorkspaceModelSelection } from "../shared";
 
 export function isTrustedRendererUrl(value: string, expectedUrl: string): boolean {
@@ -100,8 +100,10 @@ export function validateTaskOptions(value: unknown): RendererTaskOptions {
 export function validateSettings(value: unknown): SettingsUpdate {
   if (!isRecord(value)) throw new Error("Invalid settings payload.");
   if (!LANGUAGES.includes(value.language as Language)) throw new Error("Invalid language.");
+  if (value.theme !== undefined && !THEMES.includes(value.theme as Theme)) throw new Error("Invalid theme.");
   return {
     language: value.language as Language,
+    ...(value.theme === undefined ? {} : { theme: value.theme as Theme }),
     stream: Boolean(value.stream),
     thinkingEnabled: Boolean(value.thinkingEnabled),
     ...(typeof value.apiKey === "string" ? { apiKey: value.apiKey } : {}),

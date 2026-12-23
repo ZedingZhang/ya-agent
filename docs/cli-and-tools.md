@@ -220,7 +220,7 @@ The tool set can:
 - edit existing files with revision-checked, exact replacements (`local_edit`);
 - move or rename files and directories.
 
-The file tools **cannot delete files**. Every change displays an absolute path and requires approval (unified diffs are capped at 200 lines). At the prompt, answer `a` to apply this and every later file change of the same task without asking again. Any answer longer than one character, other than the listed choices, refuses the change and is passed to the model, so you can write what it should do instead. `--approve` applies all file changes of the invocation without asking and still prints each diff. In a non-interactive shell, file changes are denied without it.
+The file tools **cannot delete files**. Every change displays an absolute path and requires approval. The approval shows a unified diff, or the content of a new file, capped at 200 lines. At the prompt, answer `a` to apply this and every later file change of the same task without asking again. Any answer longer than one character, other than the listed choices, refuses the change and is passed to the model, so you can write what it should do instead. `--approve` applies all file changes of the invocation without asking and still prints each diff. In a non-interactive shell, file changes are denied without it.
 
 ### Plan mode
 

@@ -105,6 +105,7 @@ export class DesktopRuntime {
       mcpServers, mcpConfigError,
       platform: process.platform,
       language: this.controller.language,
+      theme: this.controller.theme,
       ...this.controller.folderState(),
       stream: this.controller.stream,
       hasApiKey: Boolean(credential),

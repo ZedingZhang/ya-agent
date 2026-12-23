@@ -31,6 +31,15 @@ describe("SQLite bot history", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it("keeps a bot pinned until it is unpinned", () => {
+    const { activeId } = store.importLegacy(JSON.stringify({ sessions: [{ ...profile, turns: [] }] }));
+    const save = (pinned?: boolean) => store.save({ activeId, sidebarCollapsed: false, bots: [{ profile: { ...profile, id: activeId, ...(pinned ? { pinned } : {}) }, turns: [] }] });
+    save(true);
+    expect(store.index()!.bots[0]!.pinned).toBe(true);
+    save();
+    expect(store.index()!.bots[0]).not.toHaveProperty("pinned");
+  });
+
   it("imports old profiles and turns atomically, retries a failed import and never resurrects deleted history", () => {
     const data = JSON.stringify({ activeId: "owned", sidebarCollapsed: true, sessions: [
       { ...profile, id: "owned", turns: null },
@@ -56,6 +65,21 @@ describe("SQLite bot history", () => {
     store.close();
     store = new BotHistoryStore(path);
     expect(store.importLegacy(data).bots[0]).toMatchObject({ id: index.activeId, turnCount: 0 });
+  });
+
+  it("keeps the order of a turn's steps and drops damaged ones", () => {
+    const steps = [
+      { kind: "text" as const, text: "First I look." }, { kind: "read" as const, paths: ["a.ts"] }, { kind: "command" as const, id: "cmd" },
+      { kind: "action" as const, operation: "edit" as const, paths: ["a.ts"], status: "denied" as const },
+    ];
+    const damaged = [{ kind: "read", paths: [1] }, { kind: "later" }, null] as unknown as typeof steps;
+    const saved = { ...turn(1), steps: [...steps, ...damaged], durationMs: 1_500, tokens: { input: 900, output: 20 } };
+    store.importLegacy(null);
+    store.save({ activeId: profile.id, sidebarCollapsed: false, bots: [{ profile, turns: [saved, turn(2)] }] });
+    const [ordered, plain] = store.page(profile.id).turns;
+    expect(ordered).toMatchObject({ steps, durationMs: 1_500, tokens: { input: 900, output: 20 } });
+    expect(ordered!.steps).toHaveLength(steps.length);
+    expect(plain).not.toHaveProperty("steps");
   });
 
   it("checkpoints only the changed turn in a long bot and retains model context outside the displayed page", () => {

@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("electron", () => ({
   app: { whenReady: () => Promise.resolve(), on: vi.fn(), exit: vi.fn(), setName: vi.fn(), getPath: () => mocks.userData },
   Menu: { buildFromTemplate: vi.fn((template) => template), setApplicationMenu: vi.fn() },
+  nativeTheme: { themeSource: "system" },
   BrowserWindow: class extends EventEmitter {
     webContents = Object.assign(new EventEmitter(), {
       isDestroyed: vi.fn(() => false),

@@ -24,7 +24,7 @@ function exposeState<K extends keyof RendererStore>(store: RendererStore, key: K
 
 const STATE_KEYS = [
   "state", "currentDirectory", "activeAnswer", "pendingAction", "actionExpired",
-  "accountPending", "bots", "currentBot", "activeTurn", "navigationPending",
+  "accountPending", "bots", "currentBot", "activeTurn", "navigationPending", "peekBot", "queue",
   "drawerPage", "selectedImages", "activeSettingsTab", "settingsSaveQueue",
 ] as const;
 

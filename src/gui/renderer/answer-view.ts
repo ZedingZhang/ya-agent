@@ -1,4 +1,6 @@
 import { el, getBridge } from "./dom";
+import { translate } from "./i18n";
+import type { Language } from "./types";
 
 export type InlineToken =
   | { kind: "text"; text: string }
@@ -7,12 +9,26 @@ export type InlineToken =
   | { kind: "italic"; text: string }
   | { kind: "link"; text: string; url?: string };
 
+export interface MarkdownListItem {
+  text: string;
+  /** Set on "[ ]" and "[x]" items. */
+  checked?: boolean;
+  lists?: MarkdownList[];
+}
+
+export interface MarkdownList {
+  kind: "list";
+  /** The first number of an ordered list. */
+  start?: number;
+  items: MarkdownListItem[];
+}
+
 export type MarkdownBlock =
   | { kind: "code"; lines: string[] }
   | { kind: "heading"; level: number; text: string }
   | { kind: "table"; headers: string[]; rows: string[][] }
   | { kind: "hr" }
-  | { kind: "list"; items: string[] }
+  | MarkdownList
   | { kind: "quote"; text: string }
   | { kind: "paragraph"; text: string };
 
@@ -55,6 +71,50 @@ function tableCells(line: string): string[] {
 function tableSeparator(line: string): boolean {
   const cells = tableCells(line);
   return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/u.test(cell));
+}
+
+const RULE_PATTERN = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/u;
+
+interface ListLine {
+  indent: number;
+  start?: number;
+  text: string;
+}
+
+function listLine(line: string): ListLine | undefined {
+  const match = RULE_PATTERN.test(line) ? null : line.match(/^(\s*)(?:[-+*]|(\d{1,9})[.)])\s+(.+)$/u);
+  if (!match) return undefined;
+  return {
+    indent: (match[1] ?? "").replaceAll("\t", "    ").length,
+    ...(match[2] === undefined ? {} : { start: Number(match[2]) }),
+    text: match[3] ?? "",
+  };
+}
+
+function listItem(text: string): MarkdownListItem {
+  const task = text.match(/^\[([ xX])\]\s+(.+)$/u);
+  return task ? { text: task[2] ?? "", checked: task[1] !== " " } : { text };
+}
+
+/** Nests items by indentation: two or more columns past the enclosing item start a list inside it. */
+function buildLists(lines: ListLine[]): MarkdownList[] {
+  const roots: MarkdownList[] = [];
+  const levels: Array<{ indent: number; lists: MarkdownList[] }> = [];
+  for (const { indent, start, text } of lines) {
+    while (levels.length > 1 && indent < levels.at(-2)!.indent + 2) levels.pop();
+    let level = levels.at(-1);
+    if (!level) levels.push(level = { indent, lists: roots });
+    else if (indent >= level.indent + 2) {
+      const parent = level.lists.at(-1)!.items.at(-1)!;
+      levels.push(level = { indent, lists: parent.lists ??= [] });
+    }
+    let list = level.lists.at(-1);
+    if (!list || (list.start === undefined) !== (start === undefined)) {
+      level.lists.push(list = { kind: "list", ...(start === undefined ? {} : { start }), items: [] });
+    }
+    list.items.push(listItem(text));
+  }
+  return roots;
 }
 
 export function parseInlineTokens(text: string): InlineToken[] {
@@ -117,21 +177,23 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       blocks.push({ kind: "table", headers, rows });
       continue;
     }
-    if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/u.test(line)) {
+    if (RULE_PATTERN.test(line)) {
       blocks.push({ kind: "hr" });
       index += 1;
       continue;
     }
-    const list = line.match(/^\s*(?:[-+*]|\d+[.)])\s+(.+)$/u);
-    if (list) {
-      const items: string[] = [];
+    if (listLine(line)) {
+      const items: ListLine[] = [];
       while (index < lines.length) {
-        const item = (lines[index] ?? "").match(/^\s*(?:[-+*]|\d+[.)])\s+(.+)$/u);
+        // Blank lines between items do not end the list.
+        let next = index;
+        while (next < lines.length && !(lines[next] ?? "").trim()) next += 1;
+        const item = listLine(lines[next] ?? "");
         if (!item) break;
-        items.push(item[1] ?? "");
-        index += 1;
+        items.push(item);
+        index = next + 1;
       }
-      blocks.push({ kind: "list", items });
+      blocks.push(...buildLists(items));
       continue;
     }
     const quote = line.match(/^\s*>\s?(.*)$/u);
@@ -169,11 +231,25 @@ function inlineNode<K extends keyof HTMLElementTagNameMap>(tag: K, text: string)
   return node;
 }
 
+function listNode(list: MarkdownList): HTMLElement {
+  const node = el(list.start === undefined ? "ul" : "ol", undefined, ...list.items.map((item) => {
+    const line = item.checked === undefined ? inlineNode("li", item.text)
+      : el("li", "task-item", el("input", { type: "checkbox", checked: item.checked, disabled: true, attrs: { "aria-label": item.text } }), inlineNode("span", item.text));
+    line.append(...(item.lists ?? []).map(listNode));
+    return line;
+  }));
+  if (list.start !== undefined && list.start !== 1) node.setAttribute("start", String(list.start));
+  return node;
+}
+
 export function defaultRenderMarkdown(container: HTMLElement, markdown: string): void {
   container.replaceChildren();
   for (const block of parseMarkdownBlocks(markdown)) {
     if (block.kind === "code") {
-      container.append(el("pre", undefined, el("code", undefined, block.lines.join("\n"))));
+      const label = translate(document.documentElement.lang as Language, "copyCode");
+      container.append(el("div", "code-block",
+        el("button", { type: "button", className: "code-copy", title: label, attrs: { "aria-label": label }, dataset: { i18nLabel: "copyCode" } }),
+        el("pre", undefined, el("code", undefined, block.lines.join("\n")))));
     } else if (block.kind === "heading") {
       container.append(inlineNode(`h${block.level}` as "h1", block.text));
     } else if (block.kind === "table") {
@@ -184,7 +260,7 @@ export function defaultRenderMarkdown(container: HTMLElement, markdown: string):
     } else if (block.kind === "hr") {
       container.append(el("hr"));
     } else if (block.kind === "list") {
-      container.append(el("ul", undefined, ...block.items.map((item) => inlineNode("li", item))));
+      container.append(listNode(block));
     } else {
       container.append(inlineNode(block.kind === "quote" ? "blockquote" : "p", block.text));
     }

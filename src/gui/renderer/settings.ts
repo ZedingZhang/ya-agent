@@ -1,9 +1,11 @@
+import type { Theme } from "../controller";
 import type { SettingsUpdate } from "../shared";
 import { element, getBridge } from "./dom";
 import { clearImages, renderImages, renderWorkspaceLabel, visionEnabled } from "./files";
 import { interpolate } from "./i18n";
 import { t, type RendererStore, type SettingsField } from "./state";
 import { reportTaskError, setStatus } from "./status";
+import { syncTaskMode, taskMode } from "./task-mode";
 import { refreshStorage, renderStorage } from "./storage";
 import type { AppState, Language, SettingsTab, WorkspaceModelSelection } from "./types";
 
@@ -17,6 +19,7 @@ export function renderShortcutsPlatform(store: RendererStore): void {
   document.querySelectorAll<HTMLElement>("[data-shortcut-mod]").forEach((node) => {
     node.textContent = mod;
   });
+  element("new-bot-shortcut").textContent = store.state.platform === "darwin" ? "⌘N" : "Ctrl N";
   element<HTMLSpanElement>("settings-search-shortcut").textContent = store.state.platform === "darwin" ? "⌘F" : "Ctrl+F";
   const osName = store.state.platform === "darwin" ? "macOS" : store.state.platform === "win32" ? "Windows" : store.state.platform;
   element<HTMLSpanElement>("about-platform").textContent = `Electron · ${osName}`;
@@ -114,37 +117,32 @@ export function renderAccount(store: RendererStore): void {
 
 /** Shows a bot again without resetting the options chosen for the next task. */
 export function keepTaskOptions(store: RendererStore, render: () => void): void {
-  const boxes = ["local-enabled", "exec-enabled", "plan-enabled"].map((id) => element<HTMLInputElement>(id));
-  const checked = boxes.map((box) => box.checked);
+  const mode = element<HTMLSelectElement>("task-mode");
+  const value = mode.value;
   render();
-  boxes.forEach((box, index) => { box.checked = checked[index]!; });
+  mode.value = value;
   syncWorkspaceControls(store);
 }
 
 export function syncWorkspaceControls(store: RendererStore): void {
   const running = document.body.classList.contains("task-running");
-  element<HTMLButtonElement>("send-button").disabled = running || store.workspaceModelSaving || store.navigationPending;
+  const send = element<HTMLButtonElement>("send-button");
+  // While a task runs, the button queues the next message.
+  send.disabled = store.workspaceModelSaving || store.navigationPending;
+  send.dataset.i18nLabel = running ? "queueSend" : "send";
+  send.title = t(store, running ? "queueSend" : "send");
+  send.setAttribute("aria-label", send.title);
   element<HTMLSelectElement>("task-model").disabled = running || store.workspaceModelSaving || store.navigationPending;
   element<HTMLSelectElement>("task-reasoning").disabled = running || store.workspaceModelSaving || store.navigationPending;
-  const local = element<HTMLInputElement>("local-enabled");
   renderWorkspaceLabel(store);
   if (!store.state.validWorkspace) {
-    local.checked = false;
     store.currentDirectory = ".";
     element<HTMLElement>("file-location").textContent = ".";
     element<HTMLElement>("file-list").textContent = store.state.workspace ? t(store, "folderMissing") : "";
   }
-  local.disabled = running || store.navigationPending || !store.state.validWorkspace;
-  // Commands are opt-in per task and only run inside the granted folder.
-  const exec = element<HTMLInputElement>("exec-enabled");
-  const plan = element<HTMLInputElement>("plan-enabled");
-  if (!local.checked) plan.checked = false;
-  plan.disabled = local.disabled || !local.checked;
-  if (!local.checked || plan.checked) exec.checked = false;
-  exec.disabled = plan.disabled || plan.checked;
-  // The options are in a closed menu, so the message box shows that plan mode is on.
-  element<HTMLTextAreaElement>("task-input").placeholder = interpolate(t(store, plan.checked ? "planPlaceholder" : "taskPlaceholder"),
-    { name: store.currentBot?.title ?? "Ya" });
+  syncTaskMode(store, running || store.navigationPending);
+  const placeholder = running ? "queuePlaceholder" : taskMode() === "plan" ? "planPlaceholder" : "taskPlaceholder";
+  element<HTMLTextAreaElement>("task-input").placeholder = interpolate(t(store, placeholder), { name: store.currentBot?.title ?? "Ya" });
   element<HTMLButtonElement>("undo-changes").disabled = running || store.navigationPending || !store.state.validWorkspace;
   element<HTMLSelectElement>("web-mode").disabled = running;
   renderAccount(store);
@@ -160,6 +158,7 @@ export function fillSettings(store: RendererStore): void {
   fillWorkspaceModelSelection(store);
   const pending = store.pendingSettingsEdits;
   if (!pending.has("language")) element<HTMLSelectElement>("setting-language").value = store.state.language;
+  if (!pending.has("theme")) element<HTMLSelectElement>("setting-theme").value = store.state.theme;
   if (!pending.has("thinkingEnabled")) element<HTMLInputElement>("setting-thinking").checked = store.state.config.thinkingEnabled;
   if (!pending.has("stream")) element<HTMLInputElement>("setting-stream").checked = store.state.stream;
   const hideKeychain = store.state.platform !== "darwin";
@@ -235,6 +234,8 @@ function captureSettingsEdit(field: SettingsField): Partial<SettingsUpdate> {
   switch (field) {
     case "language":
       return { language: element<HTMLSelectElement>("setting-language").value as Language };
+    case "theme":
+      return { theme: element<HTMLSelectElement>("setting-theme").value as Theme };
     case "thinkingEnabled":
       return { thinkingEnabled: element<HTMLInputElement>("setting-thinking").checked };
     case "stream":

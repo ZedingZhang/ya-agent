@@ -22,8 +22,8 @@ export function persistSessions(store: RendererStore, bot = store.currentBot, tu
   store.sessionSaveTimer = undefined;
   markChanged(store, bot, turn);
   try {
-    const bots = Array.from(store.dirtyHistory, ([{ id, title, instructions, updatedAt, draft, activities }, turns]) => ({
-      profile: { id, title, instructions, updatedAt, draft, activities }, turns: [...turns],
+    const bots = Array.from(store.dirtyHistory, ([{ id, title, instructions, updatedAt, draft, activities, pinned }, turns]) => ({
+      profile: { id, title, instructions, updatedAt, draft, activities, ...(pinned ? { pinned } : {}) }, turns: [...turns],
     }));
     if (getBridge().saveBotHistory({
       activeId: store.currentBot.id, sidebarCollapsed: document.body.classList.contains("sidebar-collapsed"), bots,

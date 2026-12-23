@@ -8,7 +8,7 @@ import {
   runCommand, validateCommand, type CommandResult,
 } from "./commands";
 import { textRevision } from "./edits";
-import { createFileChange } from "./file-diff";
+import { createFileChange, MAX_FILE_DIFF_CHARS } from "./file-diff";
 import { expandHome } from "./fs-utils";
 import { errorMessage } from "./guards";
 import {
@@ -522,7 +522,8 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       return this.folder(arguments_.path).write(this.scopedPath(path), content, (prior, resolved, newFolder) => {
         path = this.approvalPath(resolved);
         return this.confirmed(prior === undefined
-          ? { operation: "write", paths: [path], summary: `Create text file: ${path}${newFolder ? `\nCreate missing folder: ${newFolder}` : ""}` }
+          ? { operation: "write", paths: [path], summary: `Create text file: ${path}${newFolder ? `\nCreate missing folder: ${newFolder}` : ""}`,
+            diff: limitedDiff(path, undefined, content), newFile: true, ...(newFolder ? { newFolder } : {}) }
           : { operation: "write", paths: [path], summary: `Replace text file: ${path}`, diff: limitedDiff(path, prior, content) });
       }, this.options.signal);
     });
@@ -654,9 +655,10 @@ function commandAuditWarning(status: CommandResult["status"], auditError: string
   }
 }
 
-function limitedDiff(path: string, previous: string, next: string): string {
-  const patch = createTwoFilesPatch(path, path, previous, next, "", "", { context: 3 });
+function limitedDiff(path: string, previous: string | undefined, next: string): string {
+  const patch = createTwoFilesPatch(previous === undefined ? "/dev/null" : path, path, previous ?? "", next, "", "", { context: 3 });
   const lines = patch.split(/(?<=\n)/u);
-  if (lines.length <= MAX_DIFF_LINES) return patch;
-  return `${lines.slice(0, MAX_DIFF_LINES).join("")}... diff truncated ...\n`;
+  if (lines.length <= MAX_DIFF_LINES && patch.length <= MAX_FILE_DIFF_CHARS) return patch;
+  const shown = lines.slice(0, MAX_DIFF_LINES).join("").slice(0, MAX_FILE_DIFF_CHARS);
+  return `${shown}${shown.endsWith("\n") ? "" : "\n"}... diff truncated ...\n`;
 }

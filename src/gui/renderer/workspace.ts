@@ -2,7 +2,11 @@ import { BOT_PAGE_SIZE } from "../transcript";
 import type { ApprovalDecision } from "../../local-tools";
 import { renderMarkdown } from "./answer-view";
 import { clearPendingAction, decideLocalAction, renderActivities, renderPendingAction, renderPendingMutation } from "./approvals";
+import { renderBotList } from "./bot-list";
 import { botChanges, fileChangeCard, renderChanges } from "./diff-view";
+import {
+  clearMcpServers, queueComposer, queueMessage, renderMcpServers, renderQueue, resizeTaskInput, returnToComposer, saveDraft, selectedMcpServers, type QueuedMessage,
+} from "./composer";
 import { el, element, errorText, getBridge } from "./dom";
 import { checkSelectedFolder, chooseImages, clearImages, renderFiles, renderImages, renderWorkspaceLabel, updateFolderAccess, visionEnabled } from "./files";
 import { interpolate } from "./i18n";
@@ -14,7 +18,16 @@ import {
   updateAboutVersionLabel, updateApiKeyToggleLabel,
 } from "./settings";
 import { clearSettingsSearch, renderSettingsSearch } from "./settings-search";
+import { renderRunStatus, showRunStatus } from "./run-status";
 import { t, type RendererStore } from "./state";
+import { restoreTaskMode, taskMode } from "./task-mode";
+import { renderTurnActions, type ResendActions } from "./turn-actions";
+import { inputTokens, outputTokens } from "../../tokens";
+import { followTimeline, scrollTimelineToEnd } from "./timeline-scroll";
+import { activityStep } from "./turn-steps";
+import {
+  changeStep, commandCard, flushNarration, recordOutcome, renderCommand as renderTurnCommand, renderFinishedTurn, settleAnswer, translateFinishedTurns,
+} from "./turn-view";
 import { hideSettingsFeedback, reportTaskError, setStatus } from "./status";
 import { deleteSelectedHistory, refreshStorage, renderStorage, storageSelection } from "./storage";
 import type {
@@ -22,41 +35,6 @@ import type {
   ImageDetail, RendererTaskOptions, SelectedImage, SettingsTab,
   ShellCommandEvent, WebMode, WorkspaceModelSelection,
 } from "./types";
-
-export function scrollTimelineToEnd(): void {
-  const timeline = element<HTMLDivElement>("timeline");
-  timeline.scrollTop = timeline.scrollHeight;
-}
-
-
-export function resizeTaskInput(): void {
-  const input = element<HTMLTextAreaElement>("task-input");
-  input.style.height = "auto";
-  input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
-}
-
-function mcpCheckboxes(): HTMLInputElement[] {
-  return [...element("mcp-control").querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
-}
-
-function selectedMcpServers(): string[] {
-  return mcpCheckboxes().filter((input) => input.checked).map((input) => input.value);
-}
-
-// MCP servers are chosen per message, like a one-off attachment.
-function clearMcpServers(): void {
-  for (const input of mcpCheckboxes()) input.checked = false;
-}
-
-function renderMcpServers(store: RendererStore): void {
-  const control = element("mcp-control");
-  const selected = new Set(selectedMcpServers());
-  const servers = store.state.mcpServers ?? [];
-  const error = store.state.mcpConfigError;
-  control.hidden = !servers.length && !error;
-  control.replaceChildren(...(error ? [el("span", { textContent: `MCP: ${error}` })] : servers.map((name) => el("label", "check",
-    el("input", { type: "checkbox", value: name, checked: selected.has(name) }), el("span", { textContent: `MCP · ${name}` })))));
-}
 
 export function createWorkspaceActions(store: RendererStore) {
   const syncControls = (): void => syncWorkspaceControls(store);
@@ -70,27 +48,22 @@ export function createWorkspaceActions(store: RendererStore) {
   const renderPageTitle = (): void => {
     const page = document.querySelector<HTMLButtonElement>(".tab.active")?.dataset.page;
     syncControls();
+    const shown = store.peekBot ?? store.currentBot;
     element<HTMLElement>("welcome-hint").textContent = store.currentBot?.instructions || t(store, "welcomeHint");
     element<HTMLHeadingElement>("page-title").textContent = page === "settings" ? t(store, "settings")
-      : page === "memory" ? t(store, "memory") : store.currentBot?.title ?? "Ya";
+      : page === "memory" ? t(store, "memory") : shown?.title ?? "Ya";
+  };
+
+  const togglePin = (bot: DesktopBot): void => {
+    bot.pinned = !bot.pinned;
+    renderNavigation();
+    document.querySelector<HTMLElement>(`[data-bot-id="${CSS.escape(bot.id)}"] + .bot-pin`)?.focus({ preventScroll: true });
+    persistSessions(store, bot);
   };
 
   const renderNavigation = (): void => {
-    const list = element<HTMLDivElement>("bot-list");
-    list.replaceChildren();
+    renderBotList(store, (bot) => void selectBot(bot), togglePin);
     const disabled = store.navigationPending || document.body.classList.contains("task-running");
-    for (const bot of [...store.bots].sort((a, b) => b.updatedAt - a.updatedAt)) {
-      const active = bot.id === store.currentBot?.id;
-      list.append(el("button", {
-        type: "button",
-        className: active ? "bot-button active" : "bot-button",
-        disabled,
-        title: bot.title,
-        attrs: active ? { "aria-current": "true" } : undefined,
-        dataset: { botId: bot.id },
-        onClick: () => void selectBot(bot),
-      }, el("span", undefined, bot.title), bot.turnCount > 0 && el("span", "bot-count", String(bot.turnCount))));
-    }
     for (const id of ["older-turns", "edit-bot", "new-bot", "choose-workspace", "revoke-folder"]) {
       element<HTMLButtonElement>(id).disabled = disabled;
     }
@@ -103,57 +76,67 @@ export function createWorkspaceActions(store: RendererStore) {
     renderImages(store);
   };
 
-  const appendTask = (task: string, images: SelectedImage[], scroll = true): HTMLElement => {
-    const timeline = element<HTMLDivElement>("timeline");
+  const appendTask = (task: string, images: SelectedImage[]): HTMLElement => {
     setTimelineEmpty(false);
+    const answer = appendTurn(element("timeline"), task, images);
+    scrollTimelineToEnd();
+    return answer;
+  };
+
+  const appendTurn = (timeline: HTMLElement, task: string, images: SelectedImage[]): HTMLElement => {
     const prompt = el("div", "prompt-bubble",
       el("div", undefined, task),
       images.length > 0 && el("div", "prompt-images", ...images.map((image) => el("span", "prompt-image", `▧ ${image.name}`))),
     );
     const answer = el("div", { className: "answer-card prose busy-answer", attrs: { "aria-live": "polite" } }, t(store, "working"));
     timeline.append(el("article", "turn", prompt, answer));
-    if (scroll) scrollTimelineToEnd();
     return answer;
   };
 
-  const renderCommand = (event: ShellCommandEvent, scroll = true): void => {
-    if (store.activeTurn) {
-      if (event.type === "start") store.activeTurn.commands.push({ id: event.id, command: event.command, cwd: event.cwd, stdout: "", stderr: "" });
-      else {
-        const command = store.activeTurn.commands.find((item) => item.id === event.id);
-        if (command && event.type === "output") command[event.stream] = `${command[event.stream]}${event.text}`.slice(-65_536);
-        if (command && event.type === "finish") {
-          command.result = event.result;
-          command.stdout = "";
-          command.stderr = "";
-        }
-      }
-      scheduleSessionSave(store);
-    }
-    if (event.type === "start") {
-      if (!store.activeAnswer) return;
-      const summary = el("summary", undefined, `${event.command} · ${event.cwd} · ${t(store, "working")}`);
-      const stdout = el("pre");
-      const stderr = el("pre", "command-stderr");
-      store.activeAnswer.parentElement?.append(el("details", { className: "command-run", open: true }, summary, stdout, stderr));
-      store.commandLogs.set(event.id, { summary, stdout, stderr, command: event.command, cwd: event.cwd });
-      if (store.activeTurn) setStatus(store, t(store, "working"), "busy");
+  const renderCommand = (event: ShellCommandEvent): void => {
+    renderTurnCommand(store, event);
+    if (!store.activeTurn) return;
+    scheduleSessionSave(store);
+    if (event.type === "start" && store.activeAnswer) setStatus(store, t(store, "working"), "busy");
+  };
+
+  const showChanges = (): void => setDrawer("changes");
+
+  const resend: ResendActions = {
+    retry: (turn) => {
+      const message = { task: turn.task, mcpServers: selectedMcpServers() };
+      clearMcpServers();
+      void runTask(message);
+    },
+    edit: (turn) => {
+      returnToComposer(store, [{ task: turn.task, mcpServers: [] }]);
+      element<HTMLTextAreaElement>("task-input").focus();
+      if (turn.images.length) setStatus(store, t(store, "imagesAgain"));
+    },
+  };
+
+  const renderTurn = (timeline: HTMLElement, turn: ConversationTurn, readOnly = false): void => {
+    const answer = appendTurn(timeline, turn.task, turn.images);
+    const article = answer.parentElement!;
+    if (turn.turnId) article.dataset.turnId = turn.turnId;
+    renderPendingMutation(store, turn, article);
+    answer.classList.remove("busy-answer");
+    if (turn.status === "error") {
+      answer.textContent = turn.answer;
+      answer.classList.add("error-copy");
     } else {
-      const log = store.commandLogs.get(event.id);
-      if (!log) return;
-      if (event.type === "output") {
-        const output = log[event.stream];
-        output.textContent = `${output.textContent ?? ""}${event.text}`.slice(-65_536);
-      } else {
-        const result = event.result;
-        log.summary.textContent = `${log.command} · ${log.cwd} · ${t(store, result.status)} (exit ${result.exitCode ?? "—"}, ${(result.durationMs / 1_000).toFixed(1)}s)`;
-        log.summary.classList.toggle("error-copy", result.status !== "success");
-        const note = result.stdoutTruncated || result.stderrTruncated ? `${t(store, "truncated")}\n` : "";
-        log.stdout.textContent = `${note}${result.stdout}`;
-        log.stderr.textContent = [result.stderr, result.error].filter(Boolean).join("\n");
-      }
+      renderMarkdown(answer, turn.answer);
     }
-    if (scroll) scrollTimelineToEnd();
+    if (turn.partial || turn.status === "interrupted") {
+      answer.append(el("p", "warning", t(store, turn.status === "interrupted" ? "interrupted" : "partial")));
+    }
+    if (turn.steps) renderFinishedTurn(store, turn, answer, readOnly ? undefined : showChanges);
+    else {
+      // An earlier version saved no order: commands first, then changes.
+      article.append(...turn.commands.map((command) => commandCard(store, command)),
+        ...(turn.changes ?? []).map((change) => fileChangeCard(store, change, true)));
+    }
+    renderTurnActions(store, turn, article, readOnly ? undefined : resend);
   };
 
   const renderBot = (): void => {
@@ -161,39 +144,12 @@ export function createWorkspaceActions(store: RendererStore) {
     timeline.querySelectorAll(".turn").forEach((turn) => turn.remove());
     store.commandLogs.clear();
     element("older-turns").hidden = store.currentBot.before === undefined;
-    for (const turn of store.currentBot.turns) {
-      const answer = appendTask(turn.task, turn.images, false);
-      if (turn.turnId) answer.parentElement!.dataset.turnId = turn.turnId;
-      renderPendingMutation(store, turn, answer.parentElement!);
-      answer.classList.remove("busy-answer");
-      if (turn.status === "error") {
-        answer.textContent = turn.answer;
-        answer.classList.add("error-copy");
-      } else {
-        renderMarkdown(answer, turn.answer);
-      }
-      if (turn.partial || turn.status === "interrupted") {
-        answer.append(el("p", "warning", t(store, turn.status === "interrupted" ? "interrupted" : "partial")));
-      }
-      store.activeAnswer = answer;
-      for (const command of turn.commands) {
-        renderCommand({ type: "start", id: command.id, command: command.command, cwd: command.cwd }, false);
-        if (command.result) renderCommand({ type: "finish", id: command.id, result: command.result }, false);
-        else {
-          renderCommand({ type: "output", id: command.id, stream: "stdout", text: command.stdout }, false);
-          renderCommand({ type: "output", id: command.id, stream: "stderr", text: command.stderr }, false);
-        }
-      }
-      for (const change of turn.changes ?? []) answer.parentElement?.append(fileChangeCard(store, change, true));
-      store.activeAnswer = undefined;
-    }
+    for (const turn of store.currentBot.turns) renderTurn(timeline, turn);
     setTimelineEmpty(store.currentBot.turns.length === 0);
-    scrollTimelineToEnd();
+    scrollTimelineToEnd("instant");
     element<HTMLTextAreaElement>("task-input").value = store.currentBot.draft;
     resizeTaskInput();
-    element<HTMLInputElement>("local-enabled").checked = Boolean(store.state.validWorkspace);
-    element<HTMLInputElement>("exec-enabled").checked = false;
-    element<HTMLInputElement>("plan-enabled").checked = false;
+    restoreTaskMode(store);
     store.activities = store.currentBot.activities;
     store.pendingAction = undefined;
     renderActivities(store);
@@ -225,6 +181,7 @@ export function createWorkspaceActions(store: RendererStore) {
     if (page === "settings" && !currentlySettings) {
       store.lastNonSettingsPage = element("page-memory").classList.contains("active") ? "memory" : "workspace";
     }
+    document.body.dataset.page = page;
     document.body.classList.toggle("settings-open", page === "settings");
     document.querySelectorAll<HTMLElement>(".page").forEach((node) => node.classList.toggle("active", node.id === `page-${page}`));
     document.querySelectorAll<HTMLButtonElement>(".tab").forEach((node) => {
@@ -235,6 +192,8 @@ export function createWorkspaceActions(store: RendererStore) {
     });
     element<HTMLDivElement>("workspace-actions").hidden = page !== "workspace";
     renderPageTitle();
+    // A hidden timeline cannot scroll: catch up with what arrived meanwhile.
+    if (page === "workspace") followTimeline("instant");
     if (page === "memory") void refreshMemory(store);
     if (page === "settings") {
       hideSettingsFeedback(store);
@@ -257,8 +216,73 @@ export function createWorkspaceActions(store: RendererStore) {
     element<HTMLButtonElement>("settings-tab").focus({ preventScroll: true });
   };
 
+  /* While a task runs, its bot stays selected: another bot's conversation is only shown over it. */
+
+  let peekRequest = 0;
+
+  const renderPeek = (bot: DesktopBot): void => {
+    const timeline = element<HTMLDivElement>("peek-timeline");
+    element("peek-note").textContent = interpolate(t(store, "peekNote"), { name: store.currentBot.title });
+    element("peek-back").textContent = interpolate(t(store, "peekBack"), { name: store.currentBot.title });
+    timeline.replaceChildren();
+    if (bot.before !== undefined) {
+      timeline.append(el("button", { type: "button", className: "small-button", onClick: () => void showOlder() }, t(store, "olderTurns")));
+    }
+    if (!bot.turns.length) timeline.append(el("p", "muted", t(store, "peekEmpty")));
+    for (const turn of bot.turns) renderTurn(timeline, turn, true);
+    const showOlder = async (): Promise<void> => {
+      const fromBottom = timeline.scrollHeight - timeline.scrollTop;
+      try {
+        await loadBotPage(bot, bot.before);
+        if (store.peekBot !== bot) return;
+        renderPeek(bot);
+        timeline.scrollTo({ top: timeline.scrollHeight - fromBottom, behavior: "instant" });
+      } catch (error) { reportTaskError(store, error); }
+    };
+  };
+
+  const closePeek = (): void => {
+    ++peekRequest;
+    if (!store.peekBot) return;
+    store.peekBot = undefined;
+    document.body.classList.remove("peeking");
+    element("peek").hidden = true;
+    element("peek-timeline").replaceChildren();
+    renderNavigation();
+    renderPageTitle();
+    followTimeline("instant");
+  };
+
+  const openPeek = async (bot: DesktopBot): Promise<void> => {
+    const request = ++peekRequest;
+    try {
+      if (!bot.turns.length && bot.turnCount > 0) await loadBotPage(bot);
+    } catch (error) {
+      reportTaskError(store, error);
+      return;
+    }
+    // Another click, an approval, or the end of the task can come first.
+    if (request !== peekRequest) return;
+    if (!document.body.classList.contains("task-running")) return selectBot(bot);
+    store.peekBot = bot;
+    setDrawer(undefined);
+    document.body.classList.add("peeking");
+    element("peek").hidden = false;
+    switchPage("workspace");
+    renderPeek(bot);
+    renderNavigation();
+    const timeline = element("peek-timeline");
+    timeline.scrollTo({ top: timeline.scrollHeight, behavior: "instant" });
+  };
+
   const selectBot = async (bot: DesktopBot): Promise<void> => {
-    if (store.navigationPending || store.deletingHistory || document.body.classList.contains("task-running")) return;
+    if (store.navigationPending || store.deletingHistory) return;
+    if (document.body.classList.contains("task-running")) {
+      if (bot !== store.currentBot) return openPeek(bot);
+      closePeek();
+      switchPage("workspace");
+      return;
+    }
     store.currentBot.draft = element<HTMLTextAreaElement>("task-input").value;
     if (!persistSessions(store)) return;
     setNavigationPending(true);
@@ -326,46 +350,77 @@ export function createWorkspaceActions(store: RendererStore) {
   };
 
   const setRunning = (running: boolean): void => {
-    element<HTMLTextAreaElement>("task-input").disabled = running;
     document.body.classList.toggle("task-running", running);
     element<HTMLButtonElement>("stop-button").hidden = !running;
     element<HTMLButtonElement>("stop-button").disabled = false;
+    showRunStatus(store, running);
     syncControls();
     renderImages(store);
     renderNavigation();
     if (element("page-settings").classList.contains("active")) void refreshStorage(store);
   };
 
-  const runTask = async (): Promise<void> => {
-    if (document.body.classList.contains("task-running") || store.workspaceModelSaving || store.navigationPending || store.deletingHistory) return;
-    const input = element<HTMLTextAreaElement>("task-input");
-    const taskImages = [...store.selectedImages];
-    const task = input.value.trim() || (taskImages.length > 0 ? t(store, "defaultVisionTask") : "");
-    if (!task) {
-      input.focus();
+  /** Sends the composer's text or the given message, then the messages queued meanwhile. While a task runs, queues it. */
+  const runTask = async (message?: QueuedMessage): Promise<void> => {
+    if (document.body.classList.contains("task-running")) {
+      if (message) queueMessage(store, message);
+      else queueComposer(store);
       return;
     }
-    const local = element<HTMLInputElement>("local-enabled").checked;
+    if (store.workspaceModelSaving || store.navigationPending || store.deletingHistory) return;
+    let queued: QueuedMessage | undefined;
+    let outcome = await sendTask(message);
+    while (outcome === "complete" && store.queue.length) {
+      queued = store.queue.shift()!;
+      renderQueue(store);
+      outcome = await sendTask(queued);
+    }
+    // After a failure or Stop, the next step is the user's decision.
+    const unsent = [...(queued && outcome === "unsent" ? [queued] : []), ...store.queue];
+    if (unsent.length) {
+      store.queue = [];
+      renderQueue(store);
+      returnToComposer(store, unsent);
+    }
+    const peeked = store.peekBot;
+    closePeek();
+    if (peeked) await selectBot(peeked);
+  };
+
+  /** "unsent": the main process did not accept the task, so there is no turn for it. */
+  const sendTask = async (message?: QueuedMessage): Promise<"complete" | "failed" | "unsent"> => {
+    const input = element<HTMLTextAreaElement>("task-input");
+    const taskImages = message ? [] : [...store.selectedImages];
+    const task = message?.task ?? (input.value.trim() || (taskImages.length > 0 ? t(store, "defaultVisionTask") : ""));
+    if (!task) {
+      input.focus();
+      return "unsent";
+    }
+    const mode = taskMode();
+    const local = mode !== "off";
     const folderGrantVersion = local ? store.displayedGrantVersion : undefined;
-    const exec = local && element<HTMLInputElement>("exec-enabled").checked;
-    const plan = local && element<HTMLInputElement>("plan-enabled").checked;
-    const mcpServers = selectedMcpServers();
+    const exec = mode === "exec";
+    const plan = mode === "plan";
+    const mcpServers = message?.mcpServers ?? selectedMcpServers();
     const webMode = element<HTMLSelectElement>("web-mode").value as WebMode;
     if (taskImages.length > 0 && !visionEnabled(store)) {
       setStatus(store, `${t(store, "taskError")}: ${t(store, "visionOnly")}`, "error");
-      return;
+      return "unsent";
     }
-    if (store.dirtyHistory.size && !persistSessions(store)) return;
+    if (store.dirtyHistory.size && !persistSessions(store)) return "unsent";
     // Commit the draft and its attachments only after the main process accepts the task.
     const turnId = crypto.randomUUID();
     const beginTurn = () => {
       if (store.activeTurn && store.activeAnswer) return { turn: store.activeTurn, answer: store.activeAnswer };
-      input.value = "";
-      clearMcpServers();
-      resizeTaskInput();
-      store.currentBot.draft = "";
+      if (!message) {
+        input.value = "";
+        input.readOnly = false;
+        clearMcpServers();
+        resizeTaskInput();
+      }
+      saveDraft(store);
       store.currentBot.updatedAt = Date.now();
-      store.activeTurn = { turnId, createdAt: store.currentBot.updatedAt, task, images: taskImages, answer: "", status: "running", commands: [], changes: [] };
+      store.activeTurn = { turnId, createdAt: store.currentBot.updatedAt, task, images: taskImages, answer: "", status: "running", commands: [], changes: [], steps: [] };
       store.currentBot.turns.push(store.activeTurn);
       store.currentBot.turnCount++;
       store.activeAnswer = appendTask(task, taskImages);
@@ -384,11 +439,15 @@ export function createWorkspaceActions(store: RendererStore) {
       return { turn: store.activeTurn, answer: store.activeAnswer };
     };
     store.onTaskStarted = beginTurn;
+    let outcome: "complete" | "failed" | "unsent" = "unsent";
+    // Until the task is accepted, the composer still holds its text.
+    if (!message) input.readOnly = true;
     setRunning(true);
     try {
       // Keep an uninterrupted workday bounded too. Retain extra pages the user explicitly opened.
       if (!store.currentBot.expandedHistory && store.currentBot.turns.length >= 2 * BOT_PAGE_SIZE) {
         await loadBotPage(store.currentBot);
+        store.currentBot.draft = input.value;
         keepTaskOptions(store, renderBot);
       }
       const options: RendererTaskOptions = {
@@ -419,32 +478,37 @@ export function createWorkspaceActions(store: RendererStore) {
         if (store.drawerPage === "files" && store.state.validWorkspace) void renderFiles(store, syncControls);
         if (store.state.validWorkspace) {
           setStatus(store, interpolate(t(store, "folderChanged"), { folder: store.state.validWorkspace }));
-          return;
+          return outcome;
         }
         if (!window.confirm(t(store, "chatWithoutFolder"))) {
           setStatus(store, t(store, "folderMissing"));
-          return;
+          return outcome;
         }
         result = await getBridge().runTask({ ...options, local: false, exec: false, plan: false, folderGrantVersion: undefined });
         if ("folderAccessChanged" in result) throw new Error("Unexpected folder check for an ordinary chat.");
       }
       const { turn, answer } = beginTurn();
-      turn.answer = result.content;
+      settleAnswer(store, result.content);
       turn.status = "complete";
+      outcome = "complete";
+      const tokens = { input: inputTokens(result.usage), output: outputTokens(result.usage) };
+      if (tokens.input || tokens.output) turn.tokens = tokens;
       answer.classList.remove("busy-answer");
       renderMarkdown(answer, result.content);
       if (store.activePreview) {
         store.activePreview.cancel();
-        scrollTimelineToEnd();
+        followTimeline();
       }
       setStatus(store, t(store, "done"));
     } catch (error) {
       if (!store.activeTurn || !store.activeAnswer) {
         reportTaskError(store, error);
-        return;
+        return outcome;
       }
+      outcome = "failed";
       const turn = store.activeTurn;
       const answer = store.activeAnswer;
+      flushNarration(store);
       store.activePreview?.cancel();
       answer.classList.remove("busy-answer");
       answer.classList.add("error-copy");
@@ -462,14 +526,24 @@ export function createWorkspaceActions(store: RendererStore) {
       clearPendingAction(store);
       store.onTaskStarted = undefined;
       if (store.activeTurn) {
-        store.selectedImages = [];
-        void getBridge().clearImages().catch(() => undefined);
+        store.activeTurn.durationMs = Date.now() - (store.activeTurn.createdAt ?? Date.now());
+        if (store.activeAnswer) {
+          renderFinishedTurn(store, store.activeTurn, store.activeAnswer, showChanges);
+          renderTurnActions(store, store.activeTurn, store.activeAnswer.parentElement!, resend);
+        }
+        followTimeline();
+        if (!message) {
+          store.selectedImages = [];
+          void getBridge().clearImages().catch(() => undefined);
+        }
       }
       persistSessions(store);
       store.activeAnswer = undefined;
       store.activeTurn = undefined;
+      input.readOnly = false;
       setRunning(false);
     }
+    return outcome;
   };
 
   const applyLanguage = (): void => {
@@ -509,8 +583,16 @@ export function createWorkspaceActions(store: RendererStore) {
     const changes = new Map(botChanges(store).map((change) => [change.id, change]));
     document.querySelectorAll<HTMLDetailsElement>(".turn .file-change").forEach((card) => {
       const change = changes.get(card.dataset.changeId ?? "");
-      if (change) card.replaceWith(fileChangeCard(store, change, card.open));
+      if (change) card.replaceWith((card.closest(".steps") ? changeStep : fileChangeCard)(store, change, card.open));
     });
+    translateFinishedTurns(store);
+    for (const article of element("timeline").querySelectorAll<HTMLElement>(".turn")) {
+      const turn = store.currentBot.turns.find((item) => item.turnId !== undefined && item.turnId === article.dataset.turnId);
+      if (turn && turn !== store.activeTurn) renderTurnActions(store, turn, article, resend);
+    }
+    if (store.peekBot) renderPeek(store.peekBot);
+    renderQueue(store);
+    renderRunStatus(store);
     renderPendingAction(store);
     renderImages(store);
     renderNavigation();
@@ -528,12 +610,14 @@ export function createWorkspaceActions(store: RendererStore) {
     if (!turn) return;
     const container = bot === store.currentBot ? Array.from(document.querySelectorAll<HTMLElement>(".turn"))
       .find((item) => item.dataset.turnId === turn.turnId) : undefined;
+    const answer = container?.querySelector<HTMLElement>(":scope > .answer-card") ?? undefined;
     const event = outcome.event;
     if (event.type === "file-change") {
       if (!turn.changes.some((change) => change.id === event.change.id)) {
         turn.changes.push(event.change);
+        recordOutcome(store, turn, { kind: "change", id: event.change.id }, answer, showChanges);
         if (container) {
-          container.append(fileChangeCard(store, event.change, true));
+          if (!turn.steps) container.append(fileChangeCard(store, event.change, true));
           renderChanges(store);
           void renderFiles(store, syncControls);
         }
@@ -543,6 +627,8 @@ export function createWorkspaceActions(store: RendererStore) {
       if (!history.some((activity) => activity.id === outcome.id)) {
         const activity = { ...event.activity, id: outcome.id };
         history.push(activity);
+        const step = activityStep(activity);
+        if (step) recordOutcome(store, turn, step, answer, showChanges);
         if (container) renderPendingMutation(store, turn, container);
         if (archived?.latest || turn === bot.turns.at(-1)) {
           bot.activities.push(activity);
@@ -564,6 +650,7 @@ export function createWorkspaceActions(store: RendererStore) {
     applyLanguage,
     botChanges: () => botChanges(store),
     chooseImages: () => chooseImages(store),
+    closePeek,
     clearPendingAction: (expired?: boolean) => clearPendingAction(store, expired),
     closeSettings,
     decideLocalAction: (approved: ApprovalDecision) => decideLocalAction(store, approved),

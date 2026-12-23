@@ -17,6 +17,13 @@ export interface ConversationCommand {
   result?: CommandResult;
 }
 
+/** One thing that happened during a turn. Commands and changes are kept in their own lists. */
+export type TurnStep =
+  | { kind: "text"; text: string }
+  | { kind: "read"; paths: string[] }
+  | { kind: "command" | "change"; id: string }
+  | { kind: "action"; operation: LocalActivity["operation"]; paths: string[]; status: "success" | "denied" | "error" };
+
 export interface ConversationTurn {
   createdAt?: number;
   turnId?: string;
@@ -30,6 +37,11 @@ export interface ConversationTurn {
   partial?: boolean;
   commands: ConversationCommand[];
   changes: FileChange[];
+  /** What happened before the answer, in order. Missing on turns that an earlier version saved. */
+  steps?: TurnStep[];
+  durationMs?: number;
+  /** What the provider counted for the whole turn. */
+  tokens?: { input: number; output: number };
 }
 
 export interface BotMetadata {
@@ -39,6 +51,7 @@ export interface BotMetadata {
   updatedAt: number;
   draft: string;
   activities: CommittedActivity[];
+  pinned?: boolean;
 }
 
 export interface BotIndex {
@@ -94,6 +107,18 @@ export function validSavedFileChange(value: unknown): value is FileChange {
   return lines <= 2_000 && characters <= 128 * 1_024;
 }
 
+function validSavedStep(value: unknown): value is TurnStep {
+  if (!isRecord(value)) return false;
+  const paths = Array.isArray(value.paths) && value.paths.every((path) => typeof path === "string");
+  switch (value.kind) {
+    case "text": return typeof value.text === "string";
+    case "read": return paths;
+    case "command": case "change": return typeof value.id === "string";
+    case "action": return paths && typeof value.operation === "string" && ["success", "denied", "error"].includes(String(value.status));
+    default: return false;
+  }
+}
+
 export function savedActivities(value: unknown): CommittedActivity[] {
   return Array.isArray(value) ? value.filter((activity): activity is CommittedActivity =>
     isRecord(activity) && typeof activity.operation === "string" && typeof activity.status === "string"
@@ -120,5 +145,9 @@ export function readSavedTurn(turn: unknown): ConversationTurn | undefined {
     partial: turn.partial === true,
     commands: Array.isArray(turn.commands) ? turn.commands.filter(validSavedCommand) : [],
     changes: Array.isArray(turn.changes) ? turn.changes.filter(validSavedFileChange) : [],
+    ...(Array.isArray(turn.steps) ? { steps: turn.steps.filter(validSavedStep) } : {}),
+    ...(typeof turn.durationMs === "number" && Number.isFinite(turn.durationMs) ? { durationMs: turn.durationMs } : {}),
+    ...(isRecord(turn.tokens) && Number.isSafeInteger(turn.tokens.input) && Number.isSafeInteger(turn.tokens.output)
+      ? { tokens: { input: Number(turn.tokens.input), output: Number(turn.tokens.output) } } : {}),
   };
 }

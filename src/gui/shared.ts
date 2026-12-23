@@ -7,7 +7,7 @@ import type { RunResult } from "../orchestrator";
 import type { TodoItem } from "../todos";
 import type { BotIndex, BotPage, ConversationTurn, HistoryUpdate } from "./transcript";
 import type { BotProfile, ConversationMessage, ImageDetail, SubagentProgress, WebMode } from "../types";
-import type { Language } from "./controller";
+import type { Language, Theme } from "./controller";
 
 export interface SerializedConfig {
   model: ModelId;
@@ -21,6 +21,7 @@ export interface AppState {
   version: string;
   platform: NodeJS.Platform;
   language: Language;
+  theme: Theme;
   workspace?: string;
   validWorkspace?: string;
   folderSessionOnly?: boolean;
@@ -53,6 +54,8 @@ export type WorkspaceModelSelection =
 
 export interface SettingsUpdate {
   language: Language;
+  /** Unchanged when missing. */
+  theme?: Theme;
   stream: boolean;
   thinkingEnabled: boolean;
   apiKey?: string;

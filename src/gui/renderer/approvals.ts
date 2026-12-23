@@ -1,10 +1,14 @@
 import { stripTerminalControls } from "../../terminal";
+import { diffDisplayLines, diffRow, patchHunks } from "./diff-view";
 import { el, element, getBridge } from "./dom";
-import { interpolate, translate } from "./i18n";
+import { interpolate, translate, type TextKey } from "./i18n";
 import { persistSessions } from "./sessions";
 import { t, type RendererStore } from "./state";
 import { reportTaskError } from "./status";
+import { followTimeline } from "./timeline-scroll";
+import { renderWaitingStep } from "./turn-view";
 import type { ApprovalDecision } from "../../local-tools";
+import type { ApprovalAction } from "../shared";
 import type { ConversationTurn, Language, LocalActivity } from "./types";
 
 export function formatActivityAuditWarning(activity: LocalActivity, language?: Language): string | undefined {
@@ -36,29 +40,75 @@ export function renderActivities(store: RendererStore): void {
   }
 }
 
+function actionTitle({ operation, newFile }: ApprovalAction): TextKey {
+  switch (operation) {
+    case "ask": return "botQuestion";
+    case "memory": return "approveMemory";
+    case "mcp": return "approveMcp";
+    case "run": return "approveRun";
+    case "move": return "approveMove";
+    case "mkdir": return "approveFolder";
+    default: return newFile ? "approveNewFile" : "approveChange";
+  }
+}
+
+/** A change to a file is shown like an applied one; any other preview, such as MCP arguments, stays plain text. */
+function renderActionPreview(store: RendererStore, action: ApprovalAction): void {
+  const preview = element<HTMLDivElement>("action-diff");
+  const stats = element<HTMLSpanElement>("action-stats");
+  const changesText = action.operation === "write" || action.operation === "edit";
+  const { hunks, truncated } = patchHunks(changesText ? action.diff ?? "" : "");
+  preview.hidden = !action.diff;
+  stats.replaceChildren();
+  if (hunks.length === 0) {
+    preview.replaceChildren(changesText
+      ? el("p", "diff-notice", t(store, action.newFile ? "emptyNewFile" : "noTextChanges"))
+      : el("pre", undefined, action.diff ?? ""));
+    return;
+  }
+  // Line numbers already place a single hunk.
+  const rows = diffDisplayLines({ hunks }, store.state?.language).slice(hunks.length === 1 ? 1 : 0);
+  preview.replaceChildren(el("div", {
+    className: "diff-lines",
+    tabIndex: 0,
+    attrs: { role: "region", "aria-label": `${t(store, "changes")} · ${action.paths.join(" → ")}` },
+  }, el("div", "diff-grid", ...rows.map(diffRow))));
+  if (truncated) {
+    preview.append(el("p", "diff-notice", t(store, "approvalDiffTruncated")));
+    return;
+  }
+  const count = (kind: string): number => rows.filter((row) => row.kind === kind).length;
+  stats.append(el("span", "diff-additions", `+${count("addition")}`), el("span", "diff-deletions", `−${count("deletion")}`));
+}
+
 export function renderPendingAction(store: RendererStore): void {
+  renderApprovalCard(store);
+  renderWaitingStep(store);
+  // The card takes its height from the conversation.
+  followTimeline("instant");
+}
+
+function renderApprovalCard(store: RendererStore): void {
+  element<HTMLElement>("approval-panel").hidden = !store.pendingAction && !store.actionExpired;
   const empty = element<HTMLParagraphElement>("action-empty");
   const content = element<HTMLDivElement>("action-content");
   element<HTMLButtonElement>("action-approve").disabled = Boolean(store.pendingAction?.responding);
   element<HTMLButtonElement>("action-deny").disabled = Boolean(store.pendingAction?.responding);
   element<HTMLButtonElement>("action-approve-task").disabled = Boolean(store.pendingAction?.responding);
-  const toggle = element<HTMLButtonElement>("toggle-activity");
-  toggle.classList.toggle("has-pending", Boolean(store.pendingAction));
-  const label = t(store, store.pendingAction ? "activityPending" : "activity");
-  toggle.setAttribute("aria-label", label);
-  toggle.title = label;
   const announcement = element<HTMLParagraphElement>("approval-announcement");
   const message = store.pendingAction ? t(store, store.pendingAction.action.operation === "ask" ? "waitingAnswer" : "approvalAnnouncement") : store.actionExpired ? t(store, "approvalExpired") : "";
   if (announcement.textContent !== message) announcement.textContent = message;
   if (!store.pendingAction) {
     empty.hidden = false;
-    empty.textContent = t(store, store.actionExpired ? "approvalExpired" : "noAction");
+    empty.textContent = message;
     content.hidden = true;
     return;
   }
   empty.hidden = true;
   content.hidden = false;
-  const { operation, options = [] } = store.pendingAction.action;
+  const { action } = store.pendingAction;
+  const { operation, options = [], paths, summary, newFolder } = action;
+  element<HTMLHeadingElement>("approval-heading").textContent = t(store, actionTitle(action));
   const question = operation === "ask";
   element<HTMLButtonElement>("action-approve").textContent = t(store, question ? "sendAnswer" : operation === "memory" ? "remember" : "approve");
   element<HTMLButtonElement>("action-deny").textContent = t(store, question ? "skipQuestion" : "deny");
@@ -75,10 +125,17 @@ export function renderPendingAction(store: RendererStore): void {
     return button;
   }));
   element<HTMLButtonElement>("action-approve-task").textContent = t(store, operation === "run" ? "approveTaskRun" : operation === "mcp" ? "approveTaskMcp" : "approveTaskFiles");
-  element<HTMLDivElement>("action-summary").textContent = store.pendingAction.action.summary;
-  element<HTMLDivElement>("action-paths").textContent = store.pendingAction.action.paths.join("\n");
-  element<HTMLPreElement>("action-diff").textContent = store.pendingAction.action.diff ?? "";
-  element<HTMLPreElement>("action-diff").hidden = !store.pendingAction.action.diff;
+  // The title already names what happens to a file.
+  const onlyPaths = ["write", "edit", "mkdir", "move"].includes(operation) && paths.length > 0;
+  const details = element<HTMLDivElement>("action-summary");
+  details.textContent = onlyPaths ? paths.join(" → ") : summary;
+  details.classList.toggle("path", onlyPaths);
+  details.classList.toggle("code", operation === "run");
+  const otherPaths = element<HTMLDivElement>("action-paths");
+  otherPaths.textContent = newFolder ? interpolate(t(store, "alsoCreatesFolder"), { folder: newFolder })
+    : onlyPaths ? "" : paths.filter((path) => !summary.includes(path)).join("\n");
+  otherPaths.hidden = !otherPaths.textContent;
+  renderActionPreview(store, action);
 }
 
 export function clearPendingAction(store: RendererStore, expired = store.actionExpired): void {
@@ -94,7 +151,7 @@ export function clearPendingAction(store: RendererStore, expired = store.actionE
       target.focus({ preventScroll: true });
       if (document.activeElement === target) return;
     }
-    element<HTMLButtonElement>("toggle-activity").focus({ preventScroll: true });
+    element<HTMLTextAreaElement>("task-input").focus({ preventScroll: true });
   }
 }
 
