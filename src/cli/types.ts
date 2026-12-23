@@ -48,6 +48,7 @@ export interface AskOptions {
   web: WebMode;
   stream: "auto" | "off";
   showMemory: boolean;
+  hideThinking?: boolean;
   local: boolean;
   workspace?: string;
   plan?: boolean;

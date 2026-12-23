@@ -19,7 +19,7 @@ ya ask --image ./chart.png "Explain this chart"
 ```sh
 ya ask "Draft release notes from CHANGELOG.md"
 ya ask -c "Shorten them to five bullets"
-ya chat --local --exec   # interactive; /new, /undo, /plan, /model, /<skill>, /exit or Ctrl+D quits
+ya                       # interactive; the same as: ya chat --local --exec
 ```
 
 - Each `ya ask` that reaches an answer, or stops after the model has started working, saves its turn as the conversation for the current directory (the `--workspace` root with `--local`). Without `-c/--continue`, a new conversation replaces the previous one. With it, earlier turns are sent as history.
@@ -30,6 +30,21 @@ ya chat --local --exec   # interactive; /new, /undo, /plan, /model, /<skill>, /e
 
 - `/undo` in `ya chat` takes back the file changes of the last turn that made any, and tells the model; repeat it to go further back. It restores edited files, removes files and folders Ya created, and moves files back. Anything that changed after Ya wrote it is left alone and reported. Changes made by shell commands or MCP tools are not undone, and the record ends with the session.
 - `/plan` in `ya chat --local` turns [plan mode](#plan-mode) on or off.
+- `/auto` in `ya chat --local` turns automatic approval on or off, like `--approve` and, with `--exec`, `--approve-commands`. Shell commands are not sandboxed, so use it only where you would run them yourself. MCP calls still ask.
+- `/compact` makes the next message start from a [summary](#long-conversations) of the conversation so far.
+- In a terminal, `ya` without a command chats in the current directory with file tools and shell commands. Options work too, such as `ya -c` or `ya --plan`.
+
+### Saved options
+
+Put options that you always want in `<YA_HOME>/cli-options` (`~/.ya/cli-options` by default), one per line. They apply to every `ya ask` and `ya chat`, before the options you type:
+
+```text
+# lines that start with # are ignored
+--mcp notes
+--thinking on
+```
+
+An option you type replaces a saved one that takes a single value; `--mcp` adds to the saved servers. A saved switch, such as `--local`, cannot be turned off for one call. Ya's file tools do not open this file, and a repository cannot bring its own.
 - `/model` shows the model of this session, and `/model pro` or `/model flash` changes it. The saved default stays the same.
 - `/<skill>` starts a [skill](#agent-skills), for example `/notes for today`; `$notes` works as well. An unknown command lists the skills and sends nothing to the model.
 
@@ -75,6 +90,8 @@ ya config set reasoning-effort max
 - **Request timeouts:** API attempts allow up to 90 seconds for the initial response. Non-streaming attempts have a 90-second total deadline. After a streaming response starts, its 90-second idle timeout resets as data or heartbeats arrive, so an active answer can continue beyond 90 seconds. These limits apply to both API keys and platform accounts. Stop or `Ctrl+C` cancels the request; a failed stream is not retried after visible text has been delivered.
 - **Configuration storage and migration:** stored at `~/.ya/config.json` (set `YA_HOME` to choose another state directory) and compatible with earlier Python releases. Older model names (`deepseek-v4-flash`, `deepseek-v4-flash-vision-exp`, the `vision` alias, and the `deepseek-v4.1-flash` and `deepseek-v4-pro-0813` names this project briefly shipped) are normalized to the current API IDs when loaded. DeepSeek also continues to accept the two older Flash API IDs and routes them to `DeepSeek-V4.1-Flash-1214`.
 
+- **Showing the reasoning:** when answers stream to a terminal and thinking is on, the CLI shows the reasoning dimmed on `stderr` before the answer. `--hide-thinking` turns that off.
+
 ## Agent skills
 
 A skill is a reusable workflow for a task. For example, save the following as `~/.ya/skills/meeting-notes/SKILL.md` (or under `$YA_HOME/skills`).
@@ -97,7 +114,7 @@ ya skills list --workspace .
 ya ask --local --workspace . '$meeting-notes Summarize notes/planning.md'
 ```
 
-For a shared project workflow, commit `.agents/skills/<name>/SKILL.md` at the workspace root. The CLI discovers project skills with `--local`. A desktop bot discovers them through its folder grant when folder tools are active for the task. Personal skills are available to all bots and take precedence when names match.
+For a shared project workflow, commit `.agents/skills/<name>/SKILL.md` at the workspace root. Skills in `.claude/skills` work too; `.agents` takes precedence when names match. The CLI discovers project skills with `--local`. A desktop bot discovers them through its folder grant when folder tools are active for the task. Personal skills are available to all bots and take precedence when names match.
 
 Start a request with `$<name>` and a space to load that skill directly. For other requests, Ya gives the model the available names, scopes and short descriptions. The model can call `load_skill` to read the instructions it needs. Turns with automatic skill selection buffer the answer. Explicit skill requests can stream when other tools are off. Subagents do not get skills.
 
@@ -161,10 +178,28 @@ ya ask --image file-api-EXISTING_ID "Read this uploaded image"
 
 When web tools or a local workspace are available, the model also gets a `task` tool. It hands a self-contained question, such as "find every caller of this function", to a subagent that works in its own context and returns only a report. This keeps long searches out of the main conversation. The model decides when to use it, so no flag or confirmation is needed.
 
-- **Read-only:** a subagent can list, read and search workspace files, and use the web tools unless `--web off`. It cannot write, edit, move, run commands, call MCP tools or skills, or start further subagents. Before editing a file that a subagent read, the main agent must read it itself.
+- **Read-only:** unless you [describe your own](#your-own-subagents), a subagent can list, read and search workspace files, and use the web tools unless `--web off`. It cannot write, edit, move, run commands, call MCP tools or skills, or start further subagents. Before editing a file that a subagent read, the main agent must read it itself.
 - **Context:** a subagent sees the prompt written for it and your [instruction files](#instruction-files). It does not see the conversation, long-term memory or attached images.
-- **Limits:** up to 4 subagents run at the same time, each for at most 30 tool rounds. Subagents use the same model and thinking settings as the task.
+- **Limits:** up to 4 read-only subagents run at the same time, each for at most 30 tool rounds. Subagents use the same model and thinking settings as the task.
 - **Progress and cost:** progress appears on `stderr` as `[Subagent] <description>: <status>`, and in the desktop status line. Reported token usage includes completed subagents. If one fails, the main agent gets the error and can continue. Stopping the task stops its subagents.
+
+### Your own subagents
+
+Describe a specialized subagent in `<YA_HOME>/agents/<name>.md`, or in `.agents/agents/<name>.md` at the workspace root to share it with a project. A personal one takes precedence when names match. The model sees the name, description and tools of each, and chooses one when it fits.
+
+```markdown
+---
+name: test-fixer
+description: Runs the tests and fixes what fails. Use it after a larger change.
+tools: local_list, local_read, local_search, local_edit, local_run
+---
+Run the tests first. Fix the code, not the tests, and report what you changed.
+```
+
+- `tools` lists everything the subagent may use: `local_list`, `local_read`, `local_search`, `local_mkdir`, `local_write`, `local_edit`, `local_move`, `local_run`, `web_search` and `web_fetch`. Without it, the subagent is read-only. A file with an unknown tool is skipped.
+- It never gets a tool that the task itself lacks: no commands without `--exec`, and no changes in plan mode.
+- Its changes and commands need the same approvals as the main agent's, and `/undo` covers its file changes. Subagents that can change something run one at a time, each for as many tool rounds as a coding task.
+- Names follow the rules for skills, and a file holds up to 32 KiB. Ya reads up to 32 from each folder.
 
 Subagents replace Tree of Agents: `--toa`, `--toa-workers`, `--toa-token-budget`, `--toa-timeout` and the `ya ask --yes` flag no longer exist. Saved settings and task records that contain Tree of Agents fields still load.
 
@@ -225,9 +260,9 @@ A `CLAUDE.md` identical to the `AGENTS.md` next to it is included once. Personal
 
 ### Long conversations
 
-When the text of a request passes about 400,000 characters, the model first writes a summary of it. The summary replaces the earlier turns and tool results. The instruction files, your current request and the latest tool results stay as they are. This works in the middle of a long task and between turns, in the CLI, the desktop app and subagents.
+When a request passes 400,000 tokens, counted by DeepSeek with an estimate for what was added since, the model first writes a summary of it. DeepSeek's models read up to 1M tokens. The summary replaces the earlier turns and tool results. The instruction files, your current request and the latest tool results stay as they are. This works in the middle of a long task and between turns, in the CLI, the desktop app and subagents.
 
-The summary is one extra model request that takes a moment, and its tokens count in the usage line. Details that it leaves out are gone for the model, which can read files again. Saved conversations keep your original messages and Ya's answers.
+The summary is one extra model request that takes a moment, and its tokens count in the usage line. Details that it leaves out are gone for the model, which can read files again. Saved conversations keep your original messages and Ya's answers. Type `/compact` in `ya chat` to summarize earlier, for example before a new topic.
 
 ### Confinement, search, and audit logs
 
@@ -246,7 +281,7 @@ ya audit clear --yes  # required in a non-interactive shell
 
 For existing files, Ya prefers `local_edit`:
 
-- An edit holds 1–100 `{old_text, new_text}` replacements. Ya remembers the SHA-256 `revision` of each file the model read, wrote or edited, and rejects an edit if the file has changed since or was never read. Library callers can still pass `expected_revision` themselves.
+- An edit holds 1–100 `{old_text, new_text}` replacements. With `replace_all`, one of them changes every occurrence, for example to rename something. Ya remembers the SHA-256 `revision` of each file the model read, wrote or edited, and rejects an edit if the file has changed since or was never read. Library callers can still pass `expected_revision` themselves.
 - One `local_read` returns at most **2,000 lines** or **256 KiB**. A partial result adds `startLine`, `endLine`, `totalLines`, and `truncated`; the model reads further with `offset` (first line, from 1) and `limit` (line count). The `revision` always covers the whole file, so an edit can follow a partial read.
 - Each non-empty `old_text` must match **exactly once** in the original file; ambiguous, missing, or overlapping matches reject the whole batch before approval. Use surrounding context for insertion and an empty `new_text` for deletion. There is no fuzzy matching. The one exception is line endings: in a file that uses CRLF throughout, an edit written with LF is applied as CRLF.
 - Approval shows the resulting diff. After approval, the tool rechecks the path, file identity, permissions, and content before publishing through a same-directory atomic rename. Conflicts require a fresh read and new edits.
@@ -272,13 +307,13 @@ ya ask --local --exec --approve --approve-commands --no-feedback "Fix the bug an
   - Commands containing terminal control characters are rejected before approval (LF and tab are allowed).
   - Commands are limited to **8,192 characters** and **50 lines**, and consecutive blank or whitespace-only lines are refused. On Windows without Git Bash a command must be **one line** (join steps with `&&`), because `cmd.exe /c` runs only the first line.
   - CLI approvals show the complete, unchanged command with its line count, and escape terminal control characters inside file paths and diffs visibly.
-  - `--approve-commands` approves all commands for that non-interactive invocation. `--approve` does **not** approve commands; interactive terminals prompt for every command. Answer `a` to run that exact command in the same directory again later in the task without asking, even with another timeout. Write what to do instead to refuse the command and tell the model why.
+  - `--approve-commands` runs all commands of that invocation without asking, in a terminal too. `--approve` does **not** approve commands. Without `--approve-commands`, interactive terminals prompt for every command. Answer `a` to run that exact command in the same directory again later in the task without asking, even with another timeout. Write what to do instead to refuse the command and tell the model why.
   - Answer `p`, when offered, to always allow commands that start with the shown words, such as `npm test` or `npm run build`, in this workspace. Anything may follow them except shell operators, redirections, variables and substitutions; such commands still ask. Ya offers no rule for flags like `node -e` or for programs such as `rm`, `sudo`, `curl` and shells. Rules also apply in non-interactive shells. They are stored in `<YA_HOME>/command-rules.json`, never in the workspace, so a cloned repository cannot bring its own; delete an entry there to revoke it. An allowed `npm test` runs whatever the project defines, including changes Ya made.
   - With `--exec`, the model also gets the branch and up to 50 changed files from `git status` at the start of each request. This runs without approval, with file-system monitors disabled, and is skipped in a repository that configures its own Git filters.
   - Library callers can pass `signal` to `runTask` to cancel local tools and pending approvals without configuring a second signal on `LocalWorkspace`.
 - **Execution runtime and limits:**
   - Runs via `/bin/sh -c` on macOS/Linux. On Windows, Ya uses Git Bash when Git for Windows is installed in its usual place or its `cmd` folder is on `PATH`, and `cmd.exe /d /s /c` otherwise; it never uses WSL's `bash.exe`. Git Bash puts its own programs first on `PATH` and rewrites arguments like `/F` as paths, so flags of Windows programs need `//F`. Commands inherit the installed project toolchain, and `stdin` is closed. Interactive programs do not work.
-  - **Background commands:** for a development server or a watcher, the model can set `background`. The approval says so, and is separate from one for the same command in the foreground. The call returns after about 2 seconds with the first output; `local_output` then reads what is new, waits up to 60 seconds for the command to exit, or stops it. Up to 4 can run at once, without a time limit. **They all stop when the task ends**, which in `ya chat` means at the end of each turn. The CLI shows when they start and end, but not their output.
+  - **Background commands:** for a development server or a watcher, the model can set `background`. The approval says so, and is separate from one for the same command in the foreground. The call returns after about 2 seconds with the first output; `local_output` then reads what is new, waits up to 60 seconds for the command to exit, or stops it. Up to 4 can run at once, without a time limit. **They all stop when the task ends.** In `ya chat` they go on running between turns, and stop with `/new` or when the chat ends. Ctrl+C also stops those that the running turn started. The CLI shows when they start and end, but not their output.
   - Process-tree termination uses OS process controls; if cleanup cannot be confirmed, the result reports an error and bounds output draining instead of hanging.
   - Default timeout is **120 seconds** (the model can request an integer from **1 to 600 seconds**).
   - Each tool result retains the last **64 KiB** of `stdout` and `stderr`, with explicit truncation flags.

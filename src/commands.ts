@@ -300,7 +300,7 @@ export class BackgroundCommands {
   /** Returns what the command printed since the last call, once it has exited or the wait is over. */
   async read(id: string, waitSeconds: number, stop = false, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const command = this.commands.get(id);
-    if (!command) throw new Error("Unknown background command. Use the id that local_run returned in this task.");
+    if (!command) throw new Error(`Unknown background command. Known ids: ${[...this.commands.keys()].join(", ") || "none"}.`);
     const wait = new AbortController();
     try {
       if (stop) command.stop.abort();

@@ -14,18 +14,18 @@ import { abortable, delay as waitDelay } from "./cancellation";
 import { clearAccountCredential, type DeepSeekCredential } from "./credentials";
 import { ACCOUNT_API_URL, messagesPayload, messagesReply } from "./messages";
 import { isRecord } from "./guards";
-import { sumUsage } from "./tokens";
+import { estimateTokens, inputTokens, sumUsage } from "./tokens";
 
 export const API_URL = "https://api.deepseek.com/chat/completions";
 export const MAX_TOOL_CALL_ROUNDS = 6;
 export const MAX_CODING_TOOL_CALL_ROUNDS = 60;
 export const MAX_TOOL_ROUNDS_LIMIT = 500;
 export const MAX_PARALLEL_TOOL_CALLS = 4;
-/** Tools that only read, so adjacent calls in one reply can run at the same time. */
+/** Tools that only read, so adjacent calls in one reply can run at the same time. Subagents that change something take turns themselves. */
 const PARALLEL_TOOLS = new Set(["task", "web_search", "web_fetch", "local_list", "local_read", "local_search"]);
 export const MAX_REQUEST_ATTEMPTS = 3;
-/** Text the model gets in one request before it has to summarize the older part. */
-export const MAX_CONTEXT_CHARS = 400_000;
+/** Input of one request before the model has to summarize the older part. DeepSeek V4 reads up to 1M tokens, answer included. */
+export const MAX_CONTEXT_TOKENS = 400_000;
 export const TRUNCATED_ANSWER_NOTICE = "\n\n[Ya: this answer reached the output token limit and may be incomplete.]";
 const TRUNCATED_TOOL_CALL_MESSAGE = "Your previous reply reached the output token limit before its tool calls were complete, so it was discarded and no tool ran. Continue with smaller steps, for example several small local_edit replacements instead of one large write.";
 const INTERRUPTED_TOOL_RESULT = JSON.stringify({ error: "Interrupted before a result arrived. The outcome is unknown; check it before repeating the call." });
@@ -38,8 +38,15 @@ const REQUEST_TIMEOUT_MS = 90_000;
 const STREAM_IDLE_TIMEOUT_MS = 90_000;
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
-/** Where the earlier conversation is in the messages: the guidance is before it, this turn's request after it. */
-export interface EarlierTurns { from: number; to: number }
+export interface LoopOptions {
+  /** Where the earlier conversation is in the messages: the guidance is before it, this turn's request after it. */
+  from?: number;
+  to?: number;
+  /** Summarizes the earlier conversation first, even if the context is not full. */
+  compact?: boolean;
+  /** Receives the model's reasoning while it streams. */
+  onReasoning?: (text: string) => void;
+}
 export type Sleep = (milliseconds: number) => Promise<void>;
 
 const defaultSleep: Sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -128,13 +135,6 @@ function replyFromBody(body: unknown): ModelReply {
     assistantMessage: message,
     ...(choice?.finish_reason === "length" ? { truncated: true } : {}),
   };
-}
-
-/** The text in these messages. Images have their own limits. */
-export function contextChars(messages: ChatMessage[]): number {
-  return messages.reduce((sum, { content, reasoning_content: reasoning, tool_calls: calls }) => sum
-    + (typeof content === "string" ? content.length : 0) + (typeof reasoning === "string" ? reasoning.length : 0)
-    + (calls ? JSON.stringify(calls).length : 0), 0);
 }
 
 /** A turn that starts with a summary replaces every turn before it. */
@@ -326,8 +326,9 @@ export class DeepSeekClient {
     config: ModelConfig,
     maxTokens: number,
     onContent: (content: string) => void,
+    onReasoning?: (text: string) => void,
   ): Promise<ModelReply> {
-    return withTruncationNotice(await this.streamTurn(messages, config, maxTokens, undefined, onContent));
+    return withTruncationNotice(await this.streamTurn(messages, config, maxTokens, undefined, onContent, undefined, onReasoning));
   }
 
   /** One streamed model turn. Streaming keeps long generations under the idle timeout instead of a total one. */
@@ -338,6 +339,7 @@ export class DeepSeekClient {
     tools?: ToolDefinition[],
     onContent?: (content: string) => void,
     toolChoice?: "none",
+    onReasoning?: (text: string) => void,
   ): Promise<ModelReply> {
     config.validate();
     const payload = this.payload(messages, config, maxTokens, tools, true);
@@ -375,6 +377,10 @@ export class DeepSeekClient {
         content.push(value);
         emit(value);
       };
+      const reason = (value: string): void => {
+        reasoning.push(value);
+        if (value) onReasoning?.(value);
+      };
       const done = await readServerSentEvents(response, (data) => {
         if (data === "[DONE]") return true;
         let chunk: unknown;
@@ -406,7 +412,7 @@ export class DeepSeekClient {
             }
             accountBlocks.push({ ...block });
             if (typeof block.text === "string") text(block.text);
-            if (typeof block.thinking === "string") reasoning.push(block.thinking);
+            if (typeof block.thinking === "string") reason(block.thinking);
           }
           if (chunk.type === "content_block_delta" && isRecord(chunk.delta)) {
             const index = chunk.index as number;
@@ -418,7 +424,7 @@ export class DeepSeekClient {
             }
             if (typeof chunk.delta.partial_json === "string") accountInputs.set(index, (accountInputs.get(index) ?? "") + chunk.delta.partial_json);
             if (typeof chunk.delta.text === "string") text(chunk.delta.text);
-            if (typeof chunk.delta.thinking === "string") reasoning.push(chunk.delta.thinking);
+            if (typeof chunk.delta.thinking === "string") reason(chunk.delta.thinking);
           }
           return chunk.type === "message_stop";
         }
@@ -426,7 +432,7 @@ export class DeepSeekClient {
         const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
         const first = isRecord(choices[0]) ? choices[0] : undefined;
         const delta = first && isRecord(first.delta) ? first.delta : undefined;
-        if (delta && typeof delta.reasoning_content === "string") reasoning.push(delta.reasoning_content);
+        if (delta && typeof delta.reasoning_content === "string") reason(delta.reasoning_content);
         if (delta && typeof delta.content === "string") text(delta.content);
         for (const part of delta && Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
           if (!isRecord(part)) continue;
@@ -497,21 +503,21 @@ export class DeepSeekClient {
     signal?: AbortSignal,
     onContent?: (content: string, round: number) => void,
     transcript?: ChatMessage[],
-    earlier?: EarlierTurns,
+    options: LoopOptions = {},
   ): Promise<ModelReply> {
     if (signal) {
       const combined = this.signal ? AbortSignal.any([this.signal, signal]) : signal;
       return new DeepSeekClient(this.apiKey, this.fetcher, this.sleep, combined)
-        .runWithTools(messages, config, maxTokens, tools, toolHandlers, maxRounds, undefined, onContent, transcript, earlier);
+        .runWithTools(messages, config, maxTokens, tools, toolHandlers, maxRounds, undefined, onContent, transcript, options);
     }
     if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_TOOL_ROUNDS_LIMIT) {
       throw new Error(`Tool rounds must be an integer from 1 to ${MAX_TOOL_ROUNDS_LIMIT}.`);
     }
     const system = Math.max(0, messages.findIndex((message) => message.role !== "system"));
-    const { from, to } = earlier ?? { from: system, to: system };
+    const { from = system, to = from } = options;
     const transientMessages = [...messages];
     try {
-      const reply = await this.toolLoop(transientMessages, config, maxTokens, tools, toolHandlers, maxRounds, onContent, from, messages.slice(to));
+      const reply = await this.toolLoop(transientMessages, config, maxTokens, tools, toolHandlers, maxRounds, onContent, from, messages.slice(to), options);
       transientMessages.push(reply.assistantMessage);
       return withTruncationNotice(reply);
     } finally {
@@ -546,16 +552,17 @@ export class DeepSeekClient {
   /**
    * When the context is full, lets the model replace it with a summary. The guidance before `from`, this turn's
    * request and the tool results the model has not answered yet stay. The request for the summary repeats the
-   * messages unchanged, so most of it comes from the provider's cache.
+   * messages unchanged, so most of it comes from the provider's cache. `size` is the context in tokens; without it,
+   * the earlier conversation is summarized whatever its size.
    */
   private async summarize(
-    messages: ChatMessage[], config: ModelConfig, maxTokens: number, tools: ToolDefinition[] | undefined, from: number, request: ChatMessage[],
+    messages: ChatMessage[], config: ModelConfig, maxTokens: number, tools: ToolDefinition[] | undefined, from: number, request: ChatMessage[], size?: number,
   ): Promise<ModelReply | undefined> {
-    const size = contextChars(messages);
-    if (size <= MAX_CONTEXT_CHARS) return undefined;
+    if (size !== undefined && size <= MAX_CONTEXT_TOKENS) return undefined;
     const latest = messages.slice(Math.max(messages.indexOf(request.at(-1)!) + 1, messages.findLastIndex(({ role }) => role === "assistant")));
     // One very large request or result must not cause a summary in every round.
-    if (size - contextChars([...messages.slice(0, from), ...request, ...latest]) < MAX_CONTEXT_CHARS / 2) return undefined;
+    const removable = estimateTokens(messages) - estimateTokens([...messages.slice(0, from), ...request, ...latest]);
+    if (size === undefined ? removable <= 0 : removable < MAX_CONTEXT_TOKENS / 2) return undefined;
     const reply = await this.streamTurn([...messages, { role: "user", content: SUMMARY_PROMPT }], config, maxTokens, tools, undefined, "none");
     if (reply.content.trim()) messages.splice(from, Infinity, { role: "user", content: `${SUMMARY_HEADING}\n${reply.content}` }, ...request, ...latest);
     return reply;
@@ -572,16 +579,23 @@ export class DeepSeekClient {
     onContent: ((content: string, round: number) => void) | undefined,
     from: number,
     request: ChatMessage[],
+    { compact = false, onReasoning }: LoopOptions,
   ): Promise<ModelReply> {
     let usage: TokenUsage = {};
+    // What the provider counted in the last request. Only the messages added since are an estimate.
+    let counted = { tokens: 0, messages: 0 };
     const record = (reply: ModelReply): ModelReply => {
       usage = sumUsage(usage, reply.usage);
       return { ...reply, usage };
     };
     for (let round = 0; round <= maxRounds; round += 1) {
-      const summary = await this.summarize(transientMessages, config, maxTokens, tools, from, request);
+      const size = counted.tokens + estimateTokens(transientMessages.slice(counted.messages));
+      const summary = await this.summarize(transientMessages, config, maxTokens, tools, from, request, compact && round === 0 ? undefined : size);
       if (summary) record(summary);
-      const reply = record(await this.streamTurn(transientMessages, config, maxTokens, tools, onContent && ((text) => onContent(text, round))));
+      const turn = await this.streamTurn(transientMessages, config, maxTokens, tools, onContent && ((text) => onContent(text, round)), undefined, onReasoning);
+      const tokens = inputTokens(turn.usage);
+      counted = tokens ? { tokens, messages: transientMessages.length } : { tokens: 0, messages: 0 };
+      const reply = record(turn);
       if (reply.toolCalls.length === 0) return reply;
       if (round === maxRounds) break;
       if (reply.truncated) {
@@ -614,7 +628,7 @@ export class DeepSeekClient {
     });
     // Keep the tools the history refers to; the Messages API rejects tool blocks without them.
     const final = onContent && ((text: string): void => onContent(text, maxRounds + 1));
-    const reply = record(await this.streamTurn(transientMessages, config, maxTokens, tools, final, "none"));
+    const reply = record(await this.streamTurn(transientMessages, config, maxTokens, tools, final, "none", onReasoning));
     if (reply.toolCalls.length === 0) return reply;
     throw new DeepSeekError(`Tool-call limit (${maxRounds} rounds) reached before a final answer.`);
   }

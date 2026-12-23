@@ -6,7 +6,7 @@ import { isRecord } from "./guards";
 import { LocalWorkspace, type TaskWorkspace } from "./local";
 import type { ToolDefinition } from "./types";
 
-const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const MAX_CANDIDATES_PER_ROOT = 32;
 const MAX_SKILL_BYTES = 32 * 1024;
 
@@ -28,6 +28,19 @@ export const LOAD_SKILL_TOOL: ToolDefinition = {
   },
 };
 
+/** A Markdown file whose YAML header names and describes it; undefined when it is not valid. */
+export function parseDocument(name: string, content: string): { metadata: Record<string, unknown>; description: string; body: string } | undefined {
+  if (Buffer.byteLength(content) > MAX_SKILL_BYTES) return;
+  const header = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u.exec(content);
+  if (!header) return;
+  const metadata: unknown = load(header[1]!, { schema: FAILSAFE_SCHEMA });
+  if (!isRecord(metadata) || (metadata.name ?? name) !== name || typeof metadata.description !== "string") return;
+  const description = metadata.description.trim().replace(/\s+/gu, " ");
+  const body = content.slice(header[0].length).trim();
+  if (!description || description.length > 1024 || !body) return;
+  return { metadata, description, body };
+}
+
 async function readSkill(files: TaskWorkspace, directory: string, scope: Skill["scope"], signal?: AbortSignal): Promise<Skill | undefined> {
   const name = basename(directory);
   const path = join(directory, "SKILL.md");
@@ -36,23 +49,17 @@ async function readSkill(files: TaskWorkspace, directory: string, scope: Skill["
     return JSON.parse(await files.read({ path }, active));
   };
   const { content, revision } = await read(signal);
-  if (Buffer.byteLength(content) > MAX_SKILL_BYTES) return;
-  const header = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u.exec(content);
-  if (!header) return;
-  const metadata: unknown = load(header[1]!, { schema: FAILSAFE_SCHEMA });
-  if (!isRecord(metadata) || metadata.name !== name || typeof metadata.description !== "string") return;
-  const description = metadata.description.trim().replace(/\s+/gu, " ");
-  const bodyOffset = header[0].length;
-  if (!description || description.length > 1024 || !content.slice(bodyOffset).trim()) return;
+  const document = parseDocument(name, content);
+  if (!document) return;
   return {
-    name, description, scope,
+    name, description: document.description, scope,
     async load(active) {
       // Reopen through the original grant. Revocation and edits take effect before disclosure.
       const current = await read(active);
       if (current.revision !== revision) throw new Error(`Skill '${name}' changed. Start a new task to reload it.`);
       return JSON.stringify({
         name, scope, directory: scope === "workspace" ? directory : undefined,
-        instructions: current.content.slice(bodyOffset).trim(),
+        instructions: document.body,
       });
     },
   };
@@ -85,7 +92,7 @@ export async function discoverSkills(workspace?: TaskWorkspace, signal?: AbortSi
   const home = dataHome();
   if (existsSync(join(home, "skills"))) await scan(new LocalWorkspace(home, () => false), "skills", "personal");
   if (workspace) {
-    await scan(workspace, join(".agents", "skills"), "workspace");
+    for (const root of [".agents", ".claude"]) await scan(workspace, join(root, "skills"), "workspace");
     workspace.assertAccess();
   }
   signal?.throwIfAborted();

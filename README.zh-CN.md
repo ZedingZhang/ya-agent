@@ -19,7 +19,7 @@ Ya（丫丫）是一个面向 DeepSeek 的桌面端与 CLI Agent，**用长期�
 - **适配 DeepSeek 模型与账号**：支持 `deepseek-flash`（`DeepSeek-V4.1-Flash-1214`，支持图片）与 `deepseek-v4-pro`（`DeepSeek-V4-Pro-0813`），支持三档思考强度（`low`、`high`、`max`），可用开放平台浏览器登录（PKCE）或 API Key。
 - **按 Bot 授权目录与 diff 确认**：桌面 Bot 默认无任何本地目录权限，需为单个 Bot 显式授权文件夹；文件工具不能删除文件，每次写入和编辑都会先展示 diff 等你确认；执行 Shell 命令（桌面端勾选「允许执行命令」，CLI 使用 `--local --exec`）也需单独确认。
 - **可审核的本地长期记忆**：回答后的用户反馈会写入本地 SQLite（`octop-memory==1.0.4`）作为候选记忆，只有经你批准的条目才会在后续任务中召回。
-- **子代理：** 模型可以把调研交给最多四个并行的只读子代理。它们各有独立上下文，只交回报告。CLI 和桌面端都会显示进度。
+- **子代理：** 模型可以把调研交给最多四个并行的只读子代理。它们各有独立上下文，只交回报告。也可以用 Markdown [定义自己的子代理](docs/cli-and-tools.md#your-own-subagents)，包括能改文件、跑命令的子代理。CLI 和桌面端都会显示进度。
 - **技能（Skills）** 让桌面 bot 和 CLI 复用 `SKILL.md` 中的工作流程。把个人技能放在 `~/.ya/skills/<名称>/SKILL.md`，项目技能放在已授权工作区的 `.agents/skills/<名称>/SKILL.md`。用 `$技能名` 开头可直接调用，也可以让 Ya 按需选择。运行 `ya skills list` 可查看个人技能。[编写与使用示例](docs/cli-and-tools.md#agent-skills)
 - **MCP 工具** 支持每个任务同时连接最多 8 个本地或远程服务。桌面端在「任务选项」勾选服务，CLI 可重复使用 `ya ask --mcp <服务名>`。调用前会展示工具名和参数供确认。[配置与用法](docs/cli-and-tools.md#mcp-tools)
 - **指令文件：** `~/.ya/AGENTS.md` 对所有任务生效；工作区任务还会读取工作区根目录和所涉及子目录中的 `AGENTS.md` 与 `CLAUDE.md`。[详细说明](docs/cli-and-tools.md#instruction-files)
@@ -98,7 +98,7 @@ ya ask --format markdown "生成一个简洁表格" > answer.md
 
 # 多轮对话：接着当前目录的上一次回答追问，或进入交互式聊天
 ya ask -c "再精简一点"
-ya chat --local --exec   # /undo 撤销文件变更，/plan 开关计划模式，/model、/<skill>
+ya   # 等同于 ya chat --local --exec；/undo 撤销文件变更，/plan 开关计划模式，/auto 开关自动批准，/compact 总结对话，/model、/<skill>
 
 # 只出计划不改文件；或输出 JSON 供脚本使用
 ya ask --local --plan "分页功能应该怎么加？"

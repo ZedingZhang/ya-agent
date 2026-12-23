@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 
 import { Argument, Command, CommanderError, Option } from "commander";
-import { REASONING_EFFORTS } from "./config";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { dataHome, REASONING_EFFORTS } from "./config";
 import { connectMcp } from "./mcp";
 import { LocalWorkspace } from "./local";
 import { discoverSkills } from "./skills";
@@ -53,6 +55,7 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
     .addOption(new Option("--format <format>").choices(["auto", "terminal", "markdown", "json"]).default("auto"))
     .addOption(new Option("--web <mode>").choices(["auto", "on", "off"]).default("auto"))
     .addOption(new Option("--stream <mode>").choices(["auto", "off"]).default("auto"))
+    .option("--hide-thinking", "Do not show the model's reasoning while it streams (with --thinking on)", false)
     .option("--show-memory", "Show approved memory selected for this task", false)
     .option("--mcp <server>", "Connect a configured MCP server for this task (repeatable)", collectValue, [])
     .option("--approve-mcp", "Approve calls to the selected MCP servers in a non-interactive shell", false)
@@ -62,14 +65,14 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
     .option("--approve", "Allow local file changes without asking", false)
     .option("--max-rounds <count>", "Tool rounds before Ya must answer (default: 60 with --local, otherwise 6)")
     .option("--exec", "Enable approved shell commands for tests, type checks and builds (requires --local)", false)
-    .option("--approve-commands", "Approve all commands for this non-interactive task (requires --exec)", false)
+    .option("--approve-commands", "Run shell commands without asking (requires --exec)", false)
     .option("--image <source>", "Attach a local image, HTTP(S) URL, data URL, or file-api-* ID (repeatable)", collectValue, [])
     .addOption(new Option("--image-detail <detail>", "Image detail (low requires API-key authentication)").choices(["low", "high", "original", "auto"]).default("auto"));
 
   taskOptions(program.command("ask").description("Run a task").argument("<task>"))
     .action(async (task: string, options: AskOptions) => runAskCommand(task, options, io, runtime));
 
-  taskOptions(program.command("chat").description("Chat over several turns in a terminal (/new, /undo, /plan, /model, /<skill>, /exit)"))
+  taskOptions(program.command("chat").description("Chat over several turns in a terminal (/new, /undo, /plan, /auto, /compact, /model, /<skill>, /exit)"))
     .action(async (options: AskOptions) => runChatCommand(options, io, runtime));
 
   program.command("skills").description("Inspect available skills").command("list")
@@ -156,12 +159,37 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
   return program;
 }
 
+/** Options for every `ya ask` and `ya chat`, one per line. Kept in Ya's home, so a cloned repository cannot bring its own. */
+function savedOptions(): string[] {
+  const path = join(dataHome(), "cli-options");
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return text.replace(/^\uFEFF/u, "").split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#")).flatMap((line) => {
+    const [, option, value] = /^(--[a-z-]+)(?:[ \t=]+(.+))?$/u.exec(line) ?? [];
+    if (!option) throw new Error(`Each line of ${path} must be one option, such as --mcp notes.`);
+    return value === undefined ? [option] : [option, value];
+  });
+}
+
+/** Without a command, `ya` chats in the current directory with file tools and shell commands. */
+function commandLine(argv: string[], interactive: boolean): string[] {
+  const [first] = argv;
+  const chat = first === undefined ? interactive : first.startsWith("-") && !["-h", "--help", "-V", "--version"].includes(first);
+  const [command, ...rest] = chat ? ["chat", "--local", "--exec", ...argv] : argv;
+  return command === "ask" || command === "chat" ? [command, ...savedOptions(), ...rest] : argv;
+}
+
 export async function main(argv = process.argv.slice(2), context?: CliContext): Promise<number> {
   const io = makeIo(context);
   const runtime = makeRuntime(context);
   const program = createProgram(io, runtime);
   try {
-    await program.parseAsync(["node", "ya", ...argv]);
+    await program.parseAsync(["node", "ya", ...commandLine(argv, Boolean(io.stdin.isTTY))]);
     return 0;
   } catch (error) {
     if (error instanceof CommanderError) return error.exitCode;

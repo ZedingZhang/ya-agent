@@ -265,6 +265,15 @@ describe("reliable local edits", () => {
     expect(readdirSync(root)).toEqual(["code.txt"]);
   });
 
+  it("replaces every occurrence with replace_all, together with other edits", async () => {
+    writeFileSync(join(root, "code.txt"), "old one\r\nold two\r\nlast");
+    const edits = [{ old_text: "old", new_text: "new", replace_all: true }, { old_text: "last", new_text: "end" }];
+    expect(JSON.parse(await workspace.edit({ ...request("code.txt", "", ""), edits }))).toMatchObject({ status: "ok", applied_edits: 3 });
+    expect(readFileSync(join(root, "code.txt"), "utf8")).toBe("new one\r\nnew two\r\nend");
+    await expect(workspace.edit({ ...request("code.txt", "", ""), edits: [{ old_text: "new", new_text: "x", replace_all: "yes" }] })).rejects.toThrow("true or false");
+    await expect(workspace.edit({ ...request("code.txt", "", ""), edits: [{ old_text: "new", new_text: "x", replace_all: true }, { old_text: "new one", new_text: "y" }] })).rejects.toThrow("overlap");
+  });
+
   it("rejects even overlapping occurrences of the same search text", async () => {
     writeFileSync(join(root, "code.txt"), "aaa");
     await expect(workspace.edit(request("code.txt", "aa", "b"))).rejects.toThrow("more than once");
