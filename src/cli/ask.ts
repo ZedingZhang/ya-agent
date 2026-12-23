@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { compactBotHistory } from "../bot-history";
 import type { UserQuestion } from "../ask-user";
 import { abortable } from "../cancellation";
-import type { CommandEvent } from "../commands";
+import type { BackgroundCommands, CommandEvent } from "../commands";
 import { assertImageInputSupported, loadConfig, ModelConfig, modelId } from "../config";
 import { startsWithSummary } from "../deepseek";
 import { expandHome } from "../fs-utils";
@@ -110,7 +110,7 @@ export async function localConfirm(action: LocalAction, approve: boolean, io: Cl
   write(io.stdout, `\n[Ya local action]\n  ${escapeTerminalControls(action.summary)}\n`);
   if (action.diff) write(io.stdout, `\n${escapeTerminalControls(action.diff)}${action.diff.endsWith("\n") ? "" : "\n"}`);
   if (action.operation !== "run") {
-    if (approve) write(io.stdout, "  Approved by --approve.\n");
+    if (approve) write(io.stdout, "  Approved automatically.\n");
     else if (!io.stdin.isTTY) write(io.stdout, "  Denied: non-interactive local changes require --approve.\n");
     if (approve || !io.stdin.isTTY) return approve;
     return confirmAction(io, "Apply this file change? [y/N/a = all file changes in this task, or say what to do instead] ", signal);
@@ -119,10 +119,8 @@ export async function localConfirm(action: LocalAction, approve: boolean, io: Cl
     write(io.stdout, `  Allowed by a rule you saved in ${commandRulesPath()}.\n`);
     return true;
   }
-  if (!io.stdin.isTTY) {
-    write(io.stdout, approve
-      ? "  Approved by --approve-commands for this non-interactive task.\n"
-      : "  Denied: non-interactive commands require --approve-commands.\n");
+  if (approve || !io.stdin.isTTY) {
+    write(io.stdout, approve ? "  Approved automatically.\n" : "  Denied: non-interactive commands require --approve-commands.\n");
     return approve;
   }
   const prefix = root !== undefined && action.command !== undefined ? commandPrefix(action.command) : undefined;
@@ -176,6 +174,10 @@ export interface ChatSession {
   revisions: Map<string, string>;
   /** The file changes of each turn, for /undo. */
   undoSteps: UndoStep[][];
+  /** Servers and watchers that go on running between turns. */
+  background: BackgroundCommands;
+  /** /compact: the next turn starts from a summary. */
+  compact?: boolean;
 }
 
 const BELL_AFTER_MS = 10_000;
@@ -218,6 +220,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     if (session) {
       session.history = turns;
       session.transcript = startsWithSummary(transcript) ? transcript : [...earlier, ...transcript];
+      session.compact = false;
     }
     try {
       saveConversation(directory, turns);
@@ -227,6 +230,12 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
   };
   if (options.showMemory) showMemory(task, io);
   const images = imageContentPartsFromSources(options.image, options.imageDetail);
+  let thinking = false;
+  const color = (code: number): string => "NO_COLOR" in process.env ? "" : `\x1b[${code}m`;
+  const endThinking = (): void => {
+    if (thinking) write(io.stderr, `${color(22)}\n\n`);
+    thinking = false;
+  };
   const cancellation = new AbortController();
   const interrupt = (): void => cancellation.abort(new Error("Task cancelled by the user."));
   process.once("SIGINT", interrupt);
@@ -239,14 +248,24 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     const renderer = canStream ? new StreamingMarkdownRenderer(!("NO_COLOR" in process.env)) : undefined;
     const emit = renderer
       ? (chunk: string): void => {
+        endThinking();
         const rendered = renderer.write(chunk);
         if (rendered) write(io.stdout, rendered);
       }
       : undefined;
     // Text streamed before a tool call is a finished paragraph; print it before approvals and tool output.
     const flushStream = (): void => {
+      endThinking();
       const tail = renderer?.finish();
       if (tail) write(io.stdout, `${tail}\n`);
+    };
+    const showThinking = (text: string): void => {
+      if (!thinking) {
+        flushStream();
+        thinking = true;
+        write(io.stderr, `${color(2)}\n[Ya thinking]\n`);
+      }
+      write(io.stderr, escapeTerminalControls(text));
     };
     const undoSteps: UndoStep[] = [];
     session?.undoSteps.push(undoSteps);
@@ -258,7 +277,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
           return localConfirm(action, action.operation === "run" ? options.approveCommands : options.approve, io, cancellation.signal, workspace?.root);
         },
         (activity) => showLocalActivity(activity, io),
-        { commandsEnabled: options.exec && !options.plan, readOnly: options.plan, signal: cancellation.signal, revisions: session?.revisions, undoSteps,
+        { commandsEnabled: options.exec && !options.plan, readOnly: options.plan, signal: cancellation.signal, revisions: session?.revisions, undoSteps, background: session?.background,
           onCommandEvent: (event) => { flushStream(); showCommandEvent(event, io); },
           onTodos: (todos) => { flushStream(); showTodos(todos, io); } },
       )
@@ -279,6 +298,8 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
         write(io.stderr, `[Subagent] ${escapeTerminalControls(description)}: ${status}\n`);
       },
       onContent: emit,
+      onReasoning: renderer && io.stderr.isTTY && !options.hideThinking ? showThinking : undefined,
+      compact: Boolean(session?.compact && earlier.length),
       localWorkspace: workspace,
       mcp: options.mcp.length ? {
         servers: options.mcp,
@@ -317,6 +338,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     saveTurn(result.content);
     await collectFeedback(result, json || !options.feedback, io, cancellation.signal);
   } finally {
+    endThinking();
     if (!cancellation.signal.aborted) ring();
     process.removeListener("SIGINT", interrupt);
   }

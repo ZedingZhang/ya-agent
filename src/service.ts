@@ -62,12 +62,16 @@ export interface RunTaskOptions {
   transcript?: ChatMessage[];
   /** Tool rounds before Ya asks for a final answer (default: 60 with a workspace, otherwise 6). */
   maxToolRounds?: number;
+  /** Replaces the earlier conversation with a summary before this turn. */
+  compact?: boolean;
   memoryQuery?: string;
   webMode?: WebMode;
   /** Lets the model ask the user a question while it works in `localWorkspace`. */
   onQuestion?: AskUser;
   onSubagent?: (progress: SubagentProgress) => void;
   onContent?: (content: string) => void;
+  /** Receives the main agent's reasoning while it streams. */
+  onReasoning?: (text: string) => void;
   localWorkspace?: TaskWorkspace;
   mcp?: { servers: string[]; confirm: ConfirmMcpCall; fetch?: FetchLike };
   clientFactory?: (apiKey: DeepSeekCredential, signal?: AbortSignal) => DeepSeekClient;
@@ -160,7 +164,7 @@ export async function runTask(
     try {
       result = await singleAgent(client, task, config, options.webMode ?? "auto", options.onContent,
         localWorkspace, webSearch, images, context, options.signal, mcp,
-        { maxToolRounds: options.maxToolRounds, transcript: options.transcript, onQuestion: options.onQuestion, onSubagent: options.onSubagent });
+        { maxToolRounds: options.maxToolRounds, transcript: options.transcript, compact: options.compact, onReasoning: options.onReasoning, onQuestion: options.onQuestion, onSubagent: options.onSubagent });
     } finally {
       await mcp?.close();
     }

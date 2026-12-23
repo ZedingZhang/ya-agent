@@ -1,6 +1,6 @@
-import { DEFAULT_OUTPUT_WAIT_SECONDS, MAX_COMMAND_LINES, MAX_COMMAND_TIMEOUT_SECONDS, MAX_OUTPUT_WAIT_SECONDS, type CommandEvent } from "./commands";
+import { DEFAULT_OUTPUT_WAIT_SECONDS, MAX_COMMAND_LINES, MAX_COMMAND_TIMEOUT_SECONDS, MAX_OUTPUT_WAIT_SECONDS, type BackgroundCommands, type CommandEvent, type CommandResult } from "./commands";
 import { MAX_EDITS } from "./edits";
-import { MAX_READ_LINES, MAX_SEARCH_RESULTS } from "./local-files";
+import { MAX_READ_LINES, MAX_SEARCH_CONTEXT, MAX_SEARCH_RESULTS } from "./local-files";
 import type { FileChange } from "./file-diff";
 import type { TodoItem } from "./todos";
 import type { ChatMessage, ToolDefinition } from "./types";
@@ -53,7 +53,7 @@ export interface ScopedFolderIO {
   read(file: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string>;
   /** Returns the image as a data URL. */
   image(file: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string>;
-  search(directory: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void, regex?: boolean, glob?: string): Promise<string>;
+  search(directory: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void, regex?: boolean, glob?: string, context?: number): Promise<string>;
   write(file: string, content: string, confirm: (previous: string | undefined, path: string) => Promise<boolean>, signal?: AbortSignal): Promise<{ approved: boolean; previous?: string }>;
   mkdir(path: string, confirm: (path: string) => Promise<boolean>, signal?: AbortSignal): Promise<boolean>;
   edit(path: string, revision: string, edits: unknown, confirm: ConfirmEdit, signal?: AbortSignal): Promise<EditResult>;
@@ -75,10 +75,12 @@ export interface LocalWorkspaceOptions<Scope extends ScopedFolderIO | undefined 
   scopedFolder?: Scope;
   assertAccess?: () => void;
   assertPreviewAccess?: () => void;
-  searchFolder?: (relativeDirectory: string, query: string, regex: boolean, glob?: string) => string;
+  searchFolder?: (relativeDirectory: string, query: string, regex: boolean, glob?: string, context?: number) => string;
   commandsEnabled?: boolean;
   /** Offers only the tools that list, read and search. */
   readOnly?: boolean;
+  /** Offers only those of the workspace's tools that are in this list. */
+  allowedTools?: readonly string[];
   signal?: AbortSignal;
   onCommandEvent?: (event: CommandEvent) => void;
   onFileChange?: (change: FileChange) => void;
@@ -89,6 +91,10 @@ export interface LocalWorkspaceOptions<Scope extends ScopedFolderIO | undefined 
   taskApprovals?: Set<string>;
   /** Revision of each file as the model last saw it; a chat passes one map to all its turns. */
   revisions?: Map<string, string>;
+  /** Holds the background commands of a whole chat, which must stop them itself. Otherwise they end with the task. */
+  background?: BackgroundCommands;
+  /** Collects the results of finished commands. */
+  commandResults?: CommandResult[];
   /** Collects the applied file changes for undo(). */
   undoSteps?: UndoStep[];
 }
@@ -127,7 +133,7 @@ export const LOCAL_RUN_TOOL = tool(
     command: { type: "string", minLength: 1, maxLength: 8_192, description: `At most ${MAX_COMMAND_LINES} lines, one with cmd.exe. Consecutive blank or whitespace-only lines are refused.` },
     cwd: { type: "string", description: "Working directory relative to the workspace (default: .)." },
     timeout_seconds: { type: "integer", minimum: 1, maximum: MAX_COMMAND_TIMEOUT_SECONDS, description: "Timeout in seconds (default: 120, max: 600). Does not apply in the background." },
-    background: { type: "boolean", description: "Keep the command running while you go on. It stops when this task ends." },
+    background: { type: "boolean", description: "Keep the command running while you go on. It stops when the task ends, or in an interactive chat when the chat ends." },
   },
   ["command"],
   false,
@@ -166,6 +172,7 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
       query: { type: "string" },
       regex: { type: "boolean", description: "Treat query as a regular expression (default: false)." },
       glob: { type: "string", description: "Only search files that match, such as *.ts, src/**/*.test.ts or *.{ts,tsx}. A pattern with / is relative to path." },
+      context: { type: "integer", minimum: 0, maximum: MAX_SEARCH_CONTEXT, description: "Lines to show before and after each match (default: 0). text then starts at startLine." },
       ...pathProperty,
     },
   ),
@@ -178,17 +185,20 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "local_edit",
-    "Edit an existing non-sensitive writable UTF-8 file with exact old_text/new_text replacements. Read the file first; a file you just wrote or edited needs no new read. Each old_text must occur exactly once in the original file, with enough context to disambiguate; ranges cannot overlap. No fuzzy matching; \\n also matches the line breaks of a CRLF file. A batch is approved and applied as a whole; read-only files and files that changed since you read them are rejected. On conflict, read again and rebuild the edits.",
+    "Edit an existing non-sensitive writable UTF-8 file with exact old_text/new_text replacements. Read the file first; a file you just wrote or edited needs no new read. Each old_text must occur exactly once in the original file, with enough context to disambiguate, unless replace_all is set; ranges cannot overlap. No fuzzy matching; \\n also matches the line breaks of a CRLF file. A batch is approved and applied as a whole; read-only files and files that changed since you read them are rejected. On conflict, read again and rebuild the edits.",
     {
       ...pathProperty,
-
       edits: {
         type: "array",
         minItems: 1,
         maxItems: MAX_EDITS,
         items: {
           type: "object",
-          properties: { old_text: { type: "string", minLength: 1 }, new_text: { type: "string" } },
+          properties: {
+            old_text: { type: "string", minLength: 1 },
+            new_text: { type: "string" },
+            replace_all: { type: "boolean", description: "Replace every occurrence, for example to rename something (default: false)." },
+          },
           required: ["old_text", "new_text"],
           additionalProperties: false,
         },

@@ -39,8 +39,9 @@ interface Request { messages: ChatMessage[]; tools?: ToolDefinition[] }
 const call = (name: string, args: unknown) => ({ content: "", tool_calls: [{ id: `call-${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] });
 
 /** Runs the CLI against scripted model replies. */
-async function run(argv: string[], replies: object[], answers?: string[]) {
+async function run(argv: string[], replies: object[], answers?: string[], options = ["--web", "off", "--stream", "off", "--local", "--workspace", root]) {
   const requests: Request[] = [];
+  const prompts: string[] = [];
   const fetcher: FetchLike = async (_url, init) => {
     requests.push(JSON.parse(String(init?.body)) as Request);
     return Response.json({ choices: [{ message: { role: "assistant", ...replies.shift() } }], usage: { prompt_tokens: 1_000, prompt_cache_hit_tokens: 250, completion_tokens: 20 } });
@@ -49,16 +50,17 @@ async function run(argv: string[], replies: object[], answers?: string[]) {
   const [stdout, stderr] = [new Capture(isTTY), new Capture(isTTY)];
   const io: CliIo = {
     stdin: Object.assign(new PassThrough(), { isTTY }), stdout, stderr,
-    prompt: async () => {
+    prompt: async (question) => {
+      prompts.push(question);
       const answer = answers?.shift();
       if (answer === undefined) throw new Error("Input closed.");
       return answer;
     },
   };
-  const code = await main([...argv, "--web", "off", "--stream", "off", "--local", "--workspace", root], {
+  const code = await main([...argv, ...options], {
     io, runtime: { loadApiKey: () => "key", loadAccountCredential: () => undefined, createClient: () => new DeepSeekClient("key", fetcher) },
   });
-  return { code, requests, stdout: stdout.output, stderr: stderr.output };
+  return { code, requests, prompts, stdout: stdout.output, stderr: stderr.output };
 }
 
 describe("reading images", () => {
@@ -243,9 +245,94 @@ describe("slash commands in ya chat", () => {
   });
 });
 
+describe("starting ya", () => {
+  const names = (request: Request): string[] => request.tools!.map((tool) => tool.function.name);
+
+  it("chats with file tools and commands when no command is given", async () => {
+    const { code, requests, stderr } = await run([], [{ content: "Hi" }], ["hello", "/exit"], ["--web", "off", "--workspace", root]);
+    expect(code).toBe(0);
+    expect(names(requests[0]!)).toEqual(expect.arrayContaining(["local_edit", "local_run"]));
+    expect(stderr).toContain(`Workspace: ${root} (shell commands enabled)`);
+    expect((await run([], [], ["/exit"], [])).code).toBe(0);
+    expect((await run(["--version"], [], ["/exit"], [])).prompts).toEqual([]);
+    expect((await run([], [], undefined, [])).code).not.toBe(0);
+  });
+
+  it("adds the saved options to ask and chat, and lets the command line change them", async () => {
+    writeFileSync(join(home.path, "cli-options"), "# mine\r\n--model pro\r\n\r\n--local\r\n");
+    const options = ["--web", "off", "--workspace", root];
+    const saved = await run(["ask", "hello"], [{ content: "Hi" }], undefined, options);
+    expect(saved.requests[0]).toMatchObject({ model: "deepseek-v4-pro" });
+    expect(names(saved.requests[0]!)).toContain("local_read");
+    expect((await run(["ask", "hello", "--model", "flash"], [{ content: "Hi" }], undefined, options)).requests[0]).toMatchObject({ model: "deepseek-flash" });
+    writeFileSync(join(home.path, "cli-options"), "model pro");
+    expect(await run(["ask", "hello"], [], undefined, options)).toMatchObject({ code: 2, stderr: expect.stringContaining("must be one option") as unknown });
+    expect((await run(["mcp", "list"], [], undefined, [])).code).toBe(0);
+  });
+});
+
+describe("automatic approval in ya chat", () => {
+  it("is turned on and off with /auto", async () => {
+    const write = (content: string) => call("local_write", { path: "a.txt", content });
+    const { prompts, stderr } = await run(["chat"], [write("one"), { content: "Done" }, write("two"), { content: "Done" }], ["/auto", "go", "/auto", "again", "n", "/exit"]);
+    expect(text("a.txt")).toBe("one");
+    expect(prompts[1]).toBe("\nauto › ");
+    expect(prompts.filter((prompt) => prompt.startsWith("Apply this file change?"))).toHaveLength(1);
+    expect(stderr).toMatch(/approval on: Ya changes files without asking[\s\S]*approval off/u);
+  });
+});
+
+describe("background commands in ya chat", () => {
+  it("go on running in the next turn and stop with the chat", async () => {
+    writeFileSync(file("server.cjs"), "require('fs').writeFileSync('pid', String(process.pid)); console.log('ready'); setInterval(() => {}, 1000)");
+    const { requests, stderr } = await run(["chat", "--exec", "--approve-commands"], [
+      call("local_run", { command: `"${process.execPath}" server.cjs`, background: true }), { content: "Started" },
+      call("local_output", { id: "bg1", wait_seconds: 0 }), { content: "Still there" },
+    ], ["serve", "check it", "/exit"]);
+    expect(JSON.parse(String(requests[3]!.messages.at(-1)!.content))).toMatchObject({ id: "bg1", status: "running" });
+    expect(stderr).toContain("[Ya command cancelled]");
+    expect(() => process.kill(Number(text("pid")), 0)).toThrow();
+  }, 20_000);
+});
+
+describe("thinking", () => {
+  const events = (...deltas: object[]): Response => new Response(
+    [...deltas.map((delta) => ({ choices: [{ delta }] })), { choices: [{ delta: {}, finish_reason: "stop" }] }].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n",
+    { headers: { "Content-Type": "text/event-stream" } });
+  const ask = async (...flags: string[]) => {
+    const [stdout, stderr] = [new Capture(true), new Capture(true)];
+    const io: CliIo = { stdin: Object.assign(new PassThrough(), { isTTY: true }), stdout, stderr, prompt: async () => "" };
+    const fetcher: FetchLike = async () => events({ reasoning_content: "First, " }, { reasoning_content: "look.\x1b[2J" }, { content: "Answer" });
+    expect(await main(["ask", "why?", "--thinking", "on", "--no-feedback", ...flags], {
+      io, runtime: { loadApiKey: () => "key", loadAccountCredential: () => undefined, createClient: () => new DeepSeekClient("key", fetcher) },
+    })).toBe(0);
+    return { stdout: stdout.output, stderr: stderr.output };
+  };
+
+  it("is shown on stderr before the answer, without terminal controls, unless hidden", async () => {
+    for (const flags of [["--web", "off"], ["--web", "auto"]]) {
+      const { stdout, stderr } = await ask(...flags);
+      expect(stderr).toMatch(/\[Ya thinking\]\nFirst, look\./u);
+      expect(stderr).not.toContain("\x1b[2J");
+      expect(stdout).toContain("Answer");
+      expect(stdout).not.toContain("First");
+    }
+    expect((await ask("--hide-thinking")).stderr).not.toContain("First");
+  });
+});
+
 describe("long conversations", () => {
+  it("start from a summary after /compact", async () => {
+    const { requests, stderr } = await run(["chat"], [{ content: "One" }, { content: "Notes" }, { content: "Two" }, { content: "Three" }], ["/compact", "first", "/compact", "second", "third", "/exit"]);
+    expect(stderr).toContain("no conversation to summarize");
+    expect(requests).toHaveLength(4);
+    const turns = (request: Request) => request.messages.filter(({ role }) => role !== "system").map(({ content }) => String(content).split("\n").at(-1));
+    expect(turns(requests[2]!)).toEqual(["Notes", "second"]);
+    expect(turns(requests[3]!)).toEqual(["Notes", "second", "Two", "third"]);
+  });
+
   it("go on from a summary in ya chat", async () => {
-    const long = (letter: string) => letter.repeat(250_000);
+    const long = (letter: string) => letter.repeat(800_000);
     const { code, requests } = await run(["chat"], [{ content: "One" }, { content: "Notes" }, { content: "Two" }, { content: "Three" }], [long("a"), long("b"), "next", "/exit"]);
     expect(code).toBe(0);
     expect(requests).toHaveLength(4);

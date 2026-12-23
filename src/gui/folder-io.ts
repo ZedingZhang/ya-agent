@@ -12,7 +12,7 @@ import { FOLDER_CHECK_TIMEOUT_MS, FolderGrants, folderIdentityExecutable, native
 
 type Operation =
   | { kind: "probe" | "list" | "read" | "image"; path: string }
-  | { kind: "search"; path: string; query: string; regex?: boolean; glob?: string }
+  | { kind: "search"; path: string; query: string; regex?: boolean; glob?: string; context?: number }
   | { kind: "write"; path: string; content: string }
   | { kind: "mkdir"; path: string }
   | { kind: "edit"; path: string; expectedRevision: string; edits: unknown }
@@ -69,8 +69,8 @@ export class GrantedFolderIO implements ScopedFolderIO {
     return runWorker(this.request({ kind: "image", path }), signal, undefined, onResolved);
   }
 
-  search(path: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void, regex = false, glob?: string): Promise<string> {
-    return runWorker(this.request({ kind: "search", path, query, regex, glob }), signal, undefined, onResolved);
+  search(path: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void, regex = false, glob?: string, context?: number): Promise<string> {
+    return runWorker(this.request({ kind: "search", path, query, regex, glob, context }), signal, undefined, onResolved);
   }
 
   async write(path: string, content: string, confirm: (previous: string | undefined, path: string) => Promise<boolean>, signal?: AbortSignal): Promise<{ approved: boolean; previous?: string }> {
@@ -310,7 +310,7 @@ async function execute(request: FolderRequest, confirm?: ConfirmWorker): Promise
     check();
     if (isSensitive(file ? join(realpathSync.native("."), basename(path)) : realpathSync.native("."))) throw new Error("Access to sensitive paths is blocked.");
     const value = operation.kind === "search"
-      ? searchFiles(path, operation.query, operation.regex === true, (entry) => join(displayPath, relative(path, entry)), checkAccess, verifyCwd, operation.glob)
+      ? searchFiles(path, operation.query, operation.regex === true, (entry) => join(displayPath, relative(path, entry)), checkAccess, verifyCwd, operation.glob, operation.context)
       : operation.kind === "image" ? readImageUrl(basename(path))
         : file ? readRegularText(basename(path)) : listDirectory(".", displayPath);
     check();

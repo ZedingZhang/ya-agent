@@ -50,7 +50,7 @@ describe("command execution and verification", () => {
       const { confirm, onCommandEvent, workspace, output } = open();
       const started = await parse(workspace.run({ command: nodeCommand("server.cjs"), background: true }));
       expect(started).toMatchObject({ id: "bg1", status: "running", output: "ready\n" });
-      expect(confirm.mock.calls[0]![0].summary).toMatch(/in the background[\s\S]*until it exits or the task ends/u);
+      expect(confirm.mock.calls[0]![0].summary).toMatch(/in the background[\s\S]*until it exits or this task or chat ends/u);
       expect(await output({ id: "bg1", wait_seconds: 3 })).toMatchObject({ status: "running", output: "later\n" });
       expect(await output({ id: "bg1", stop: true })).toMatchObject({ status: "cancelled", output: "" });
       expect(onCommandEvent.mock.calls[0]![0]).toMatchObject({ type: "start", background: true });

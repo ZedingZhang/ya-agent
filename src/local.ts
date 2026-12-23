@@ -14,7 +14,7 @@ import { expandHome } from "./fs-utils";
 import { errorMessage } from "./guards";
 import { readImageUrl } from "./images";
 import {
-  MAX_TEXT_BYTES, isSensitive, listDirectory, outsideWorkspace, physicalWorkspacePath, readText, readWindow, readWindowOptions, searchFiles,
+  MAX_SEARCH_CONTEXT, MAX_TEXT_BYTES, isSensitive, listDirectory, outsideWorkspace, physicalWorkspacePath, readText, readWindow, readWindowOptions, searchFiles,
 } from "./local-files";
 import {
   isApproved, LOCAL_OUTPUT_TOOL, LOCAL_RUN_TOOL, LOCAL_TOOLS, refusal,
@@ -48,8 +48,8 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   readonly root: string;
   confirm: LocalConfirmation;
   readonly onActivity?: LocalActivityObserver;
-  readonly commandResults: CommandResult[] = [];
-  private readonly background = new BackgroundCommands();
+  readonly commandResults: CommandResult[];
+  private readonly background: BackgroundCommands;
   private readonly taskApprovals: Set<string>;
   /** Changes and commands run one at a time, so this belongs to the current one. */
   private decision?: ApprovalDecision;
@@ -69,6 +69,8 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     this.onActivity = onActivity;
     this.taskApprovals = options.taskApprovals ?? new Set();
     this.revisions = options.revisions ?? new Map();
+    this.commandResults = options.commandResults ?? [];
+    this.background = options.background ?? new BackgroundCommands();
   }
 
   get folderScoped(): boolean { return Boolean(this.options.scopedFolder); }
@@ -95,12 +97,27 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     });
   }
 
+  /** A copy for a subagent that may change files. Approvals, undo and commands stay those of the task. */
+  withTools(allowedTools: readonly string[]): LocalWorkspace<Scope> {
+    const commandsEnabled = this.commandsEnabled && allowedTools.includes("local_run");
+    return new LocalWorkspace(this.root, this.confirm, this.onActivity, {
+      ...this.options, commandsEnabled, allowedTools: commandsEnabled ? [...allowedTools, "local_output"] : allowedTools,
+      taskApprovals: this.taskApprovals, revisions: undefined, background: this.background, commandResults: this.commandResults,
+    });
+  }
+
   get tools(): ToolDefinition[] {
-    if (this.isReadOnly) return LOCAL_TOOLS.filter((tool) => Object.hasOwn(this.toolHandlers, tool.function.name));
-    return [...LOCAL_TOOLS, ...(this.commandsEnabled ? [LOCAL_RUN_TOOL, LOCAL_OUTPUT_TOOL] : []), TODO_TOOL];
+    const { toolHandlers } = this;
+    return [...LOCAL_TOOLS, LOCAL_RUN_TOOL, LOCAL_OUTPUT_TOOL, TODO_TOOL].filter((tool) => Object.hasOwn(toolHandlers, tool.function.name));
   }
 
   get toolHandlers(): Record<string, ToolHandler> {
+    const { allowedTools } = this.options;
+    const handlers = this.allToolHandlers();
+    return allowedTools ? Object.fromEntries(Object.entries(handlers).filter(([name]) => allowedTools.includes(name))) : handlers;
+  }
+
+  private allToolHandlers(): Record<string, ToolHandler> {
     const reading: Record<string, ToolHandler> = {
       local_list: (arguments_, signal) => this.list(arguments_, signal),
       local_read: (arguments_, signal, attach) => this.read(arguments_, signal, attach),
@@ -310,7 +327,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       const lineCount = command.split("\n").length;
       const action: LocalAction = {
         operation: "run", paths: [cwd], command, ...(background ? { background } : {}),
-        summary: `Run command${background ? " in the background" : ""} (${lineCount} ${lineCount === 1 ? "line" : "lines"}):\n${command}\nDirectory: ${cwd}\n${background ? "Runs until it exits or the task ends." : `Timeout: ${timeout}s`}\nRuns with your account permissions and can modify files or access the network.`,
+        summary: `Run command${background ? " in the background" : ""} (${lineCount} ${lineCount === 1 ? "line" : "lines"}):\n${command}\nDirectory: ${cwd}\n${background ? "Runs until it exits or this task or chat ends." : `Timeout: ${timeout}s`}\nRuns with your account permissions and can modify files or access the network.`,
       };
       if (!(await this.confirmed(action))) {
         return { approved: false as const };
@@ -363,8 +380,8 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     return JSON.stringify(await this.background.read(id, wait, stop, this.options.signal));
   }
 
-  /** Ends the commands that still run in the background. */
-  stopCommands(): Promise<void> { return this.background.stopAll(); }
+  /** Ends the commands that still run in the background, unless they belong to a longer chat. */
+  async stopCommands(): Promise<void> { if (!this.options.background) await this.background.stopAll(); }
 
   /** The directory a command starts in. A desktop grant checks it through the folder worker, like every file operation. */
   private commandDirectory(cwd: string): string | Promise<string> {
@@ -439,25 +456,28 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   search(this: LocalWorkspace<undefined>, arguments_: ToolArguments, signal?: AbortSignal): string;
   search(arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string>;
   search(arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string> {
-    const { query = "", glob } = arguments_;
+    const { query = "", glob, context = 0 } = arguments_;
     if (glob !== undefined && (typeof glob !== "string" || !glob.trim())) throw new Error("glob must be a non-empty string.");
     if (typeof query !== "string" || (!query.trim() && (query || glob === undefined))) throw new Error("A non-empty search query is required.");
     if (arguments_.regex !== undefined && typeof arguments_.regex !== "boolean") throw new Error("regex must be true or false.");
     const regex = arguments_.regex === true;
+    if (typeof context !== "number" || !Number.isInteger(context) || context < 0 || context > MAX_SEARCH_CONTEXT) {
+      throw new Error(`context must be an integer from 0 to ${MAX_SEARCH_CONTEXT}.`);
+    }
     let root = this.resolveInput(arguments_.path ?? ".");
     if (isSensitive(root)) throw new Error("Searching sensitive directories is blocked in local mode.");
     if (this.options.scopedFolder) {
       const active = this.operationSignal(signal);
       return this.options.scopedFolder.search(this.scopedPath(root), query, active,
-        (resolved) => { root = join(this.root, resolved); }, regex, glob).then((result) => {
+        (resolved) => { root = join(this.root, resolved); }, regex, glob, context).then((result) => {
         active?.throwIfAborted();
         return this.finishReadOnly("search", root, result);
       });
     }
     if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error(`Not a directory: ${root}`);
     const result = this.options.searchFolder
-      ? this.options.searchFolder(this.relativePath(root), query, regex, glob)
-      : searchFiles(root, query, regex, (path) => this.relativePath(path), this.options.assertAccess, undefined, glob);
+      ? this.options.searchFolder(this.relativePath(root), query, regex, glob, context)
+      : searchFiles(root, query, regex, (path) => this.relativePath(path), this.options.assertAccess, undefined, glob, context);
     return this.finishReadOnly("search", root, result);
   }
 

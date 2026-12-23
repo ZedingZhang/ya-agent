@@ -489,10 +489,10 @@ describe("CLI", () => {
     } else expect(capture.stdout.output).toContain("require --approve-commands");
   });
 
-  it("prompts interactively for each exact command even with an automatic approval flag", async () => {
+  it("prompts interactively for each exact command without --approve-commands", async () => {
     const capture = fakeIo(true, ["n"]);
     const action: LocalAction = { operation: "run", paths: [home.path], summary: "Run command: npm test" };
-    expect(await localConfirm(action, true, capture.io)).toBe(false);
+    expect(await localConfirm(action, false, capture.io)).toBe(false);
     expect(capture.prompts).toEqual(["Run this command? [y/N/a = this command again in this task, or say what to do instead] "]);
     expect(capture.stdout.output).toContain("npm test");
   });
@@ -506,12 +506,13 @@ describe("CLI", () => {
     expect(capture.prompts[0]).toBe("Apply this file change? [y/N/a = all file changes in this task, or say what to do instead] ");
   });
 
-  it("applies --approve to file changes in a terminal, but not to commands", async () => {
-    const capture = fakeIo(true, ["n"]);
+  it("applies each automatic approval in a terminal too, and still shows the action", async () => {
+    const capture = fakeIo(true);
     expect(await localConfirm({ operation: "write", paths: [home.path], summary: "Create text file" }, true, capture.io)).toBe(true);
     expect(capture.prompts).toEqual([]);
-    expect(await localConfirm({ operation: "run", paths: [home.path], summary: "Run command", command: "npm test" }, true, capture.io, undefined, home.path)).toBe(false);
-    expect(capture.prompts).toHaveLength(1);
+    expect(await localConfirm({ operation: "run", paths: [home.path], summary: "Run command", command: "npm test" }, true, capture.io, undefined, home.path)).toBe(true);
+    expect(capture.prompts).toEqual([]);
+    expect(capture.stdout.output).toMatch(/Create text file[\s\S]*Run command[\s\S]*Approved automatically/u);
   });
 
   it("answers p to always allow a command prefix in one workspace", async () => {

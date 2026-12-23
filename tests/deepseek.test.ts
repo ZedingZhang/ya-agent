@@ -7,10 +7,12 @@ import {
   MAX_TOOL_CALL_ROUNDS,
   MAX_TOOL_ROUNDS_LIMIT,
   TRUNCATED_ANSWER_NOTICE,
-  MAX_CONTEXT_CHARS,
+  MAX_CONTEXT_TOKENS,
   startsWithSummary,
   type FetchLike,
+  type LoopOptions,
 } from "../src/deepseek";
+import { estimateTokens } from "../src/tokens";
 import type { ChatMessage, ToolCall, ToolDefinition, ToolHandler, ToolArguments } from "../src/types";
 
 function jsonResponse(value: unknown, status = 200): Response {
@@ -670,17 +672,17 @@ describe("DeepSeek streamed tool loop", () => {
 });
 
 describe("summaries of a full context", () => {
-  const long = (letter: string) => letter.repeat(MAX_CONTEXT_CHARS * 0.4);
+  const long = (letter: string) => letter.repeat(MAX_CONTEXT_TOKENS * 0.4 / 0.3);
   const user = (content: string): ChatMessage => ({ role: "user", content });
   const system: ChatMessage = { role: "system", content: "rules" };
   /** Calls the tool in each round until the results run out; answers a request for a summary with one. */
-  const run = async (messages: ChatMessage[], results: string[], earlier?: { from: number; to: number }) => {
+  const run = async (messages: ChatMessage[], results: string[], options?: LoopOptions, count = estimateTokens) => {
     const requests: Array<{ messages: ChatMessage[]; tool_choice?: string }> = [];
     let round = 0;
     const fetcher: FetchLike = async (_url, init) => {
       const request = payloadFrom(init) as unknown as typeof requests[number];
       requests.push(request);
-      const usage = { prompt_tokens: 1 };
+      const usage = { prompt_tokens: count(request.messages) };
       if (String(request.messages.at(-1)!.content).startsWith("The context is full.")) return jsonResponse({ choices: [{ message: { role: "assistant", content: `Notes ${requests.length}` } }], usage });
       const message = round < results.length ? { role: "assistant", content: "", tool_calls: [{ id: `c${round++}`, type: "function", function: { name: "look", arguments: "{}" } }] } : { role: "assistant", content: "done" };
       return jsonResponse({ choices: [{ message }], usage });
@@ -688,7 +690,7 @@ describe("summaries of a full context", () => {
     const transcript: ChatMessage[] = [];
     const look: ToolHandler = () => results[round - 1]!;
     const reply = await new DeepSeekClient("key", fetcher).runWithTools(messages, new ModelConfig(), 100,
-      [{ type: "function", function: { name: "look", description: "", parameters: { type: "object", properties: {} } } }], { look }, 10, undefined, undefined, transcript, earlier);
+      [{ type: "function", function: { name: "look", description: "", parameters: { type: "object", properties: {} } } }], { look }, 10, undefined, undefined, transcript, options);
     return { reply, requests, transcript, sizes: requests.map((request) => request.messages.length) };
   };
 
@@ -703,7 +705,7 @@ describe("summaries of a full context", () => {
     expect(after[1]!.content).toMatch(/^\[Ya: summary[^\n]*\nNotes 4$/u);
     expect(after[2]!.content).toBe("task");
     expect(after[4]!.content).toBe(long("c"));
-    expect(reply.usage).toMatchObject({ prompt_tokens: 5 });
+    expect(reply.usage).toMatchObject({ prompt_tokens: requests.reduce((sum, request) => sum + estimateTokens(request.messages), 0) });
     expect(startsWithSummary(transcript)).toBe(true);
     expect(transcript.slice(1)).toEqual([...after.slice(3), { role: "assistant", content: "done" }]);
   });
@@ -717,6 +719,22 @@ describe("summaries of a full context", () => {
     // A summary from an earlier turn does not make this turn replace the turns after it.
     const next = await run([system, transcript[0]!, user("later"), user("task")], [], { from: 1, to: 3 });
     expect(startsWithSummary(next.transcript)).toBe(false);
+  });
+
+  it("goes by the tokens the provider counted, not by the length of the text", async () => {
+    expect((await run([system, user("task")], [long("a"), long("b"), long("c")], {}, () => 1_000)).requests).toHaveLength(4);
+    const results = ["a", "b", "c"].map((letter) => letter.repeat(MAX_CONTEXT_TOKENS));
+    expect((await run([system, user("task")], results)).requests).toHaveLength(4);
+    expect((await run([system, user("task")], results, {}, (messages) => 2 * estimateTokens(messages))).requests.length).toBeGreaterThan(4);
+  });
+
+  it("summarizes a short conversation on request, once, and only if there is one", async () => {
+    const messages = [system, user("profile"), user("earlier"), user("task")];
+    const { requests, transcript } = await run(messages, ["found"], { from: 2, to: 3, compact: true });
+    expect(requests[1]!.messages.map(({ content }) => String(content).split("\n").at(-1))).toEqual(["rules", "profile", "Notes 1", "task"]);
+    expect(requests).toHaveLength(3);
+    expect(startsWithSummary(transcript)).toBe(true);
+    expect((await run([system, user("task")], [], { compact: true })).requests).toHaveLength(1);
   });
 
   it("does not summarize when little would go away", async () => {

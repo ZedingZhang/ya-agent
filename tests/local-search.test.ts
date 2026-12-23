@@ -37,6 +37,19 @@ describe("local_search", () => {
     expect(() => search("x", { glob: "{a,b}".repeat(20) })).toThrow("too many");
   });
 
+  it("shows lines around a match, and bounds the text of all results", () => {
+    put("a.txt", "1\n2\n3 needle\n4\n5\n6 needle");
+    expect(search("needle", { context: 1 })).toEqual([
+      { path: "a.txt", match: "text", line: 3, startLine: 2, text: "2\n3 needle\n4" },
+      { path: "a.txt", match: "text", line: 6, startLine: 5, text: "5\n6 needle" },
+    ]);
+    for (const context of [-1, 6, 1.5, "1"]) expect(() => search("needle", { context })).toThrow("context must be an integer from 0 to 5");
+    put("long.txt", `needle${"x".repeat(500)}\n`.repeat(90));
+    const output = new LocalWorkspace(root, () => false).search({ query: "needle", glob: "long.txt", context: 5 });
+    expect(output.length).toBeLessThan(100_000);
+    expect(JSON.parse(output)).toMatchObject({ limited: true });
+  });
+
   it("matches case-sensitive regular expressions in lines and file names", () => {
     put("src/parser.ts", "export function parseConfig() {}\nconst PARSE_LIMIT = 3;\n// parse later\n");
     put("src/report-2024.md", "nothing here\n");

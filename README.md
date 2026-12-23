@@ -19,7 +19,7 @@ Work directly with the default **Ya** bot or create named bots for ongoing proje
 - **Built for DeepSeek:** supports `deepseek-flash` (`DeepSeek-V4.1-Flash-1214`, vision) and `deepseek-v4-pro` (`DeepSeek-V4-Pro-0813`), thinking effort (`low`, `high`, `max`), browser platform-account sign-in (PKCE), and API keys.
 - **Per-bot folder access & diff approval:** desktop bots start with no filesystem access until you grant one folder; file tools cannot delete files and show diffs before writing; shell commands (desktop **Allow shell commands**, CLI `--local --exec`) require separate confirmation.
 - **Reviewable local memory:** feedback after an answer creates candidate memory cards in local SQLite (`octop-memory==1.0.4`); only cards you approve are recalled in future tasks.
-- **Subagents:** the model can hand research to up to four parallel read-only subagents, each with its own context, and gets back only their reports. The CLI and desktop show their progress.
+- **Subagents:** the model can hand research to up to four parallel read-only subagents, each with its own context, and gets back only their reports. You can [describe your own](docs/cli-and-tools.md#your-own-subagents) in Markdown, also ones that edit files or run commands. The CLI and desktop show their progress.
 - **Instruction files:** `~/.ya/AGENTS.md` applies to every task; workspace tasks also load `AGENTS.md` and `CLAUDE.md` from the workspace root and from the folders they work in. [Details](docs/cli-and-tools.md#instruction-files)
 - **Long conversations** continue from a summary the model writes when the context is full. [Details](docs/cli-and-tools.md#long-conversations)
 - **Agent skills** let desktop bots and the CLI reuse workflows from `SKILL.md` files. Start a request with `$skill-name` or let Ya choose from personal and authorized workspace skills. [Write and use a skill](docs/cli-and-tools.md#agent-skills)
@@ -98,7 +98,7 @@ ya ask --format markdown "Create a concise table" > answer.md
 
 # Multi-turn: follow up on the last answer here, or chat interactively
 ya ask -c "Now make it shorter"
-ya chat --local --exec   # /undo takes back file changes, /plan toggles plan mode, /model, /<skill>
+ya   # same as: ya chat --local --exec; /undo, /plan, /auto (approve automatically), /compact, /model, /<skill>
 
 # Plan without changing anything, or get JSON for a script
 ya ask --local --plan "How should we add pagination?"

@@ -42,6 +42,16 @@ describe("skill discovery", () => {
     expect(JSON.parse(await skills.get("release")!.load())).toMatchObject({ scope: "workspace", directory: join(".agents", "skills", "release") });
   });
 
+  it("also finds the skills of Claude Code, after those in .agents", async () => {
+    install(join(project, ".agents", "skills"), "notes", document);
+    install(join(project, ".claude", "skills"), "notes", document.replace("decisions", "risks"));
+    install(join(project, ".claude", "skills"), "release", document.replace("name: notes\r\n", ""));
+    const skills = await discoverSkills(new LocalWorkspace(project, () => false));
+    expect([...skills.keys()]).toEqual(["notes", "release"]);
+    expect(await skills.get("notes")!.load()).toContain("decisions");
+    expect(JSON.parse(await skills.get("release")!.load())).toMatchObject({ directory: join(".claude", "skills", "release") });
+  });
+
   it("revalidates both the grant and the revision before loading a workspace skill", async () => {
     const path = install(join(project, ".agents", "skills"), "notes", document);
     let granted = true;

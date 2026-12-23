@@ -18,6 +18,10 @@ import { BOT_PERMISSIONS_DIR } from "./config";
 export const MAX_TEXT_BYTES = 1024 * 1024;
 export const MAX_LIST_ENTRIES = 200;
 export const MAX_SEARCH_RESULTS = 100;
+export const MAX_SEARCH_CONTEXT = 5;
+/** Text of all results together, so that context lines cannot flood the model's context. */
+const MAX_SEARCH_CHARS = 64 * 1024;
+const MAX_SEARCH_LINE_CHARS = 400;
 export const MAX_READ_LINES = 2_000;
 export const MAX_READ_CHARS = 256 * 1024;
 
@@ -242,7 +246,7 @@ export function isSensitive(path: string): boolean {
   const parts = path.toLocaleLowerCase("und").split(sep);
   if (parts.includes(".git") || parts.includes(BOT_PERMISSIONS_DIR)) return true;
   if (lowered === ".env" || lowered.startsWith(".env.")) return true;
-  if (["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "credentials.json", "mcp.json", "command-rules.json", "ya-hooks.json", ".git-credentials", ".netrc", ".npmrc"].includes(lowered)) return true;
+  if (["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "credentials.json", "mcp.json", "command-rules.json", "ya-hooks.json", "cli-options", ".git-credentials", ".netrc", ".npmrc"].includes(lowered)) return true;
   return [".pem", ".key", ".p12", ".pfx", ".kdbx", ".der", ".token"].includes(extension) || isSecretStore(lowered);
 }
 
@@ -308,17 +312,19 @@ export function readRegularText(name: string): string {
 
 export function searchFiles(
   root: string, query: string, regex: boolean, displayPath: (path: string) => string, checkAccess?: () => void, verifyCwd?: (directory: string) => void,
-  glob?: string,
+  glob?: string, context = 0,
 ): string {
   const matches = query ? searchMatcher(query, regex) : () => true;
   const included = glob === undefined ? undefined : globFilter(glob);
   const results: Array<Record<string, unknown>> = [];
+  let chars = 0;
+  const full = (): boolean => results.length >= MAX_SEARCH_RESULTS || chars >= MAX_SEARCH_CHARS;
   for (const path of walkFiles(root, checkAccess, verifyCwd)) {
     if (included && !included(relative(root, path))) continue;
     const relativePath = displayPath(path);
     if (matches(basename(path))) {
       results.push({ path: relativePath, match: "filename" });
-      if (results.length >= MAX_SEARCH_RESULTS) break;
+      if (full()) break;
     }
     if (!query) continue;
     let text: string;
@@ -330,18 +336,18 @@ export function searchFiles(
     }
     verifyCwd?.(dirname(path));
     const lines = text.split(/\r?\n/u);
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index] ?? "";
-      if (matches(line)) {
-        results.push({ path: relativePath, match: "text", line: index + 1, text: line.slice(0, 400) });
-        if (results.length >= MAX_SEARCH_RESULTS) break;
-      }
+    for (let index = 0; index < lines.length && !full(); index += 1) {
+      if (!matches(lines[index]!)) continue;
+      const start = Math.max(0, index - context);
+      const excerpt = lines.slice(start, index + context + 1).map((line) => line.slice(0, MAX_SEARCH_LINE_CHARS)).join("\n");
+      results.push({ path: relativePath, match: "text", line: index + 1, ...(context ? { startLine: start + 1 } : {}), text: excerpt });
+      chars += excerpt.length;
     }
-    if (results.length >= MAX_SEARCH_RESULTS) break;
+    if (full()) break;
   }
   verifyCwd?.(root);
   checkAccess?.();
-  return JSON.stringify({ ...(query ? { query } : {}), ...(regex ? { regex } : {}), ...(glob === undefined ? {} : { glob }), results, limited: results.length >= MAX_SEARCH_RESULTS });
+  return JSON.stringify({ ...(query ? { query } : {}), ...(regex ? { regex } : {}), ...(glob === undefined ? {} : { glob }), results, limited: full() });
 }
 
 function* walkFiles(
