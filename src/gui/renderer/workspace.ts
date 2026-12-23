@@ -442,7 +442,6 @@ export function createWorkspaceActions(store: RendererStore) {
         if ("folderAccessChanged" in result) throw new Error("Unexpected folder check for an ordinary chat.");
       }
       const { turn, answer } = beginTurn();
-      if (result.taskId) turn.taskId = result.taskId;
       turn.answer = result.content;
       turn.status = "complete";
       store.lastAnswer = result.content;

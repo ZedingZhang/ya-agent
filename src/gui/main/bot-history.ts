@@ -214,11 +214,11 @@ export class BotHistoryStore {
     return Boolean(this.db.prepare("SELECT 1 FROM turns WHERE created_at IS NULL AND task_id IS NOT NULL LIMIT 1").get());
   }
 
-  restoreDates(tasks: HistoryEntry[]): void {
+  restoreDates(tasks: Array<{ id: string; timestamp: number }>): void {
     if (!tasks.length || !this.needsDates()) return;
     const update = this.db.prepare("UPDATE turns SET created_at = ? WHERE created_at IS NULL AND task_id = ?");
     this.transaction(() => {
-      for (const { id, timestamp } of tasks) if (timestamp !== null) update.run(timestamp, id);
+      for (const { id, timestamp } of tasks) if (Number.isFinite(timestamp)) update.run(timestamp, id);
     });
   }
 

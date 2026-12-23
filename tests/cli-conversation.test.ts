@@ -1,12 +1,13 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../src/cli";
-import { conversationPath, loadConversation, MAX_SAVED_TURNS, saveConversation } from "../src/cli/conversation";
 import type { CliIo } from "../src/cli/types";
-import { DeepSeekClient, type FetchLike, type ModelReply } from "../src/deepseek";
-import type { ChatMessage, ConversationMessage } from "../src/types";
+import { DeepSeekClient, SUMMARY_HEADING, type FetchLike, type ModelReply } from "../src/deepseek";
+import { redactSecrets, SessionLog } from "../src/sessions";
+import type { ChatMessage } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
 
 class Capture extends Writable {
@@ -81,7 +82,7 @@ describe("CLI conversations", () => {
     ]);
     await run("fresh");
     expect(model.turns(2)).toEqual([{ role: "user", content: "fresh" }]);
-    expect(loadConversation(process.cwd())).toEqual([
+    expect(SessionLog.latest(process.cwd())!.messages).toEqual([
       { role: "user", content: "fresh" },
       { role: "assistant", content: "answer to fresh" },
     ]);
@@ -102,7 +103,7 @@ describe("CLI conversations", () => {
 
     const resumed = terminal(true, ["fourth"]);
     expect(await main(["chat", "-c", "--web", "off"], { io: resumed.io, runtime: runtime(model.client) })).toBe(0);
-    expect(resumed.stderr.output).toContain("continuing 1 earlier turn");
+    expect(resumed.stderr.output).toContain("continuing the last conversation");
     expect(model.turns(4)).toEqual([
       { role: "user", content: "third" },
       { role: "assistant", content: "answer to third" },
@@ -136,10 +137,11 @@ describe("CLI conversations", () => {
     // The next request extends the earlier one, so the provider can reuse its cache.
     expect(second.slice(0, requests[1]!.length)).toEqual(requests[1]);
     expect(readFileSync(join(home.path, "notes.txt"), "utf8")).toBe("beta");
-    const saved = loadConversation(home.path);
-    expect(saved.map((message) => message.role)).toEqual(["user", "assistant", "user", "assistant"]);
-    expect(saved[1]!.content).toContain("stopped before a final answer");
-    expect(JSON.stringify(saved)).not.toContain("alpha");
+    // The next session starts with everything this one saw.
+    replies.push(() => ({ content: "Resumed." }));
+    expect(await main(["ask", "-c", "--no-feedback", "--web", "off", "--local", "--workspace", home.path, "go on"], { io: terminal(false).io, runtime: runtime(client) })).toBe(0);
+    expect(requests.at(-1)!.slice(0, requests.at(-2)!.length)).toEqual(requests.at(-2));
+    expect(requests.at(-1)!.at(-1)).toEqual({ role: "user", content: "go on" });
   });
 
   it("refuses chat without an interactive terminal", async () => {
@@ -148,18 +150,58 @@ describe("CLI conversations", () => {
     expect(stderr.output).toContain("ya ask --continue");
   });
 
-  it("stores one private, bounded file per directory and rejects a corrupted one", () => {
-    const turns: ConversationMessage[] = Array.from({ length: 2 * MAX_SAVED_TURNS + 6 }, (_, index) =>
-      ({ role: index % 2 ? "assistant" : "user", content: String(index) }));
-    saveConversation("/project/a", turns);
-    expect(loadConversation("/project/a")).toEqual(turns.slice(-2 * MAX_SAVED_TURNS));
-    expect(loadConversation("/project/b")).toEqual([]);
-    expect(conversationPath("/project/a")).not.toBe(conversationPath("/project/b"));
-    if (process.platform !== "win32") expect(statSync(conversationPath("/project/a")).mode & 0o777).toBe(0o600);
-    saveConversation("/project/a", []);
-    expect(existsSync(conversationPath("/project/a"))).toBe(false);
-    saveConversation("/project/c", turns.slice(0, 2));
-    writeFileSync(conversationPath("/project/c"), JSON.stringify({ messages: [{ role: "system", content: "x" }] }));
-    expect(() => loadConversation("/project/c")).toThrow("unreadable");
+  it("appends each turn to a private log, starts from the last summary and survives a cut line", () => {
+    const sessions = join(home.path, "cli-conversations");
+    const turn = (text: string): ChatMessage[] => [{ role: "user", content: text }, { role: "assistant", content: `re: ${text}` }];
+    expect(SessionLog.latest("/project/a")).toBeUndefined();
+    const log = new SessionLog("/project/a");
+    log.append(turn("one"));
+    const [name] = readdirSync(sessions);
+    const path = join(sessions, name!);
+    const before = readFileSync(path, "utf8");
+    if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
+    appendFileSync(path, '\n{"messages":[{"role":"us');
+    log.append(turn("two"));
+    expect(readFileSync(path, "utf8").startsWith(before)).toBe(true);
+    expect(SessionLog.latest("/project/a")!.messages).toEqual([...turn("one"), ...turn("two")]);
+    expect(SessionLog.latest("/project/b")).toBeUndefined();
+
+    const summary: ChatMessage[] = [{ role: "user", content: `${SUMMARY_HEADING}\nEarlier work` }, ...turn("three")];
+    log.append(summary);
+    expect(log.messages).toEqual(summary);
+    expect(SessionLog.latest("/project/a")!.messages).toEqual(summary);
+
+    const other = new SessionLog("/project/a");
+    other.append(turn("other"));
+    utimesSync(path, new Date(2020, 1, 1), new Date(2020, 1, 1));
+    expect(SessionLog.latest("/project/a")!.messages).toEqual(turn("other"));
+    for (const file of readdirSync(sessions)) writeFileSync(join(sessions, file), "{}");
+    expect(() => SessionLog.latest("/project/a")).toThrow("unreadable");
+  });
+
+  it("continues a conversation that an earlier version saved", () => {
+    const sessions = join(home.path, "cli-conversations");
+    const messages: ChatMessage[] = [{ role: "user", content: "old" }, { role: "assistant", content: "answer" }];
+    mkdirSync(sessions);
+    const path = join(sessions, `${createHash("sha256").update("/project/a").digest("hex").slice(0, 32)}.json`);
+    writeFileSync(path, `${JSON.stringify({ directory: "/project/a", updatedAt: new Date().toISOString(), messages })}\n`);
+    const log = SessionLog.latest("/project/a")!;
+    expect(log.messages).toEqual(messages);
+    log.append([{ role: "user", content: "new" }]);
+    expect(SessionLog.latest("/project/a")!.messages).toEqual([...messages, { role: "user", content: "new" }]);
+  });
+
+  it("keeps credentials out of the log and saved tool calls valid", () => {
+    const token = "abcdefghij.0123456789";
+    const log = new SessionLog("/project/a");
+    const command = `curl -H 'Authorization: Bearer ${token}' -H "x-dsh-auth-token: ${token}" https://example.com`;
+    log.append([
+      { role: "assistant", content: "", tool_calls: [{ id: "1", type: "function", function: { name: "local_run", arguments: JSON.stringify({ command }) } }] },
+      { role: "tool", tool_call_id: "1", content: "DEEPSEEK_API_KEY=secret-key" },
+    ], "secret-key");
+    const [call, result] = SessionLog.latest("/project/a")!.messages;
+    expect(JSON.parse(call!.tool_calls![0]!.function.arguments!)).toEqual({ command: command.replaceAll(token, "[redacted]") });
+    expect(result!.content).toBe("DEEPSEEK_API_KEY=[redacted]");
+    expect(redactSecrets("Bearer authentication", { kind: "account", token: "x" })).toBe("Bearer authentication");
   });
 });

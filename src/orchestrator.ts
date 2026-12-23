@@ -88,7 +88,6 @@ export const TASK_TOOL: ToolDefinition = {
 };
 
 export interface RunResult {
-  taskId?: string;
   content: string;
   /** Includes the subagents that finished. */
   usage: TokenUsage;

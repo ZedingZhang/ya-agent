@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setFlagsFromString } from "node:v8";
-import { BOT_PERMISSIONS_DIR } from "./config";
+import { BOT_PERMISSIONS_DIR, SESSIONS_DIR } from "./config";
 
 export const MAX_TEXT_BYTES = 1024 * 1024;
 export const MAX_LIST_ENTRIES = 200;
@@ -244,7 +244,7 @@ export function isSensitive(path: string): boolean {
   const lowered = basename(path).toLocaleLowerCase("und");
   const extension = lowered.includes(".") ? lowered.slice(lowered.lastIndexOf(".")) : "";
   const parts = path.toLocaleLowerCase("und").split(sep);
-  if (parts.includes(".git") || parts.includes(BOT_PERMISSIONS_DIR)) return true;
+  if ([".git", BOT_PERMISSIONS_DIR, SESSIONS_DIR].some((name) => parts.includes(name))) return true;
   if (lowered === ".env" || lowered.startsWith(".env.")) return true;
   if (["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "credentials.json", "mcp.json", "command-rules.json", "ya-hooks.json", "cli-options", ".git-credentials", ".netrc", ".npmrc"].includes(lowered)) return true;
   return [".pem", ".key", ".p12", ".pfx", ".kdbx", ".der", ".token"].includes(extension) || isSecretStore(lowered);

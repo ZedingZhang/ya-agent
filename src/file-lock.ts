@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 
 const LOCK_WAIT_MS = 2000;
 const RETRY_INTERVAL_MS = 20;
@@ -16,7 +15,7 @@ function isWindowsContention(error: unknown): boolean {
   return process.platform === "win32" && hasCode(error, "EPERM", "EACCES", "EBUSY");
 }
 
-export function isProcessAlive(pid: number): boolean {
+function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -50,37 +49,35 @@ function removeEmptyLock(path: string): void {
   }
 }
 
-/** Reclaim abandoned locks and report whether the contention has a live owner. */
-function clearAbandonedLock(path: string): boolean {
+function clearAbandonedLock(path: string): void {
   try {
     if (!lstatSync(path).isDirectory()) {
-      throw new Error(`Invalid Ya task store lock at "${path}".`);
+      throw new Error(`Invalid Ya lock at "${path}".`);
     }
     const entries = readdirSync(path, { withFileTypes: true });
     if (entries.length === 0) {
       removeEmptyLock(path);
-      return false;
+      return;
     }
     const owner = entries[0]!;
     const match = OWNER_MARKER.exec(owner.name);
     const pid = Number(match?.[1]);
     if (entries.length !== 1 || !owner.isFile() || !Number.isInteger(pid) || pid > 0x7fffffff) {
-      throw new Error(`Invalid Ya task store lock owner at "${path}".`);
+      throw new Error(`Invalid Ya lock owner at "${path}".`);
     }
-    if (isProcessAlive(pid)) return true;
+    if (isProcessAlive(pid)) return;
     removeOwnerMarker(join(path, owner.name));
     removeEmptyLock(path);
   } catch (error) {
     if (!hasCode(error, "ENOENT") && !isWindowsContention(error)) throw error;
   }
-  return false;
 }
 
 /**
  * Publish a nonempty owner directory atomically. Releasing or reclaiming a
  * lock removes only its unique marker, so another writer's lock stays intact.
  */
-function prepareTaskStoreLock(file: string) {
+function prepareLock(file: string) {
   const parent = dirname(file);
   mkdirSync(parent, { recursive: true });
   const lock = `${file}.lock`;
@@ -96,20 +93,17 @@ function prepareTaskStoreLock(file: string) {
     release();
     throw error;
   }
-  // Windows access errors can also mean a permanent permissions failure.
-  // Extend the terminal writer's wait only while a live holder is observed.
-  let deadline = performance.now() + LOCK_WAIT_MS;
-  function tryAcquire(waitForLiveOwner = false): boolean {
+  const deadline = performance.now() + LOCK_WAIT_MS;
+  function tryAcquire(): boolean {
     try {
       renameSync(directory, lock);
       directory = lock;
       return true;
     } catch (error) {
       if (!hasCode(error, "EEXIST", "ENOTEMPTY") && !isWindowsContention(error)) throw error;
-      const liveOwner = clearAbandonedLock(lock);
-      if (waitForLiveOwner && liveOwner) deadline = performance.now() + LOCK_WAIT_MS;
+      clearAbandonedLock(lock);
       if (performance.now() >= deadline) {
-        throw new Error(`Ya task store is busy at "${file}". Retry the operation.`, { cause: error });
+        throw new Error(`Another Ya process is using "${file}". Retry the operation.`, { cause: error });
       }
       return false;
     }
@@ -117,8 +111,8 @@ function prepareTaskStoreLock(file: string) {
   return { tryAcquire, release };
 }
 
-export function withTaskStoreLock<T>(file: string, action: () => T): T {
-  const lock = prepareTaskStoreLock(file);
+export function withFileLock<T>(file: string, action: () => T): T {
+  const lock = prepareLock(file);
   try {
     while (!lock.tryAcquire()) {
       Atomics.wait(sleeper, 0, 0, RETRY_INTERVAL_MS);
@@ -129,15 +123,3 @@ export function withTaskStoreLock<T>(file: string, action: () => T): T {
   }
 }
 
-// A finished execution can wait for persistence without blocking the desktop event loop.
-export async function withTaskStoreLockAsync<T>(file: string, action: () => T): Promise<T> {
-  const lock = prepareTaskStoreLock(file);
-  try {
-    while (!lock.tryAcquire(true)) {
-      await delay(RETRY_INTERVAL_MS);
-    }
-    return action();
-  } finally {
-    lock.release();
-  }
-}

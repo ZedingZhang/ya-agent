@@ -18,8 +18,6 @@ import { answerDisplayText, parseInlineTokens, parseMarkdownBlocks } from "../sr
 import { renderFiles } from "../src/gui/renderer/files";
 import type { RendererStore } from "../src/gui/renderer/state";
 import { appendAuditRecord, LocalWorkspace } from "../src/local";
-import { DeepSeekClient } from "../src/deepseek";
-import { TaskStore, runTask } from "../src/service";
 import { discoverSkills } from "../src/skills";
 import type { ChatMessage, ConversationMessage, UserImageContentPart } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
@@ -830,26 +828,6 @@ describe("GUI controller", () => {
     expect(await options.localWorkspace?.confirm({ operation: "mkdir", paths: [join(workspace, "notes")], summary: "Create" })).toBe(true);
   });
 
-  it("creates a task record without reopening a mount after the GUI verified its grant", async () => {
-    const folder = join(home.path, "selected");
-    mkdirSync(folder);
-    const controller = new GuiController((key, task, config, options) => {
-      // The verified mount becomes unavailable just as the real service starts.
-      renameSync(folder, folder + "-detached");
-      return runTask(key, task, config, {
-        ...options, clientFactory: (credential) => new DeepSeekClient(credential, async () =>
-          Response.json({ choices: [{ message: { role: "assistant", content: "done" } }] })),
-      });
-    });
-    controller.setSessionApiKey("test-key");
-    controller.activeBotId = "bot";
-    const { workspace, folderGrantVersion } = await controller.grantFolder("bot", folder);
-    const result = await controller.run({ task: "chat", sessionId: "bot", local: true, webMode: "off", folderGrantVersion });
-    expect(controller.task(result.taskId!)?.workspace).toBe(workspace);
-    expect(() => new TaskStore().create({ objective: "direct", workspace })).toThrow("does not exist");
-    controller.revokeFolder("bot");
-  });
-
   it("edits a file that the bot read in an earlier turn", async () => {
     const folder = join(home.path, "workspace");
     mkdirSync(folder);
@@ -1083,57 +1061,6 @@ describe("GUI controller", () => {
     expect(controller.prune(true).map((card) => card.id)).toEqual([shown.id]);
     expect((await controller.cards()).map((card) => card.id)).toEqual([unseen.id]);
     expect(() => controller.prune(true)).toThrow(/Preview/u);
-  });
-
-  it("classifies previously active tasks as interrupted on controller startup and persists session-linked runs", async () => {
-    const workspace = join(home.path, "workspace");
-    mkdirSync(workspace);
-    const previousProcessStore = new TaskStore();
-    const orphaned = previousProcessStore.create({
-      objective: "Previous process task",
-      sessionId: "session-previous",
-      workspace,
-      options: { local: true, commandsEnabled: true, webMode: "off" },
-    });
-
-    const controller = new GuiController((apiKey, task, config, options = {}) => runTask(apiKey, task, config, {
-      ...options,
-      clientFactory: (key) => new DeepSeekClient(key, async () =>
-        Response.json({ choices: [{ message: { role: "assistant", content: "Completed GUI task" } }] })),
-    }));
-    expect(controller.task(orphaned.id)).toMatchObject({
-      id: orphaned.id,
-      objective: "Previous process task",
-      sessionId: "session-previous",
-      workspace: realpathSync(workspace),
-      status: "interrupted",
-      revision: 2,
-    });
-
-    controller.setSessionApiKey("gui-session-secret");
-    controller.activeBotId = "session-current";
-    const { folderGrantVersion } = await controller.grantFolder("session-current", workspace);
-    const result = await controller.run({
-      sessionId: "session-current",
-      task: "Run current GUI task",
-      local: true, folderGrantVersion,
-      webMode: "off",
-    });
-    expect(result.taskId).toBeTruthy();
-    expect(controller.task(result.taskId!)).toMatchObject({
-      id: result.taskId,
-      objective: "Run current GUI task",
-      sessionId: "session-current",
-      workspace: realpathSync(workspace),
-      status: "completed",
-      revision: 2,
-      options: { local: true, commandsEnabled: false, webMode: "off" },
-    });
-    expect(controller.tasks().map((record) => ({ id: record.id, status: record.status }))).toEqual([
-      { id: orphaned.id, status: "interrupted" },
-      { id: result.taskId!, status: "completed" },
-    ]);
-    expect(JSON.stringify(controller.tasks())).not.toContain("gui-session-secret");
   });
 });
 

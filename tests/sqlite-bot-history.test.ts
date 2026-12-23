@@ -103,7 +103,7 @@ describe("SQLite bot history", () => {
     const otherWriter = new BotHistoryStore(path);
     try {
       otherWriter.save({ ...update, bots: [{ profile: bot, turns: [turn(1)] }] });
-      store.restoreDates([{ id: "linked", timestamp: 100, bytes: 10 }]);
+      store.restoreDates([{ id: "linked", timestamp: 100 }]);
       expect(store.entries().find((entry) => entry.id === selected)?.timestamp).toBe(100);
       expect(store.needsDates()).toBe(false);
       expect(store.context(bot.id, "continue").history).toEqual([

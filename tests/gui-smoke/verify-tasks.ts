@@ -1,20 +1,25 @@
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { dialog, type BrowserWindow } from "electron";
 import { appendAuditRecord } from "../../dist/typescript/audit-log";
 import { BOT_HISTORY_BYTES } from "../../dist/typescript/bot-history";
+import { dataHome, SESSIONS_DIR } from "../../dist/typescript/config";
 import { DeepSeekClient, type FetchLike } from "../../dist/typescript/deepseek";
 import { createFileChange } from "../../dist/typescript/file-diff";
 import { GuiController, LANGUAGES, type GuiRunCallbacks, type GuiTaskOptions, type Language } from "../../dist/typescript/gui/controller";
 import { DesktopRuntime } from "../../dist/typescript/gui/main/runtime";
 import { type RunResult } from "../../dist/typescript/orchestrator";
-import { runTask, TaskStore } from "../../dist/typescript/service";
+import { runTask } from "../../dist/typescript/service";
 import type { ChatMessage } from "../../dist/typescript/types";
 import { verifyRenderer } from "./verify-workspace";
 
 export async function verifyStorageManagement(window: BrowserWindow): Promise<void> {
   const day = new Date(2004, 3, 4);
-  const store = new TaskStore({ now: () => day, reconcileOnStartup: false });
-  const legacyTask = store.create({ objective: "Cleanup fixture" });
-  store.transition(legacyTask.id, "completed");
+  writeFileSync(join(dataHome(), "tasks.json"), JSON.stringify({ version: 1, tasks: [{ id: "legacy-task", created_at: day.toISOString() }] }));
+  const sessions = join(dataHome(), SESSIONS_DIR);
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(join(sessions, "cleanup.jsonl"), "{}");
+  utimesSync(join(sessions, "cleanup.jsonl"), day, day);
   const archivedChange = createFileChange("cleanup-archived.txt", "before", "after", "edit");
   appendAuditRecord({ timestamp: day.toISOString(), operation: "read" });
   await window.webContents.executeJavaScript(`(async () => {
@@ -23,7 +28,7 @@ export async function verifyStorageManagement(window: BrowserWindow): Promise<vo
     const fixture = createBot({ title: 'Cleanup fixture', instructions: 'Keep this profile' });
     const turn = (task, createdAt) => ({ task, createdAt, images: [], answer: task, status: 'complete', commands: [], changes: [] });
     fixture.turns.push(turn('undated'), turn('previous day', new Date(2004, 3, 3, 23, 59, 59).getTime()),
-      { ...turn('midnight'), taskId: '${legacyTask.id}' }, turn('late', new Date(2004, 3, 4, 23, 59, 59, 999).getTime()));
+      { ...turn('midnight'), taskId: 'legacy-task' }, turn('late', new Date(2004, 3, 4, 23, 59, 59, 999).getTime()));
     fixture.turnCount = fixture.turns.length;
     fixture.draft = 'Keep this draft';
     fixture.activities.push({ operation: 'read', paths: ['old.txt'], status: 'success' });
@@ -53,7 +58,7 @@ export async function verifyStorageManagement(window: BrowserWindow): Promise<vo
       if (turns.map((entry) => entry.task).join('|') !== 'undated|previous day' || saved.activities.length
         || saved.draft !== fixture.draft || saved.instructions !== fixture.instructions || !element('storage-delete').disabled
         || document.querySelectorAll('#timeline .turn').length !== 2) throw new Error('Cleanup did not persist the expected turns and bot profile.');
-      for (const kind of ['tasks', 'audit']) {
+      for (const kind of ['sessions', 'audit']) {
         element('storage-kind').value = kind;
         await refreshStorage();
         if (storageSelection().length !== 1) throw new Error('Missing dated ' + kind + ' record in preview.');
