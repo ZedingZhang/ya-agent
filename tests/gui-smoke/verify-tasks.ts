@@ -83,7 +83,7 @@ export async function verifyStorageManagement(window: BrowserWindow): Promise<vo
     const originalTurnCount = original.turnCount;
     try {
       await selectBot(inactive);
-      if (inactive.turns.length !== 50 || !inactive.hasEarlierAnswer || inactive.olderChangePaths[0] !== 'cleanup-archived.txt') {
+      if (inactive.turns.length !== 50 || inactive.olderChangePaths[0] !== 'cleanup-archived.txt') {
         throw new Error('Inactive cleanup fixture did not load archived metadata.');
       }
       await selectBot(original);
@@ -98,7 +98,7 @@ export async function verifyStorageManagement(window: BrowserWindow): Promise<vo
       await deleteSelectedHistory();
       await selectBot(inactive);
       if (inactive.turnCount || document.querySelectorAll('#timeline .turn').length || !element('changes-count').hidden
-        || !element('learn-button').disabled || element('task-input').value !== 'Keep the inactive draft'
+        || element('task-input').value !== 'Keep the inactive draft'
         || inactive.title !== 'Inactive cleanup fixture' || inactive.instructions !== 'Keep this profile'
         || original.turnCount !== originalTurnCount) throw new Error('Inactive chat cleanup left stale controls or lost the bot profile.');
       setDrawer('changes');

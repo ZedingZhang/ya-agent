@@ -4,11 +4,11 @@
 
 Ya（丫丫）是一个面向 DeepSeek 的桌面端与 CLI Agent，**用长期存在的具名 Bot 替代一次性会话（session）**。
 
-在桌面端，不用反复开新的临时对话：可以为常用项目或固定分工创建不同的 Bot，每个 Bot 各自保存名字、职责说明、对话历史、草稿和目录权限，重启后直接接着聊。默认使用 `DeepSeek-V4.1-Flash-1214`（支持看图），可切换至 `DeepSeek-V4-Pro-0813`；长期记忆通过 Octop Memory 存在本地 SQLite 中；文件修改前展示 diff 供确认；需要执行 Shell 命令时，桌面端可在「任务选项」里开启，CLI 可按次加上 `--local --exec`，默认每条命令都要经你批准。
+在桌面端，不用反复开新的临时对话：可以为常用项目或固定分工创建不同的 Bot，每个 Bot 各自保存名字、职责说明、对话历史、草稿和目录权限，重启后直接接着聊。默认使用 `DeepSeek-V4.1-Flash-1214`（支持看图），可切换至 `DeepSeek-V4-Pro-0813`；长期记忆存在一个可以直接编辑的 Markdown 文件里；文件修改前展示 diff 供确认；需要执行 Shell 命令时，桌面端可在「任务选项」里开启，CLI 可按次加上 `--local --exec`，默认每条命令都要经你批准。
 
 ## 桌面界面
 
-可以直接向默认的 **Ya** Bot 发消息，也可以为不同项目或常规任务新建具名 Bot。在侧栏点选任意 Bot 就能接着上次的上下文继续，并在右侧面板查看它的授权目录、文件 diff、相关记忆、工具活动与待确认操作。
+可以直接向默认的 **Ya** Bot 发消息，也可以为不同项目或常规任务新建具名 Bot。在侧栏点选任意 Bot 就能接着上次的上下文继续，并在右侧面板查看它的授权目录、文件 diff、工具活动与待确认操作。
 
 ![Ya 桌面工作区：左侧 Bot 列表、右侧对话和输入框、左下角设置](assets/ya-gui-workspace-zh-CN.png)
 
@@ -18,7 +18,7 @@ Ya（丫丫）是一个面向 DeepSeek 的桌面端与 CLI Agent，**用长期�
 - 每个 Bot 在本地保存完整对话，并为请求和已完成的答复建立索引。再次询问旧项目时，Bot 可以同时找回最初的约定和后来“继续”追问中修订的结论。每次请求的历史预算为 32 KiB。
 - **适配 DeepSeek 模型与账号**：支持 `deepseek-flash`（`DeepSeek-V4.1-Flash-1214`，支持图片）与 `deepseek-v4-pro`（`DeepSeek-V4-Pro-0813`），支持三档思考强度（`low`、`high`、`max`），可用开放平台浏览器登录（PKCE）或 API Key。
 - **按 Bot 授权目录与 diff 确认**：桌面 Bot 默认无任何本地目录权限，需为单个 Bot 显式授权文件夹；文件工具不能删除文件，每次写入和编辑都会先展示 diff 等你确认；执行 Shell 命令（桌面端勾选「允许执行命令」，CLI 使用 `--local --exec`）也需单独确认。
-- **可审核的本地长期记忆**：回答后的用户反馈会写入本地 SQLite（`octop-memory==1.0.4`）作为候选记忆，只有经你批准的条目才会在后续任务中召回。
+- **可编辑的本地长期记忆**：让 Ya 记住某件事，它会先拟一条笔记；经你批准后，之后的每个任务都会读到。所有笔记都在 `~/.ya/memory.md` 这一个 Markdown 文件里。
 - **子代理：** 模型可以把调研交给最多四个并行的只读子代理。它们各有独立上下文，只交回报告。也可以用 Markdown [定义自己的子代理](docs/cli-and-tools.md#your-own-subagents)，包括能改文件、跑命令的子代理。CLI 和桌面端都会显示进度。
 - **技能（Skills）** 让桌面 bot 和 CLI 复用 `SKILL.md` 中的工作流程。把个人技能放在 `~/.ya/skills/<名称>/SKILL.md`，项目技能放在已授权工作区的 `.agents/skills/<名称>/SKILL.md`。用 `$技能名` 开头可直接调用，也可以让 Ya 按需选择。运行 `ya skills list` 可查看个人技能。[编写与使用示例](docs/cli-and-tools.md#agent-skills)
 - **MCP 工具** 支持每个任务同时连接最多 8 个本地或远程服务。桌面端在「任务选项」勾选服务，CLI 可重复使用 `ya ask --mcp <服务名>`。调用前会展示工具名和参数供确认。[配置与用法](docs/cli-and-tools.md#mcp-tools)
@@ -36,12 +36,11 @@ Ya（丫丫）是一个面向 DeepSeek 的桌面端与 CLI Agent，**用长期�
 git clone https://github.com/ZedingZhang/ya-agent.git
 cd ya-agent
 npm ci
-python -m pip install octop-memory==1.0.4
 npm link
 ```
 
 > [!NOTE]
-> 源码安装与 npm tarball 需要 **Node.js 22+**；长期记忆需要 **Python 3.12+** 并安装 `octop-memory==1.0.4`；从源码构建或测试桌面端还需 **CMake 3.15+** 和 C 编译器。
+> 源码安装与 npm tarball 需要 **Node.js 22+**；从源码构建或测试桌面端还需 **CMake 3.15+** 和 C 编译器。
 
 ### 2. 登录 DeepSeek
 
@@ -66,7 +65,7 @@ ya ask --local --exec --workspace "$PWD" "修复这个 bug 并运行相关测试
 - **用 Bot 而非 Session：** 默认提供 **Ya**，按 `Ctrl/⌘+N`（**新建 Bot**）可按任务新建具名 Bot 并设置职责说明；每个 Bot 独立保存对话记录与草稿，随时可在顶部点击 **编辑 Bot** 修改。
 - **按 Bot 授权目录：** 打开 **文件 → 选择文件夹… → 授予访问权限** 将文件工具限制在单个目录及其子目录内，并在支持的文件系统上校验原生目录标识；可随时替换或 **撤销授权**。
 - **免 Git 文件差异：** `local_write` 与 `local_edit` 成功后会在对话中生成可展开的 diff 卡片，并在右上角 **变更** 面板按操作分别记录变更历史。
-- **工作区控制：** `Ctrl/⌘+B` 收起侧栏，`Ctrl/⌘+Enter` 发送任务；模型与推理强度选择即时保存；**任务选项**菜单集中管理本地工具、网页检索与图片细节；内置 English / 简体中文界面与**记忆**管理页。
+- **工作区控制：** `Ctrl/⌘+B` 收起侧栏，`Ctrl/⌘+Enter` 发送任务；模型与推理强度选择即时保存；**任务选项**菜单集中管理本地工具、网页检索与图片细节；内置 English / 简体中文界面与**记忆**编辑页。
 - **执行命令：** 启用本地工具后，在**任务选项**勾选**允许执行命令**，Bot 就能在授权目录里运行测试和构建。每条命令都会显示完整内容、所在目录和超时时间，经你批准后才执行。
 
 <details>
@@ -115,8 +114,7 @@ ya ask --local --exec --workspace "$PWD" "修复问题并运行测试套件"
 ya config set model pro
 ya config set thinking on
 ya config set reasoning-effort max
-ya memory review
-ya memory approve CARD_ID
+ya memory
 ya auth-status deepseek
 ya audit clear
 ya history clear sessions --older-than 30 --dry-run  # 预览 30 天以上未使用的终端会话
@@ -132,7 +130,7 @@ ya history clear sessions --older-than 30 --dry-run  # 预览 30 天以上未使
 > [!WARNING]
 > `--local --exec` 执行的 Shell 命令使用当前用户权限运行，并非沙箱隔离（仅初始工作目录受限于工作区，并使用默认环境变量白名单）。批准命令及依赖安装前请仔细检查内容。
 
-完整参数、工具限制、`local_edit` 版本校验规则与 Octop Memory 配置，请参阅 [CLI、工具、配置与长期记忆参考](docs/cli-and-tools.md)。
+完整参数、工具限制、`local_edit` 版本校验规则与长期记忆，请参阅 [CLI、工具、配置与长期记忆参考](docs/cli-and-tools.md)。
 
 ## 桌面端与 CLI 对比
 
@@ -146,7 +144,7 @@ ya history clear sessions --older-than 30 --dry-run  # 预览 30 天以上未使
 | 后台命令、模型提问与附理由的拒绝 | 支持 | 支持（提问与附理由需要交互式终端） |
 | DeepSeek 平台账号登录与视觉输入 | 支持 | 支持 |
 | 网页检索、子代理与思考强度控制 | 支持 | 支持 |
-| Octop Memory 记忆审查与清理 | 支持 | 支持（`ya memory ...`） |
+| 长期记忆 | 在应用内编辑 | 用 `ya memory` 查看，直接编辑文件 |
 
 ## 平台支持
 
@@ -166,7 +164,7 @@ ya history clear sessions --older-than 30 --dry-run  # 预览 30 天以上未使
 
 ## 开发与项目结构
 
-源码开发需要 **Node.js 22+**、**Python 3.12+**（安装 `octop-memory==1.0.4`），以及 **CMake 3.15+** 与 C 编译器。生产编译输出至 `dist/typescript/`。
+源码开发需要 **Node.js 22+**，以及 **CMake 3.15+** 与 C 编译器。生产编译输出至 `dist/typescript/`。
 
 ```sh
 npm ci
@@ -195,8 +193,7 @@ src/
   publish-edit.ts          保留权限与所有者的原子替换发布
   file-diff.ts             统一 diff 生成与预览截断
   commands.ts              已批准的 Shell 执行、输出上限与进程树取消
-  memory.ts                带类型的 Octop Memory 进程适配层
-  octop-memory.py          SQLite 记忆生命周期、召回与旧 JSON 迁移
+  memory.ts                Markdown 记忆、remember 工具与旧记忆导入
   orchestrator.ts          Agent 循环、子代理、网页检索与本地工具编排
   tokens.ts                Token 用量汇总
   cancellation.ts          共享 AbortSignal 取消传播辅助函数
@@ -226,7 +223,7 @@ tests/                     Vitest 行为与回归测试套件
 
 - [安装与独立 Release（Installation & Standalone Releases）](docs/installation.md) — 独立可执行文件、npm tarball、源码安装与 SHA-256 校验
 - [桌面应用指南（Desktop Application Guide）](docs/desktop.md) — 具名 Bot、目录授权、diff 机制、原子写入与渲染器隔离
-- [CLI、工具、配置与长期记忆（CLI, Tools & Memory）](docs/cli-and-tools.md) — 命令参数、模型表、视觉输入、子代理、本地工具、`--exec` 与 Octop Memory
+- [CLI、工具、配置与长期记忆（CLI, Tools & Memory）](docs/cli-and-tools.md) — 命令参数、模型表、视觉输入、子代理、本地工具、`--exec` 与长期记忆
 - [认证、安全边界与网络配置（Security & Auth）](docs/security-and-auth.md) — PKCE 登录、钥匙串/明文存储、环境变量白名单与 TLS 代理
 - [发布签名说明（Release Signing）](docs/release-signing.md) — macOS Developer ID / 临时签名、公证与校验
 

@@ -6,7 +6,7 @@ The desktop application uses a two-column workspace inspired by the [official De
 
 - **Bot navigation** on the left, with **Settings** pinned to the bottom and a separate **Memory** entry.
 - **Conversation history and a compact composer** on the right.
-- An optional **Files / Changes / Activity** details panel on the right for file navigation, applied diffs, relevant memory, and approvals. Pending approvals open the panel automatically and remain visible and keyboard-accessible.
+- An optional **Files / Changes / Activity** details panel on the right for file navigation, applied diffs, activity, and approvals. Pending approvals open the panel automatically and remain visible and keyboard-accessible.
 
 ## Persistent named bots
 
@@ -14,7 +14,7 @@ Instead of disposable chat sessions, the desktop app organizes work around persi
 
 The desktop app stores bot profiles, drafts and conversation turns in `bot-history.sqlite` in the Electron user data directory. Each turn has its own row, including its command output, image metadata and file diffs. Draft edits and streamed replies update the affected profile or turn. Opening a bot shows its latest 50 turns. Choose **Load earlier turns** at the top of the conversation to read the previous page. Earlier pages are available to topic recall and the **Changes** panel.
 
-On first launch after upgrading, Ya imports the previous desktop history in one transaction. It preserves valid bot IDs, titles, drafts and turn order. The browser copy is removed after the import commits. Approved long-term memories live in Octop’s separate `memory.sqlite`.
+On first launch after upgrading, Ya imports the previous desktop history in one transaction. It preserves valid bot IDs, titles, drafts and turn order. The browser copy is removed after the import commits. Long-term memory lives in a separate file, [`memory.md`](cli-and-tools.md#long-term-memory).
 
 ### Manage local history
 
@@ -30,7 +30,7 @@ While the app is running, a bot's later turns also see its earlier tool calls an
 
 Short histories are sent verbatim. Past dialogue has a 32 KiB budget measured in UTF-8 text plus a per-message allowance. Once the history exceeds it, up to 24 KiB goes to recent turns. Ya also keeps an excerpt of the opening exchange and looks up older tasks by the words in your request. Rare terms carry more weight and ties favor newer matches. Excerpts stay in chronological order, and `[…]` marks cuts within a message.
 
-An explicit follow-up such as “continue” or “继续” belongs to the preceding task. If an estimate changes in that follow-up, asking about the project later can retrieve both the original exchange and its latest completed reply. A new substantive request starts its own task. The model and the Activity panel use the same task topic to look up approved Octop cards.
+An explicit follow-up such as “continue” or “继续” belongs to the preceding task. If an estimate changes in that follow-up, asking about the project later can retrieve both the original exchange and its latest completed reply. A new substantive request starts its own task.
 
 Ya indexes words from each bot's requests and completed replies locally in SQLite. Existing transcripts are indexed once on upgrade. Deleting a turn in **Settings → Storage** also deletes its index entries. Building the index uses no model calls. The bot profile, approved cards, current task and attachments have their own places in the request.
 
@@ -84,8 +84,7 @@ After a successful `local_write` or `local_edit`, the conversation shows an expa
 - **Keyboard shortcuts:** `Ctrl/⌘+N` creates a new bot, `Ctrl/⌘+B` collapses the sidebar, `Ctrl/⌘+,` opens or closes **Settings** (organized into **General**, **Account & API**, **Storage**, **Shortcuts**, and **About** with live search via `Ctrl/⌘+F`), and `Ctrl/⌘+Enter` sends a task.
 - **Model & reasoning controls:** live in the workspace and save immediately when changed. `deepseek-flash` is selected by default and supports native vision input; select it before attaching images.
 - **Task options menu:** in the composer; toggles local tools, web search, and image detail (`low` is labeled as API-key-only while signed in with a DeepSeek account).
-- **Additional capabilities:** bilingual English / 简体中文 UI, DeepSeek platform account sign-in and settings, memory review and pruning, subagent progress, streaming answers (including local and MCP tool loops), vision image selection, and audit-history management.
-- **Memory resilience:** desktop conversation history stays available even if the Octop Memory runtime fails to load.
+- **Additional capabilities:** bilingual English / 简体中文 UI, DeepSeek platform account sign-in and settings, a memory editor, subagent progress, streaming answers (including local and MCP tool loops), vision image selection, and audit-history management.
 
 ## Isolated renderer architecture
 

@@ -10,10 +10,7 @@ import { isRecord } from "../guards";
 import { loadApiKey, saveApiKey } from "../keychain";
 import { LocalWorkspace, type TaskWorkspace } from "../local";
 import type { ApprovalDecision, LocalActivity, LocalWorkspaceOptions, UndoStep } from "../local-tools";
-import {
-  cardsToPrune, createCandidate, listCardsAsync, pruneCards,
-  selectRelevantCardsAsync, setStatus, type MemoryCard, type MemoryKind, type MemoryMatch,
-} from "../memory";
+import { memoryPath } from "../memory";
 import type { RunResult } from "../orchestrator";
 import { runTask, type RunTaskOptions } from "../service";
 import type { TodoItem } from "../todos";
@@ -42,7 +39,6 @@ export interface GuiTaskOptions {
   revisions?: Map<string, string>;
   /** Collects the file changes this task makes. */
   undoSteps?: UndoStep[];
-  memoryQuery?: string;
   webMode?: WebMode;
   mcpServers?: string[];
   stream?: boolean;
@@ -111,7 +107,6 @@ function describeFolderAccess(grant?: FolderGrant, validWorkspace?: string): Fol
 export class GuiController {
   private readonly grants = new FolderGrants();
   private readonly verifiedGrants = new Map<string, string>();
-  private pendingPrune?: { ids: string[]; includeCandidates: boolean };
   config: ModelConfig;
   language: Language;
   activeBotId?: string;
@@ -252,12 +247,12 @@ export class GuiController {
       history: options.history,
       recentTurns: options.recentTurns,
       transcript: options.transcript,
-      memoryQuery: options.memoryQuery,
       webMode: options.webMode ?? "auto",
       onQuestion: callbacks.onLocalAction && (async ({ question, options: answers }) => {
         const decision = await callbacks.onLocalAction!({ operation: "ask", summary: question, paths: [], options: answers });
         return typeof decision === "object" ? decision.reply : undefined;
       }),
+      onRemember: callbacks.onLocalAction && ((note) => callbacks.onLocalAction!({ operation: "memory", summary: note, paths: [memoryPath()] })),
       onSubagent: callbacks.onSubagent,
       onContent: options.stream ?? true ? callbacks.onContent : undefined,
       localWorkspace,
@@ -270,14 +265,6 @@ export class GuiController {
       images,
       signal: callbacks.signal,
     });
-  }
-
-  cards(): Promise<MemoryCard[]> {
-    return listCardsAsync();
-  }
-
-  relevantCards(task: string): Promise<MemoryMatch[]> {
-    return selectRelevantCardsAsync(task);
   }
 
   private workspaceForBot(botId: string, grant: FolderGrant, callbacks: GuiRunCallbacks = {},
@@ -327,27 +314,6 @@ export class GuiController {
       if (!access.validWorkspace || access.folderGrantVersion !== grant.version) return { access, entries: [], limited: false };
       throw error;
     }
-  }
-
-  createMemory(text: string, evidence: string, kind: MemoryKind): MemoryCard {
-    return createCandidate(text, evidence, kind);
-  }
-
-  setMemoryStatus(cardId: string, status: "approved" | "rejected" | "revoked"): MemoryCard {
-    return setStatus(cardId, status);
-  }
-
-  prunePreview(includeCandidates = false): MemoryCard[] {
-    const cards = cardsToPrune(includeCandidates);
-    this.pendingPrune = { ids: cards.map((card) => card.id), includeCandidates };
-    return cards;
-  }
-
-  prune(includeCandidates = false): MemoryCard[] {
-    const preview = this.pendingPrune;
-    this.pendingPrune = undefined;
-    if (!preview || preview.includeCandidates !== includeCandidates) throw new Error("Preview memory cards before confirming prune.");
-    return pruneCards(preview.ids, includeCandidates);
   }
 
   auditLogs(): string[] {

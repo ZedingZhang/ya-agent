@@ -21,15 +21,9 @@ export async function verifyRenderer(window: BrowserWindow): Promise<void> {
     const workspaceTab = document.querySelector('[data-page="workspace"]');
     memoryTab?.click();
     const memoryActive = document.querySelector('#page-memory')?.classList.contains('active') === true;
-    const formCard = document.querySelector('#page-memory .form-card');
-    const cardBottom = formCard instanceof HTMLElement ? formCard.getBoundingClientRect().bottom : 0;
-    const evidenceInput = document.querySelector('#candidate-evidence');
-    const createButton = document.querySelector('#memory-create');
-    const evidenceOverflow = evidenceInput instanceof HTMLElement
-      ? Math.round(evidenceInput.getBoundingClientRect().bottom - cardBottom) : 0;
-    const createOverflow = createButton instanceof HTMLElement
-      ? Math.round(createButton.getBoundingClientRect().bottom - cardBottom) : 0;
-    const formOverflow = Math.max(evidenceOverflow, createOverflow);
+    const memoryCard = document.querySelector('#page-memory .memory-card').getBoundingClientRect();
+    const memoryText = document.querySelector('#memory-text').getBoundingClientRect();
+    const memoryOverflow = Math.round(memoryText.bottom - memoryCard.bottom);
     settingsTab?.click();
     const settingsActive = document.querySelector('#page-settings')?.classList.contains('active') === true;
     document.querySelector('[data-settings-tab="providers"]')?.click();
@@ -69,7 +63,7 @@ export async function verifyRenderer(window: BrowserWindow): Promise<void> {
     if (pathLabel && restoreText !== null) pathLabel.textContent = restoreText;
     return {
       memoryActive, settingsActive, workspaceActive, legacySettingsModelControls, visionOption, imagePicker,
-      workspaceControls, stopControls, leftNavigation, bottomSettings, rightComposer, workspaceOverflow, formOverflow, keychainVisible,
+      workspaceControls, stopControls, leftNavigation, bottomSettings, rightComposer, workspaceOverflow, memoryOverflow, keychainVisible,
     };
   })()`) as {
     memoryActive?: boolean;
@@ -84,7 +78,7 @@ export async function verifyRenderer(window: BrowserWindow): Promise<void> {
     bottomSettings?: boolean;
     rightComposer?: boolean;
     workspaceOverflow?: number;
-    formOverflow?: number;
+    memoryOverflow?: number;
     keychainVisible?: boolean;
   };
   if (!pages.memoryActive || !pages.settingsActive || !pages.workspaceActive || pages.legacySettingsModelControls
@@ -98,8 +92,8 @@ export async function verifyRenderer(window: BrowserWindow): Promise<void> {
   if ((pages.workspaceOverflow ?? 0) > 0) {
     throw new Error(`A long workspace path overflows the window by ${pages.workspaceOverflow}px.`);
   }
-  if ((pages.formOverflow ?? 0) > 0) {
-    throw new Error(`The memory candidate form overflows its card by ${pages.formOverflow}px.`);
+  if ((pages.memoryOverflow ?? 0) > 0) {
+    throw new Error(`The memory editor overflows its card by ${pages.memoryOverflow}px.`);
   }
   if ((pages.keychainVisible ?? false) !== (process.platform === "darwin")) {
     throw new Error(`The keychain setting must be visible only on macOS (visible=${pages.keychainVisible} on ${process.platform}).`);
@@ -228,9 +222,7 @@ export async function verifyBotNavigation(runtime: DesktopRuntime, window: Brows
   const first = join(root, "ya-agent");
   mkdirSync(first);
   const originalPicker = dialog.showOpenDialog;
-  const originalCards = runtime.controller.cards;
   try {
-    runtime.controller.cards = () => { throw new Error("Memory store unavailable during folder selection."); };
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [first] });
     const attached = await window.webContents.executeJavaScript(`(async () => {
       const reviewer = createBot({ title: 'Desktop reviewer', instructions: '' });
@@ -264,7 +256,6 @@ export async function verifyBotNavigation(runtime: DesktopRuntime, window: Brows
     if (!attached) throw new Error("Choosing a local folder lost the bot or its draft.");
   } finally {
     dialog.showOpenDialog = originalPicker;
-    runtime.controller.cards = originalCards;
   }
   const historyChange = createFileChange("src/gui/layout.ts", "const width = 860;\n", "const width = 920;\n", "edit");
   const navigation = await window.webContents.executeJavaScript(`(async () => {

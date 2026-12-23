@@ -3,7 +3,6 @@ import type { CommandEvent } from "../commands";
 import type { FileChange } from "../file-diff";
 import type { HistoryEntry, StoredHistoryKind } from "../history";
 import type { ApprovalDecision, LocalAction, LocalActivity } from "../local-tools";
-import type { MemoryCard, MemoryKind, MemoryMatch, MemoryStatus } from "../memory";
 import type { RunResult } from "../orchestrator";
 import type { TodoItem } from "../todos";
 import type { BotIndex, BotPage, ConversationTurn, HistoryUpdate } from "./transcript";
@@ -96,7 +95,7 @@ export interface CommittedOutcome {
 }
 
 export type ApprovalAction = Omit<LocalAction, "operation"> & {
-  operation: LocalAction["operation"] | "mcp" | "ask";
+  operation: LocalAction["operation"] | "mcp" | "ask" | "memory";
   /** Suggested answers to an "ask" action, whose question is in `summary`. */
   options?: string[];
 };
@@ -143,12 +142,9 @@ export interface YaBridge {
   pendingOutcomes(): Promise<CommittedOutcome[]>;
   acknowledgeOutcome(id: string): Promise<void>;
   cancelTask(): Promise<void>;
-  memoryCards(): Promise<MemoryCard[]>;
-  relevantCards(task: string, botId?: string): Promise<MemoryMatch[]>;
-  createMemory(text: string, evidence: string, kind: MemoryKind): Promise<MemoryCard>;
-  setMemoryStatus(cardId: string, status: Exclude<MemoryStatus, "candidate">): Promise<MemoryCard>;
-  prunePreview(includeCandidates: boolean): Promise<MemoryCard[]>;
-  pruneMemory(includeCandidates: boolean): Promise<MemoryCard[]>;
+  memory(): Promise<string>;
+  /** Resolves to the saved text, including notes added since `previous` was read. */
+  saveMemory(text: string, previous: string): Promise<string>;
   clearAudit(): Promise<number>;
   historyEntries(kind: StoredHistoryKind | "chats"): Promise<HistoryEntry[]>;
   deleteHistory(kind: StoredHistoryKind | "chats", ids: string[]): Promise<number>;

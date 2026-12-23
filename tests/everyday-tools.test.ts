@@ -9,6 +9,7 @@ import { DeepSeekClient, type FetchLike } from "../src/deepseek";
 import { hooksPath, loadHooks, withHooks } from "../src/hooks";
 import { LocalWorkspace } from "../src/local";
 import type { UndoStep } from "../src/local-tools";
+import { memoryPath } from "../src/memory";
 import { formatUsage } from "../src/tokens";
 import type { ChatMessage, ToolDefinition } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
@@ -223,9 +224,22 @@ describe("talking to the user", () => {
     expect(await answered(call("ask_user", { question: " " }), "")).toHaveProperty("error");
   });
 
-  it("offers no questions when nobody can answer", async () => {
+  it("offers no questions or notes when nobody can answer", async () => {
     const { requests } = await run(["ask", "go"], [{ content: "Done" }]);
-    expect(requests[0]!.tools!.map((tool) => tool.function.name)).not.toContain("ask_user");
+    const names = requests[0]!.tools!.map((tool) => tool.function.name);
+    expect(names).not.toContain("ask_user");
+    expect(names).not.toContain("remember");
+  });
+
+  it("asks before it remembers something, also with --approve and without local tools", async () => {
+    const note = call("remember", { note: "Use tabs" });
+    const saved = await run(["ask", "--approve", "Always use tabs"], [note, { content: "Done" }], ["y"]);
+    expect(saved.prompts[0]).toContain("Remember this for every later task?");
+    expect(saved.stderr).toContain("Use tabs");
+    expect(readFileSync(memoryPath(), "utf8")).toBe("- Use tabs\n");
+    const { requests } = await run(["ask", "go"], [{ content: "Done" }], [], ["--web", "off", "--stream", "off"]);
+    expect(requests[0]!.tools!.map((tool) => tool.function.name)).toEqual(["remember"]);
+    expect(JSON.stringify(requests[0]!.messages)).toContain("- Use tabs");
   });
 });
 

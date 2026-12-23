@@ -1,7 +1,8 @@
 import { auditLogSnapshot, clearAuditLogs } from "../audit-log";
 import { isReasoningEffort, loadConfig, modelId, saveConfig } from "../config";
 import { deleteStoredHistory, listStoredHistory, type StoredHistoryKind } from "../history";
-import { cardsToPrune, listCards, pruneCards, setStatus, type MemoryStatus } from "../memory";
+import { loadMemory, memoryPath } from "../memory";
+import { escapeTerminalControls } from "../terminal";
 import { write } from "./io";
 import type { CliIo, CliRuntime, HistoryClearOptions } from "./types";
 
@@ -85,29 +86,10 @@ export function configSet(key: string, value: string, io: CliIo): void {
   write(io.stdout, `${JSON.stringify(config.toJSON(), null, 2)}\n`);
 }
 
-export function memoryReview(io: CliIo): void {
-  const cards = listCards();
-  if (cards.length === 0) write(io.stdout, "No memory cards.\n");
-  for (const card of cards) write(io.stdout, `${card.id}  ${card.status.padEnd(9)} ${card.kind.padEnd(10)} ${card.text}\n`);
-}
-
-export function memorySetStatus(cardId: string, status: Exclude<MemoryStatus, "candidate">, io: CliIo): void {
-  const card = setStatus(cardId, status);
-  write(io.stdout, `${card.id}: ${card.status}\n`);
-}
-
-export async function memoryPrune(includeCandidates: boolean, yes: boolean, io: CliIo): Promise<void> {
-  const cards = cardsToPrune(includeCandidates);
-  if (cards.length === 0) {
-    write(io.stdout, "No matching memory cards to delete.\n");
-    return;
-  }
-  write(io.stdout, `Memory cards to delete (${cards.length}):\n`);
-  for (const card of cards) write(io.stdout, `  ${card.id}  ${card.status.padEnd(9)} ${card.kind.padEnd(10)} ${card.text}\n`);
-  if (!await confirmPrompt(yes, io, "ya memory prune requires --yes in a non-interactive shell.",
-    "Permanently delete these memory cards? [y/N] ", "No memory cards deleted.\n")) return;
-  const removed = pruneCards(cards.map((card) => card.id), includeCandidates);
-  write(io.stdout, `Deleted ${removed.length} memory card(s).\n`);
+export function showMemory(io: CliIo): void {
+  const text = loadMemory().trim();
+  write(io.stdout, text ? `${escapeTerminalControls(text)}\n` : "Nothing yet. Ask Ya to remember something.\n");
+  write(io.stderr, `\nTo change it, edit ${memoryPath()}\n`);
 }
 
 function parseHistoryDate(value: string): Date {

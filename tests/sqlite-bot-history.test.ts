@@ -144,7 +144,7 @@ describe("SQLite bot history", () => {
     }] });
     const context = () => {
       read = 0;
-      const { history: result } = readBotContext(inspect, profile.id, "查一下交付窗口");
+      const result = readBotContext(inspect, profile.id, "查一下交付窗口");
       const contents = result.map((message) => message.content);
       expect(contents.slice(0, 6)).toEqual([work[0]!.task, work[0]!.answer, work[1]!.task, work[1]!.answer, "继续", work[2]!.answer]);
       expect(contents).not.toContain(work[4]!.answer);
@@ -190,7 +190,6 @@ describe("SQLite bot history", () => {
     expect(terms()).toContain("sundial");
     expect(terms()).not.toContain("unfinishedword");
     expect(topicOf("t2")).toBe(topicOf("t1"));
-    expect(store.context(profile.id, "继续").memoryQuery).toBe(root.task);
     inspect.exec("CREATE TRIGGER protect_terms BEFORE DELETE ON turn_terms BEGIN SELECT RAISE(ABORT, 'reindexed checkpoint'); END");
     save({ ...draft, answer: "MorePartialText" });
     save({ ...follow, changes: [createFileChange("notes", "a", "b", "edit")] });
@@ -201,7 +200,6 @@ describe("SQLite bot history", () => {
     save({ ...follow, task: "Finch revision" });
     expect(topicOf("t2")).not.toBe(topicOf("t1"));
     expect(topicOf("t3")).toBe(topicOf("t2"));
-    expect(store.recallQuery(profile.id, "继续")).toBe("Finch revision");
     save(follow, { ...root, task: "Meridian estimate" });
     expect(topicOf("t3")).toBe(topicOf("t1"));
     expect(terms()).not.toContain("sundial");
@@ -213,7 +211,6 @@ describe("SQLite bot history", () => {
     store.close();
     store = new BotHistoryStore(path);
     expect(topicOf("t2")).toBeNull();
-    expect(store.context(profile.id, "继续").memoryQuery).toBe("继续");
     expect(store.findTurn(profile.id, "t2")?.turn.answer).toBe(follow.answer);
   });
 });

@@ -4,7 +4,7 @@ import type { FileChange } from "../../file-diff";
 import { isRecord } from "../../guards";
 import type { HistoryEntry } from "../../history";
 import { BOT_PAGE_SIZE, readSavedTurn, savedActivities, type BotIndex, type BotMetadata, type BotPage, type ConversationTurn, type HistoryUpdate } from "../transcript";
-import { indexBotTurn, installBotRecall, readBotContext, readBotRecallQuery } from "./bot-recall";
+import { indexBotTurn, installBotRecall, readBotContext } from "./bot-recall";
 import { restoreBotIds, validBotId } from "./validators";
 
 type Row = Record<string, SQLOutputValue>;
@@ -176,13 +176,11 @@ export class BotHistoryStore {
     const more = rows.length > BOT_PAGE_SIZE;
     if (more) rows.pop();
     const turns = rows.reverse().map(decodeTurn);
-    if (!more) return { turns, olderChangePaths: [], hasEarlierAnswer: false };
+    if (!more) return { turns, olderChangePaths: [] };
     const cursor = Number(rows[0]!.seq);
     const paths = this.db.prepare(`SELECT DISTINCT path.value FROM turns, json_each(change_paths) AS path
       WHERE bot_id = ? AND seq < ? AND change_paths <> '[]'`).all(id, cursor);
-    const earlier = this.db.prepare(`SELECT 1 FROM turns WHERE bot_id = ? AND seq < ? AND status = 'complete' AND answer <> '' LIMIT 1`)
-      .get(id, cursor);
-    return { turns, before: cursor, olderChangePaths: paths.map((row) => String(row.value)), hasEarlierAnswer: Boolean(earlier) };
+    return { turns, before: cursor, olderChangePaths: paths.map((row) => String(row.value)) };
   }
 
   findTurn(id: string, turnId: string): { turn: ConversationTurn; latest: boolean } | undefined {
@@ -202,12 +200,8 @@ export class BotHistoryStore {
     return this.transaction(() => {
       const latest = this.db.prepare("SELECT seq, turn_id FROM turns WHERE bot_id = ? ORDER BY seq DESC LIMIT ?").all(id, kept.length).reverse();
       const live = latest.length === kept.length && latest.every((row, index) => row.turn_id === kept[index]);
-      return { ...readBotContext(this.db, id, task, live && kept.length ? Number(latest[0]!.seq) : undefined), live };
+      return { history: readBotContext(this.db, id, task, live && kept.length ? Number(latest[0]!.seq) : undefined), live };
     }, "read");
-  }
-
-  recallQuery(id: string, task: string): string {
-    return readBotRecallQuery(this.db, id, task);
   }
 
   needsDates(): boolean {

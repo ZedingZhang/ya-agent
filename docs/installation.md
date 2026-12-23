@@ -6,7 +6,6 @@
 
 - **Standalone releases (CLI and Desktop GUI):** bundle their JavaScript runtime and do not require Node.js.
 - **npm release tarball and source builds:** require **Node.js 22 or newer**.
-- **Long-term memory (all platforms):** uses [Octop Memory](https://github.com/TencentCloud/octop-memory) and requires **Python 3.12+** with `octop-memory==1.0.4` installed separately. See [CLI, tools, and memory reference](cli-and-tools.md#long-term-memory) for `YA_MEMORY_PYTHON` and Windows interpreter lookup details.
 - **Building/testing the desktop app from source:** also requires **CMake 3.15+** and a **C compiler** for the native directory identity and file move helpers.
 
 ## Standalone releases
@@ -84,13 +83,12 @@ The release workflow attaches the npm tarball to GitHub Releases; it does not pu
 
 ## Install from source
 
-Requires Node.js 22+, Python 3.12+ (for long-term memory), CMake 3.15+, and a C compiler (for desktop native helpers):
+Requires Node.js 22+, CMake 3.15+, and a C compiler (for desktop native helpers):
 
 ```sh
 git clone https://github.com/ZedingZhang/ya-agent.git
 cd ya-agent
 npm ci
-python -m pip install octop-memory==1.0.4
 npm run check
 npm link
 ```

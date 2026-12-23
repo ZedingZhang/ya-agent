@@ -1,10 +1,11 @@
 import type { AskUser } from "./ask-user";
 import { connectMcpServers, type ConfirmMcpCall } from "./mcp";
 import { assertImageInputSupported, ModelConfig } from "./config";
-import { compactBotHistory, historyRecallQuery } from "./bot-history";
+import { compactBotHistory } from "./bot-history";
 import { DeepSeekClient, type FetchLike } from "./deepseek";
 import { assertImageCount } from "./images";
 import type { TaskWorkspace } from "./local";
+import type { ConfirmNote } from "./memory";
 import { singleAgent, type RunResult } from "./orchestrator";
 import type { BotProfile, ChatMessage, ConversationMessage, SubagentProgress, ToolHandler, UserImageContentPart, WebMode } from "./types";
 import { search } from "./web";
@@ -22,10 +23,11 @@ export interface RunTaskOptions {
   maxToolRounds?: number;
   /** Replaces the earlier conversation with a summary before this turn. */
   compact?: boolean;
-  memoryQuery?: string;
   webMode?: WebMode;
   /** Lets the model ask the user a question while it works in `localWorkspace`. */
   onQuestion?: AskUser;
+  /** Lets the model propose notes for the long-term memory. The user decides on each one. */
+  onRemember?: ConfirmNote;
   onSubagent?: (progress: SubagentProgress) => void;
   onContent?: (content: string) => void;
   /** Receives the main agent's reasoning while it streams. */
@@ -60,13 +62,12 @@ export async function runTask(
   const context = options.botProfile ? {
     botProfile: options.botProfile,
     history: [...compactBotHistory(dialogue, task), ...(options.recentTurns ?? [])],
-    memoryQuery: options.memoryQuery ?? historyRecallQuery(task, dialogue),
   } : history;
   const mcp = mcpServers.length ? await connectMcpServers(mcpServers, options.mcp!.confirm, options.signal, options.mcp!.fetch) : undefined;
   try {
     const result = await singleAgent(client, task, config, options.webMode ?? "auto", options.onContent,
       localWorkspace, webSearch, images, context, options.signal, mcp,
-      { maxToolRounds: options.maxToolRounds, transcript: options.transcript, compact: options.compact, onReasoning: options.onReasoning, onQuestion: options.onQuestion, onSubagent: options.onSubagent });
+      { maxToolRounds: options.maxToolRounds, transcript: options.transcript, compact: options.compact, onReasoning: options.onReasoning, onQuestion: options.onQuestion, onRemember: options.onRemember, onSubagent: options.onSubagent });
     options.signal?.throwIfAborted();
     return result;
   } finally {

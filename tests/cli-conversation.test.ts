@@ -59,6 +59,13 @@ function recordingClient(answer: (task: string) => string | Error) {
   return { client, requests, turns };
 }
 
+/** Dates the saved sessions a minute back: Windows can give files written within some 15 ms the same time. */
+function ageSessions(home: TempHome): void {
+  const folder = join(home.path, "cli-conversations");
+  const before = new Date(Date.now() - 60_000);
+  for (const name of readdirSync(folder)) utimesSync(join(folder, name), before, before);
+}
+
 const runtime = (client: DeepSeekClient) => ({ loadApiKey: () => "key", loadAccountCredential: () => undefined, createClient: () => client });
 
 describe("CLI conversations", () => {
@@ -80,6 +87,7 @@ describe("CLI conversations", () => {
       { role: "assistant", content: "answer to first" },
       { role: "user", content: "second" },
     ]);
+    ageSessions(home);
     await run("fresh");
     expect(model.turns(2)).toEqual([{ role: "user", content: "fresh" }]);
     expect(SessionLog.latest(process.cwd())!.messages).toEqual([
@@ -89,7 +97,10 @@ describe("CLI conversations", () => {
   });
 
   it("chats over several turns, starts over with /new and survives a failed turn", async () => {
-    const model = recordingClient((task) => task === "broken" ? new Error("model offline") : `answer to ${task}`);
+    const model = recordingClient((task) => {
+      if (task === "third") ageSessions(home);
+      return task === "broken" ? new Error("model offline") : `answer to ${task}`;
+    });
     const { io, stderr } = terminal(true, ["first", "", "second", "broken", "/new", "third", "/exit", "never"]);
     expect(await main(["chat", "--web", "off"], { io, runtime: runtime(model.client) })).toBe(0);
     expect(model.turns(1)).toEqual([

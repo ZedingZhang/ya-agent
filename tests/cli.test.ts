@@ -9,7 +9,7 @@ import { DeepSeekClient, type ModelReply } from "../src/deepseek";
 import {
   appendAuditRecord, auditHistoryEntries, auditLogFiles, LocalWorkspace, setAuditLogMaxBytesForTesting, type LocalAction,
 } from "../src/local";
-import { createCandidate, listCards, setStatus } from "../src/memory";
+import { memoryPath } from "../src/memory";
 import { SessionLog } from "../src/sessions";
 import type { ChatMessage, ToolDefinition, ToolHandler } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
@@ -426,24 +426,22 @@ describe("CLI", () => {
     expect(capture.stdout.output).not.toContain("## Title");
   });
 
-  it("shows selected memory before the answer only when requested", { timeout: 30_000 }, async () => {
-    const card = setStatus(createCandidate("Use PostgreSQL indexes", "evidence").id, "approved");
+  it("prints the memory and where to edit it", async () => {
+    const empty = fakeIo(false);
+    expect(await main(["memory"], { io: empty.io })).toBe(0);
+    expect(empty.stdout.output).toContain("Nothing yet");
+    writeFileSync(memoryPath(), "- Use tabs\u001b[2J\n");
     const capture = fakeIo(false);
-    await main(["ask", "Explain PostgreSQL indexes", "--show-memory", "--no-feedback"], context(capture.io, fakeClient("answer")));
-    expect(capture.stdout.output).toContain("[Ya memory context]");
-    expect(capture.stdout.output).toContain(card.id);
-    expect(capture.stdout.output.indexOf(card.id)).toBeLessThan(capture.stdout.output.indexOf("\nanswer\n"));
-
-    const silent = fakeIo(false);
-    await main(["ask", "Explain PostgreSQL indexes", "--no-feedback"], context(silent.io, fakeClient("answer")));
-    expect(silent.stdout.output).not.toContain("[Ya memory context]");
-    expect(silent.stdout.output).not.toContain(card.id);
+    expect(await main(["memory"], { io: capture.io })).toBe(0);
+    expect(capture.stdout.output).toContain("- Use tabs");
+    expect(capture.stdout.output).not.toContain("\u001b");
+    expect(capture.stderr.output).toContain(memoryPath());
   });
 
-  it("uses plain-language feedback prompts", async () => {
-    const capture = fakeIo(true, ["n"]);
-    await main(["ask", "test", "--stream", "off"], context(capture.io, fakeClient("answer")));
-    expect(capture.prompts).toEqual(["\nLearn from this answer? [y/N] "]);
+  it("accepts the options of the earlier memory without effect", async () => {
+    const capture = fakeIo(true);
+    expect(await main(["ask", "test", "--stream", "off", "--no-feedback", "--show-memory"], context(capture.io, fakeClient("answer")))).toBe(0);
+    expect(capture.prompts).toEqual([]);
   });
 
   it("requires --approve for non-interactive local changes", async () => {
@@ -562,39 +560,6 @@ describe("CLI", () => {
     expect(capture.stderr.output).toContain("cancelled");
     expect(capture.stderr.output).not.toContain("[Ya command]");
     expect(process.listenerCount("SIGINT")).toBe(before);
-  });
-
-  it("requires --yes to prune memory non-interactively", { timeout: 30_000 }, async () => {
-    const card = setStatus(createCandidate("discard me", "evidence").id, "rejected");
-    const denied = fakeIo(false);
-    expect(await main(["memory", "prune"], { io: denied.io })).toBe(2);
-    expect(listCards().map((item) => item.id)).toEqual([card.id]);
-    const approved = fakeIo(false);
-    expect(await main(["memory", "prune", "--yes"], { io: approved.io })).toBe(0);
-    expect(approved.stdout.output).toContain("Deleted 1 memory card(s)");
-    expect(listCards()).toEqual([]);
-  });
-
-  it("does not prune a candidate created while CLI confirmation is pending", { timeout: 30_000 }, async () => {
-    const shown = createCandidate("shown candidate", "evidence");
-    let unseen = "";
-    const capture = fakeIo(true);
-    capture.io.prompt = async () => {
-      unseen = createCandidate("created during confirmation", "evidence").id;
-      return "yes";
-    };
-    expect(await main(["memory", "prune", "--include-candidates"], { io: capture.io })).toBe(0);
-    expect(capture.stdout.output).toContain(shown.id);
-    expect(capture.stdout.output).not.toContain(unseen);
-    expect(listCards().map((card) => card.id)).toEqual([unseen]);
-  });
-
-  it("can decline interactive pruning", { timeout: 30_000 }, async () => {
-    const card = setStatus(createCandidate("discard me", "evidence").id, "rejected");
-    const capture = fakeIo(true, ["n"]);
-    expect(await main(["memory", "prune"], { io: capture.io })).toBe(0);
-    expect(capture.stdout.output).toContain("No memory cards deleted");
-    expect(listCards().map((item) => item.id)).toEqual([card.id]);
   });
 
   it("clears audit history only with confirmation", async () => {

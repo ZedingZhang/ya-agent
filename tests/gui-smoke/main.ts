@@ -69,7 +69,7 @@ app.whenReady().then(async () => {
   await verifyResponsiveLayout(runtime, window);
   await verifySettingsExperience(runtime, window);
   await verifyAccountLogin(runtime, window);
-  await verifyMemory(runtime, window, smokeRoot);
+  await verifyMemory(window);
   if (process.env.YA_SMOKE_CAPTURE) await captureGuiPage(window, process.env.YA_SMOKE_CAPTURE);
   process.stdout.write(`Ya ${VERSION} GUI smoke test passed.\n`);
   window.destroy();

@@ -15,7 +15,7 @@ function hit(row: Row): HistoryHit {
   return { seq: Number(row.seq), topic: row.topic === null ? null : Number(row.topic) };
 }
 
-// These tables contain derived data only. The transcript and the reviewable Octop cards own their original content.
+// These tables contain derived data only. The transcript owns the original content.
 export function installBotRecall(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE turn_recall (
@@ -67,12 +67,11 @@ export function readBotRecallQuery(db: DatabaseSync, botId: string, task: string
 
 /** Recalls saved turns, only those before `end` when it is given. */
 export function readBotContext(db: DatabaseSync, botId: string, task: string, end = Number.MAX_SAFE_INTEGER) {
-  const memoryQuery = readBotRecallQuery(db, botId, task);
   const recent = db.prepare(`SELECT t.seq, r.topic, ${dialogue} FROM turns t
     JOIN turn_recall r ON r.seq = t.seq WHERE t.bot_id = ? AND t.seq < ? ORDER BY t.seq DESC`);
   const byId = db.prepare(`SELECT ${dialogue} FROM turns WHERE bot_id = ? AND seq = ?`);
   const last = db.prepare("SELECT seq FROM turn_recall WHERE topic = ? AND has_reply = 1 AND seq < ? ORDER BY seq DESC LIMIT 1");
-  const history = recallBotHistory(task, memoryQuery, {
+  return recallBotHistory(task, readBotRecallQuery(db, botId, task), {
     *newest(before): Iterable<HistoryTurn> {
       for (const row of recent.iterate(botId, Math.min(before, end))) yield { ...hit(row), messages: messages(row) };
     },
@@ -97,5 +96,4 @@ export function readBotContext(db: DatabaseSync, botId: string, task: string, en
     },
     latestReply: (topic, before) => last.get(topic, before)?.seq as number | undefined,
   });
-  return { history, memoryQuery };
 }

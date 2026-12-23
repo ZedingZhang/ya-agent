@@ -6,7 +6,7 @@ import type { BotFields, ConversationTurn, DesktopBot } from "./types";
 
 export const SESSION_STORAGE_KEY = "ya.desktop.sessions.v1";
 
-const emptyBotPage = (): BotPage => ({ turns: [], olderChangePaths: [], hasEarlierAnswer: false });
+const emptyBotPage = (): BotPage => ({ turns: [], olderChangePaths: [] });
 
 function markChanged(store: RendererStore, bot: DesktopBot, turn?: ConversationTurn): void {
   const turns = store.dirtyHistory.get(bot) ?? new Set<ConversationTurn>();
@@ -58,7 +58,6 @@ function applyBotPage(bot: DesktopBot, page: BotPage, prepend: boolean): void {
   bot.turns = prepend ? [...page.turns, ...bot.turns] : page.turns;
   bot.before = page.before;
   bot.olderChangePaths = page.olderChangePaths;
-  bot.hasEarlierAnswer = page.hasEarlierAnswer;
   bot.olderChanges = undefined;
   bot.olderChangesRequest = undefined;
   bot.expandedHistory = prepend;
