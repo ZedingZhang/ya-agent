@@ -20,16 +20,14 @@ import {
   configSet,
   loginAccount,
   logoutAccount,
-  memoryPrune,
-  memoryReview,
-  memorySetStatus,
+  showMemory,
 } from "./cli/admin";
-import { collectFeedback, localConfirm, resolveConfig, runAskCommand } from "./cli/ask";
+import { localConfirm, resolveConfig, runAskCommand } from "./cli/ask";
 import { runChatCommand } from "./cli/chat";
 import { collectValue, makeIo, write } from "./cli/io";
 import { makeRuntime, type AskOptions, type CliContext, type CliIo, type CliRuntime, type HistoryClearOptions } from "./cli/types";
 
-export { collectFeedback, localConfirm, resolveConfig };
+export { localConfirm, resolveConfig };
 export type { CliContext, CliIo };
 
 export function createProgram(io: CliIo, runtime: CliRuntime): Command {
@@ -51,12 +49,13 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
     .addOption(new Option("--model <model>").choices(["flash", "pro"]))
     .addOption(new Option("--thinking <state>").choices(["on", "off"]))
     .addOption(new Option("--reasoning-effort <effort>").choices([...REASONING_EFFORTS]))
-    .option("--no-feedback", "Do not ask to create a memory candidate")
     .addOption(new Option("--format <format>").choices(["auto", "terminal", "markdown", "json"]).default("auto"))
     .addOption(new Option("--web <mode>").choices(["auto", "on", "off"]).default("auto"))
     .addOption(new Option("--stream <mode>").choices(["auto", "off"]).default("auto"))
     .option("--hide-thinking", "Do not show the model's reasoning while it streams (with --thinking on)", false)
-    .option("--show-memory", "Show approved memory selected for this task", false)
+    // Without effect since the memory is a Markdown file; scripts and saved options can still hold them.
+    .addOption(new Option("--no-feedback").hideHelp())
+    .addOption(new Option("--show-memory").hideHelp())
     .option("--mcp <server>", "Connect a configured MCP server for this task (repeatable)", collectValue, [])
     .option("--approve-mcp", "Approve calls to the selected MCP servers in a non-interactive shell", false)
     .option("--local", "Allow workspace file tools for this task", false)
@@ -128,15 +127,7 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
     .argument("<value>")
     .action((key: string, value: string) => configSet(key, value, io));
 
-  const memory = program.command("memory").description("Review local long-term memory");
-  memory.command("review").action(() => memoryReview(io));
-  for (const [action, status] of [["approve", "approved"], ["reject", "rejected"], ["revoke", "revoked"]] as const) {
-    memory.command(`${action} <card-id>`).action((cardId: string) => memorySetStatus(cardId, status, io));
-  }
-  memory.command("prune")
-    .option("--include-candidates", "Also delete candidate cards", false)
-    .option("--yes", "Confirm deletion without an interactive prompt", false)
-    .action(async (options: { includeCandidates: boolean; yes: boolean }) => memoryPrune(options.includeCandidates, options.yes, io));
+  program.command("memory").description("Show what Ya remembers for every task, and the Markdown file that holds it").action(() => showMemory(io));
 
   const history = program.command("history").description("Manage saved sessions and action audit history");
   history.command("clear")

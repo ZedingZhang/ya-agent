@@ -51,7 +51,6 @@ export interface BotPage {
   before?: number;
   turns: ConversationTurn[];
   olderChangePaths: string[];
-  hasEarlierAnswer: boolean;
 }
 
 export interface BotUpdate {

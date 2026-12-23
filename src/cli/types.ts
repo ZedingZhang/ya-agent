@@ -43,11 +43,9 @@ export interface AskOptions {
   model?: string;
   thinking?: "on" | "off";
   reasoningEffort?: ReasoningEffort;
-  feedback: boolean;
   format: OutputFormat;
   web: WebMode;
   stream: "auto" | "off";
-  showMemory: boolean;
   hideThinking?: boolean;
   local: boolean;
   workspace?: string;

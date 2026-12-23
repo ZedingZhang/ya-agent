@@ -2,7 +2,6 @@ import type { CommandEvent, CommandResult } from "../../commands";
 import type { FileChange } from "../../file-diff";
 import type { HistoryEntry, StoredHistoryKind } from "../../history";
 import type { LocalAction, LocalActivity } from "../../local-tools";
-import type { MemoryCard, MemoryKind, MemoryMatch, MemoryStatus } from "../../memory";
 import type { BotMetadata, BotPage } from "../transcript";
 import type { TodoItem } from "../../todos";
 import type { ConversationMessage, ImageDetail, WebMode } from "../../types";
@@ -31,10 +30,6 @@ export type {
   Language,
   LocalAction,
   LocalActivity,
-  MemoryCard,
-  MemoryKind,
-  MemoryMatch,
-  MemoryStatus,
   RendererTaskOptions,
   SelectedImage,
   StoredHistoryKind,
@@ -47,7 +42,6 @@ export type {
 export type ShellCommandEvent = CommandEvent;
 
 export type { CommittedActivity, ConversationCommand, ConversationTurn } from "../transcript";
-export type MemoryView = { cards: MemoryCard[] } | { error: string };
 
 export interface DesktopBot extends BotMetadata, BotPage {
   turnCount: number;

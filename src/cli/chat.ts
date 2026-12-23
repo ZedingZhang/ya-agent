@@ -102,8 +102,7 @@ async function chat(session: ChatSession, options: AskOptions, io: CliIo, runtim
       }
     }
     try {
-      // Feedback prompts would interrupt the conversation; memory review stays available through `ya memory`.
-      await runAskCommand(task, { ...options, plan, feedback: false }, io, runtime, session);
+      await runAskCommand(task, { ...options, plan }, io, runtime, session);
     } catch (error) {
       write(io.stderr, `Ya error: ${errorMessage(error)}\n`);
     }

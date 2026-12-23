@@ -8,7 +8,6 @@ vi.mock("../src/gui/renderer/files", () => ({
   renderImages: vi.fn(),
   visionEnabled: () => true,
 }));
-vi.mock("../src/gui/renderer/memory", () => ({ renderMemory: vi.fn() }));
 
 function setupSettings() {
   const store = createRendererStore();

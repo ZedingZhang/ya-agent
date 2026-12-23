@@ -7,7 +7,6 @@ import type {
   ConversationTurn,
   DesktopBot,
   DrawerPage,
-  MemoryView,
   PendingActionState,
   SelectedImage,
   SettingsTab,
@@ -28,13 +27,11 @@ export interface RendererStore {
   approvalReturnFocus?: HTMLElement;
   actionExpired: boolean;
   activities: CommittedActivity[];
-  lastAnswer: string;
   selectedImages: SelectedImage[];
   workspaceModelSaving: boolean;
   accountPending?: "login" | "logout";
-  memoryView?: MemoryView;
-  memoryRequest: number;
-  relevantMemoryRequest: number;
+  /** The memory file as last loaded or saved. */
+  savedMemory?: string;
   bots: DesktopBot[];
   currentBot: DesktopBot;
   activeTurn?: ConversationTurn;
@@ -68,11 +65,8 @@ export function createRendererStore(): RendererStore {
     currentDirectory: ".",
     actionExpired: false,
     activities: [],
-    lastAnswer: "",
     selectedImages: [],
     workspaceModelSaving: false,
-    memoryRequest: 0,
-    relevantMemoryRequest: 0,
     bots: [],
     currentBot: undefined as unknown as DesktopBot,
     navigationPending: false,

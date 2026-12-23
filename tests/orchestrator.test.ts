@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelConfig } from "../src/config";
 import { LocalWorkspace } from "../src/local";
-import * as memory from "../src/memory";
+import { memoryPath } from "../src/memory";
 import {
   messagesForTask,
   singleAgent,
@@ -162,21 +162,6 @@ describe("agent orchestration", () => {
     expect(client.calls).toEqual([]);
   });
 
-  it("injects only task-relevant approved memory", { timeout: 30_000 }, () => {
-    const matching = memory.setStatus(memory.createCandidate("Use PostgreSQL indexes", "evidence").id, "approved");
-    const unrelated = memory.setStatus(memory.createCandidate("Use dark terminal themes", "evidence").id, "approved");
-    const messages = messagesForTask("Explain PostgreSQL indexes");
-    expect(messages.at(-2)!.content).toContain(matching.text);
-    expect(JSON.stringify(messages)).not.toContain(unrelated.text);
-    const bot = { botProfile: { name: "Reviewer", instructions: "" },
-      history: [{ role: "user" as const, content: "Explain PostgreSQL indexes" }, { role: "user" as const, content: "继续" }] };
-    const followUp = messagesForTask("Go on.", "", false, [], bot);
-    expect(followUp.at(-2)!.content).toContain(matching.text);
-    expect(followUp.at(-1)).toEqual({ role: "user", content: "Go on." });
-    expect(JSON.stringify(messagesForTask("Choose terminal themes", "", false, [], bot))).not.toContain(matching.text);
-    expect(messagesForTask("继续", "", false, [], { ...bot, memoryQuery: "Choose terminal themes" }).at(-2)!.content).toContain(unrelated.text);
-  });
-
   it("uses the bot profile for identity and keeps editable instructions in the user role", async () => {
     const botProfile = { name: "Patch reviewer", instructions: "Use short paragraphs." };
     const client = new FakeClient();
@@ -264,27 +249,14 @@ describe("agent orchestration", () => {
     expect(client.calls[0]!.handlers?.web_search).toBe(webSearch);
   });
 
-  it("places task-relevant memory at user level", async () => {
+  it("sends the memory at user level, before the history", async () => {
+    writeFileSync(memoryPath(), "- Use tabs\n");
     const client = new FakeClient();
-    const card: memory.MemoryCard = { id: "1", text: "shared approved memory", kind: "preference",
-      evidence: "user feedback", status: "approved", createdAt: "2026-01-01", version: 1 };
-    const recall = vi.spyOn(memory, "selectRelevantCardsAsync").mockResolvedValueOnce([{ card, score: null }]);
-    try {
-      await singleAgent(client, "Compare options", new ModelConfig());
-      const { messages } = client.calls[0]!;
-      expect(messages[0]?.content).not.toContain("shared approved memory");
-      expect(messages[1]).toMatchObject({ role: "user", content: expect.stringContaining("shared approved memory") });
-    } finally { recall.mockRestore(); }
-  });
-
-  it("cancels pending memory recall before sending a request", async () => {
-    writeFileSync(join(home.path, "memory.json"), "[]");
-    const client = new FakeClient();
-    const stop = new AbortController();
-    const running = singleAgent(client, "Compare options", new ModelConfig(), "auto", undefined, undefined, undefined, [], [], stop.signal);
-    stop.abort(new Error("Stopped during recall"));
-    await expect(running).rejects.toThrow("Stopped during recall");
-    expect(client.calls).toEqual([]);
+    await singleAgent(client, "Compare options", new ModelConfig(), "auto", undefined, undefined, undefined, [], [{ role: "user", content: "Earlier" }]);
+    const { messages } = client.calls[0]!;
+    expect(messages[0]?.content).not.toContain("Use tabs");
+    expect(messages[1]).toMatchObject({ role: "user", content: expect.stringContaining("- Use tabs") });
+    expect(messages[2]).toMatchObject({ content: "Earlier" });
   });
 
   describe("subagents", () => {

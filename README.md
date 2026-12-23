@@ -4,11 +4,11 @@
 
 Ya is a desktop and CLI agent for DeepSeek built around **persistent named bots instead of disposable sessions**.
 
-Rather than opening throwaway chat sessions, you keep dedicated bots for recurring jobs—each with its own name, optional standing instructions, ongoing conversation history, drafts, and folder access. Ya defaults to `DeepSeek-V4.1-Flash-1214` (with vision) and supports `DeepSeek-V4-Pro-0813`, stores long-term memory locally in SQLite via Octop Memory, shows diffs before changing files, and offers a CLI for one-off tasks and shell verification (`--local --exec`).
+Rather than opening throwaway chat sessions, you keep dedicated bots for recurring jobs—each with its own name, optional standing instructions, ongoing conversation history, drafts, and folder access. Ya defaults to `DeepSeek-V4.1-Flash-1214` (with vision) and supports `DeepSeek-V4-Pro-0813`, keeps long-term memory in a Markdown file you can edit, shows diffs before changing files, and offers a CLI for one-off tasks and shell verification (`--local --exec`).
 
 ## Desktop preview
 
-Work directly with the default **Ya** bot or create named bots for ongoing projects and roles. Pick any bot in the sidebar to continue right where you left off; inspect its folder, file diffs, recalled memory, tool activity, and pending approvals in the right-hand panel.
+Work directly with the default **Ya** bot or create named bots for ongoing projects and roles. Pick any bot in the sidebar to continue right where you left off; inspect its folder, file diffs, tool activity, and pending approvals in the right-hand panel.
 
 ![Ya desktop workspace: bot navigation on the left, conversation and composer on the right, and Settings at the bottom-left](assets/ya-gui-workspace-screenshot.png)
 
@@ -18,7 +18,7 @@ Work directly with the default **Ya** bot or create named bots for ongoing proje
 - Each bot keeps its full transcript locally. Its index links requests and completed replies, so revisiting a project can recover a correction from a later “continue” turn within the 32 KiB history budget.
 - **Built for DeepSeek:** supports `deepseek-flash` (`DeepSeek-V4.1-Flash-1214`, vision) and `deepseek-v4-pro` (`DeepSeek-V4-Pro-0813`), thinking effort (`low`, `high`, `max`), browser platform-account sign-in (PKCE), and API keys.
 - **Per-bot folder access & diff approval:** desktop bots start with no filesystem access until you grant one folder; file tools cannot delete files and show diffs before writing; shell commands (desktop **Allow shell commands**, CLI `--local --exec`) require separate confirmation.
-- **Reviewable local memory:** feedback after an answer creates candidate memory cards in local SQLite (`octop-memory==1.0.4`); only cards you approve are recalled in future tasks.
+- **Editable local memory:** ask Ya to remember something and it proposes a note; once you approve it, every later task reads it. The notes are one Markdown file, `~/.ya/memory.md`.
 - **Subagents:** the model can hand research to up to four parallel read-only subagents, each with its own context, and gets back only their reports. You can [describe your own](docs/cli-and-tools.md#your-own-subagents) in Markdown, also ones that edit files or run commands. The CLI and desktop show their progress.
 - **Instruction files:** `~/.ya/AGENTS.md` applies to every task; workspace tasks also load `AGENTS.md` and `CLAUDE.md` from the workspace root and from the folders they work in. [Details](docs/cli-and-tools.md#instruction-files)
 - **Long conversations** continue from a summary the model writes when the context is full. [Details](docs/cli-and-tools.md#long-conversations)
@@ -36,12 +36,11 @@ Download standalone CLI or desktop binaries from the [latest GitHub Release](htt
 git clone https://github.com/ZedingZhang/ya-agent.git
 cd ya-agent
 npm ci
-python -m pip install octop-memory==1.0.4
 npm link
 ```
 
 > [!NOTE]
-> Source installs and npm tarballs require **Node.js 22+**. Long-term memory requires **Python 3.12+** with `octop-memory==1.0.4`. Building or testing the desktop app from source also requires **CMake 3.15+** and a C compiler.
+> Source installs and npm tarballs require **Node.js 22+**. Building or testing the desktop app from source also requires **CMake 3.15+** and a C compiler.
 
 ### 2. Sign in to DeepSeek
 
@@ -66,7 +65,7 @@ ya ask --local --exec --workspace "$PWD" "Fix the bug and run the relevant tests
 - **Bots, not sessions:** start with **Ya** or press `Ctrl/⌘+N` (**New bot**) to give a bot a name and standing instructions; each keeps its own conversation history and draft, and you can edit its profile anytime via **Edit bot**.
 - **Per-bot folder grants:** open **Files → Choose folder… → Grant access** to scope file tools to one directory and its subfolders, backed by native directory-identity checks where supported; replace or **Revoke access** anytime.
 - **File diffs without Git:** successful `local_write` and `local_edit` actions render expandable inline diff cards and record per-operation history in **Changes**.
-- **Workspace controls:** `Ctrl/⌘+B` toggles the sidebar, `Ctrl/⌘+Enter` sends a task, model and reasoning selectors save immediately, and **Task options** manages local tools, web search, and image detail. Bilingual **English / 简体中文** UI and **Memory** review are built in.
+- **Workspace controls:** `Ctrl/⌘+B` toggles the sidebar, `Ctrl/⌘+Enter` sends a task, model and reasoning selectors save immediately, and **Task options** manages local tools, web search, and image detail. Bilingual **English / 简体中文** UI and a **Memory** editor are built in.
 - **Shell commands:** turn on **Allow shell commands** in Task options (with local tools on) to let a bot run tests and builds in its granted folder. Each command shows its exact text, directory and timeout and needs your approval.
 
 <details>
@@ -115,8 +114,7 @@ ya ask --local --exec --workspace "$PWD" "Fix the bug and run the test suite"
 ya config set model pro
 ya config set thinking on
 ya config set reasoning-effort max
-ya memory review
-ya memory approve CARD_ID
+ya memory
 ya auth-status deepseek
 ya audit clear
 ya history clear sessions --older-than 30 --dry-run
@@ -132,7 +130,7 @@ ya history clear sessions --older-than 30 --dry-run
 > [!WARNING]
 > `--local --exec` runs approved shell commands with your user account's permissions (not sandboxed—only the initial working directory is confined, with a default environment allowlist). Review commands and install scripts carefully before approving.
 
-See the [CLI, tools, configuration, and memory reference](docs/cli-and-tools.md) for all flags, limits, `local_edit` semantics, and Octop Memory setup.
+See the [CLI, tools, configuration, and memory reference](docs/cli-and-tools.md) for all flags, limits, `local_edit` semantics, and long-term memory.
 
 ## Desktop vs. CLI
 
@@ -146,7 +144,7 @@ See the [CLI, tools, configuration, and memory reference](docs/cli-and-tools.md)
 | Background commands, questions from the model & refusals with a reason | Yes | Yes (interactive terminal for questions and reasons) |
 | DeepSeek account sign-in & vision input | Yes | Yes |
 | Web search, subagents & thinking controls | Yes | Yes |
-| Octop Memory review & pruning | Yes | Yes (`ya memory ...`) |
+| Long-term memory | Edit in the app | Show with `ya memory`, edit the file |
 
 ## Platform support
 
@@ -166,7 +164,7 @@ If you're looking for a place to start, browse the [open issues](https://github.
 
 ## Development and project layout
 
-Requires **Node.js 22+**, **Python 3.12+** with `octop-memory==1.0.4`, and **CMake 3.15+** with a C compiler. Production builds write to `dist/typescript/`.
+Requires **Node.js 22+** and **CMake 3.15+** with a C compiler. Production builds write to `dist/typescript/`.
 
 ```sh
 npm ci
@@ -195,8 +193,7 @@ src/
   publish-edit.ts          atomic edit publishing preserving permissions/ownership
   file-diff.ts             unified diff generation and preview truncation
   commands.ts              approved shell execution, output bounds, process cancellation
-  memory.ts                typed Octop Memory process adapter
-  octop-memory.py          SQLite memory lifecycle, recall, and JSON migration
+  memory.ts                Markdown memory, the remember tool, import of earlier cards
   orchestrator.ts          agent loop, subagents, web, and local orchestration
   tokens.ts                token usage totals
   cancellation.ts          shared AbortSignal propagation helpers
@@ -225,7 +222,7 @@ tests/                     Vitest behavior and regression test suite
 
 - [Installation and standalone releases](docs/installation.md) — standalone binaries, npm tarball, source install, SHA-256 verification
 - [Desktop application guide](docs/desktop.md) — persistent named bots, folder grants, diffs, atomic writes, renderer isolation
-- [CLI, tools, configuration, and memory](docs/cli-and-tools.md) — flags, models, vision, subagents, local tools, `--exec`, Octop Memory
+- [CLI, tools, configuration, and memory](docs/cli-and-tools.md) — flags, models, vision, subagents, local tools, `--exec`, long-term memory
 - [Authentication, security boundaries, and networking](docs/security-and-auth.md) — PKCE login, Keychain/plaintext storage, env allowlist, TLS proxies
 - [Release signing](docs/release-signing.md) — macOS Developer ID / ad-hoc signing, notarization, verification
 

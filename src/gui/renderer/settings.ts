@@ -2,7 +2,6 @@ import type { SettingsUpdate } from "../shared";
 import { element, getBridge } from "./dom";
 import { clearImages, renderImages, renderWorkspaceLabel, visionEnabled } from "./files";
 import { interpolate } from "./i18n";
-import { renderMemory } from "./memory";
 import { t, type RendererStore, type SettingsField } from "./state";
 import { reportTaskError, setStatus } from "./status";
 import { refreshStorage, renderStorage } from "./storage";
@@ -275,7 +274,6 @@ export async function saveSettings(
       }
       if (!visionEnabled(store) && store.selectedImages.length > 0) await clearImages(store);
       applyLanguage();
-      renderMemory(store);
       if (revision === store.settingsSaveRevision) setStatus(store, t(store, "saved"));
       else setStatus(store, t(store, "savingSettings"), "busy");
     } catch (error) {

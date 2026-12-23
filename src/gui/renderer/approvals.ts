@@ -60,9 +60,9 @@ export function renderPendingAction(store: RendererStore): void {
   content.hidden = false;
   const { operation, options = [] } = store.pendingAction.action;
   const question = operation === "ask";
-  element<HTMLButtonElement>("action-approve").textContent = t(store, question ? "sendAnswer" : "approve");
+  element<HTMLButtonElement>("action-approve").textContent = t(store, question ? "sendAnswer" : operation === "memory" ? "remember" : "approve");
   element<HTMLButtonElement>("action-deny").textContent = t(store, question ? "skipQuestion" : "deny");
-  element<HTMLButtonElement>("action-approve-task").hidden = question;
+  element<HTMLButtonElement>("action-approve-task").hidden = question || operation === "memory";
   const reply = element<HTMLInputElement>("action-reply");
   reply.disabled = Boolean(store.pendingAction.responding);
   reply.placeholder = t(store, question ? "questionReply" : "denyReply");

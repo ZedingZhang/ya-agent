@@ -23,7 +23,7 @@ ya                       # interactive; the same as: ya chat --local --exec
 ```
 
 - Each `ya ask` that reaches an answer, or stops after the model has started working, saves its turn in a session for the current directory (the `--workspace` root with `--local`). Without `-c/--continue`, it starts a new session. With it, it goes on with the session used last in that directory.
-- `ya chat` takes the same options as `ya ask` and needs an interactive terminal. Every message runs as one `ya ask --continue` turn, so local tools, approvals, web, MCP and subagents work the same way. Ctrl+C cancels the running turn; at the message prompt it quits. `ya chat -c` resumes the last session. The post-answer memory feedback prompt is skipped in chat.
+- `ya chat` takes the same options as `ya ask` and needs an interactive terminal. Every message runs as one `ya ask --continue` turn, so local tools, approvals, web, MCP and subagents work the same way. Ctrl+C cancels the running turn; at the message prompt it quits. `ya chat -c` resumes the last session.
 - Later turns also see earlier tool calls and their results, including those of a turn that failed or that you cancelled with Ctrl+C, so “continue” picks up where it stopped, also after a restart. When the conversation gets too long, the model [replaces it with a summary](#long-conversations).
 - Each session is an append-only JSONL file, `<YA_HOME>/cli-conversations/<hash of the directory>.<id>.jsonl`, with one line for each turn and owner-only permissions. **It contains what the tools returned, such as file contents and command output.** Your DeepSeek credential and bearer tokens are redacted; other secrets that a command prints are not. Images are not saved, and Ya’s own file tools cannot open these files.
 - `/new` in `ya chat` starts a new session and keeps the old one. Sessions stay until you delete them with [`ya history clear`](#local-history).
@@ -61,7 +61,6 @@ ya ask --format json "Create a concise table" > answer.json
 - After each answer, `stderr` shows the task's token usage, including subagents and the share of input read from DeepSeek's cache.
 
 - When Markdown output is redirected, the result banner goes to `stderr`.
-- The post-task feedback prompt appears only when both `stdin` and `stdout` are interactive terminals (disable explicitly with `--no-feedback`).
 - Answers stream by default in an interactive terminal, including while the model uses web search, MCP or local workspace tools. Text it writes before a tool call stays visible and is printed before that tool's approval prompt or output; the answer starts a new paragraph. Pipes and Markdown output remain buffered. Use `--stream off` to disable streaming.
 - **Parallel tool calls:** when the model asks for several reads in a row (listing, reading or searching files, web search, web pages, subagents), up to 4 run at the same time. File changes, commands, MCP tools and skills always run one at a time, in order.
 - **Web search and page reading:** unless `--web off`, the model gets `web_search` to find pages and `web_fetch` to read one. With an API key, `web_search` uses [DeepSeek's search API](https://api-docs.deepseek.com/guides/search/), which returns the 5 best results with a summary and **costs $0.75 per 1,000 searches that find something**, on top of model tokens. With DeepSeek account sign-in it uses DuckDuckGo, which is free but returns only titles and links. With the default `--web auto` it decides for itself whether a request needs them; `--web on` also requires at least one search; `--web off` removes both tools. `web_fetch` returns the page title and readable text, preferring the `<main>` or `<article>` element, at most 40,000 characters per call; the model passes `nextOffset` to read further. It follows up to 5 redirects, reads at most 2 MiB, gives up after 20 seconds, and accepts only text content (HTML, plain text, JSON, XML). It refuses local and private network addresses (loopback, private ranges, link-local, cloud metadata) for the URL and every redirect, checked on the address actually connected to. It does not use system proxy settings. DuckDuckGo often blocks automated searches. If it asks for a human check instead of returning results, `web_search` reports that as an error.
@@ -180,7 +179,7 @@ ya ask --image file-api-EXISTING_ID "Read this uploaded image"
 When web tools or a local workspace are available, the model also gets a `task` tool. It hands a self-contained question, such as "find every caller of this function", to a subagent that works in its own context and returns only a report. This keeps long searches out of the main conversation. The model decides when to use it, so no flag or confirmation is needed.
 
 - **Read-only:** unless you [describe your own](#your-own-subagents), a subagent can list, read and search workspace files, and use the web tools unless `--web off`. It cannot write, edit, move, run commands, call MCP tools or skills, or start further subagents. Before editing a file that a subagent read, the main agent must read it itself.
-- **Context:** a subagent sees the prompt written for it and your [instruction files](#instruction-files). It does not see the conversation, long-term memory or attached images.
+- **Context:** a subagent sees the prompt written for it, your [instruction files](#instruction-files) and the [long-term memory](#long-term-memory), which it cannot change. It does not see the conversation or attached images.
 - **Limits:** up to 4 read-only subagents run at the same time, each for at most 30 tool rounds. Subagents use the same model and thinking settings as the task.
 - **Progress and cost:** progress appears on `stderr` as `[Subagent] <description>: <status>`, and in the desktop status line. Reported token usage includes completed subagents. If one fails, the main agent gets the error and can continue. Stopping the task stops its subagents.
 
@@ -261,7 +260,7 @@ A `CLAUDE.md` identical to the `AGENTS.md` next to it is included once. Personal
 
 ### Long conversations
 
-When a request passes 400,000 tokens, counted by DeepSeek with an estimate for what was added since, the model first writes a summary of it. DeepSeek's models read up to 1M tokens. The summary replaces the earlier turns and tool results. The instruction files, your current request and the latest tool results stay as they are. This works in the middle of a long task and between turns, in the CLI, the desktop app and subagents.
+When a request passes 400,000 tokens, counted by DeepSeek with an estimate for what was added since, the model first writes a summary of it. DeepSeek's models read up to 1M tokens. The summary replaces the earlier turns and tool results. The instruction files, the memory, your current request and the latest tool results stay as they are. This works in the middle of a long task and between turns, in the CLI, the desktop app and subagents.
 
 The summary is one extra model request that takes a moment, and its tokens count in the usage line. Details that it leaves out are gone for the model, which can read files again. Saved conversations keep your original messages and Ya's answers. Type `/compact` in `ya chat` to summarize earlier, for example before a new topic.
 
@@ -301,7 +300,7 @@ ya ask --local --exec --workspace "$PWD" "Fix the bug and run the relevant tests
 For an unattended task, file changes and shell commands require separate authorizations:
 
 ```sh
-ya ask --local --exec --approve --approve-commands --no-feedback "Fix the bug and verify it"
+ya ask --local --exec --approve --approve-commands "Fix the bug and verify it"
 ```
 
 - **Approval and input safety:** every command approval displays the exact shell command, absolute working directory, and timeout. Press `Ctrl+C` in the CLI to cancel pending approvals, API requests, and the running command's process tree.
@@ -328,28 +327,13 @@ ya ask --local --exec --approve --approve-commands --no-feedback "Fix the bug an
 
 ## Long-term memory
 
-```sh
-ya memory review
-ya memory approve CARD_ID
-ya memory reject CARD_ID
-ya memory revoke CARD_ID
-ya memory prune          # supports --include-candidates and --yes
-```
+Ya keeps what it should remember in one Markdown file, `<YA_HOME>/memory.md` (`~/.ya/memory.md` by default). Every task reads all of it, in the CLI, the desktop app and subagents. Run `ya memory` to print it with its path.
 
-Ya uses [Octop Memory](https://github.com/TencentCloud/octop-memory) `1.0.4` backed by SQLite at `~/.ya/memory.sqlite` (or `$YA_HOME/memory.sqlite`), in namespace `ya`:
-
-- **Approval lifecycle:** explicit user feedback creates native candidates with evidence. Approval creates canonical atoms (`AtomCard`), and task context uses `MemoryService.recall()` for multilingual search, ranking, deduplication, and prompt budgeting. Rejection and revocation retire the corresponding atoms. Pruning removes selected cards and their native evidence records.
-- **Bounds:** Ya stores at most **100** cards and deterministically selects up to **3** approved cards per task. Pass `--show-memory` to `ya ask` to inspect the selection before an answer.
-- **Python runtime setup:** install `octop-memory==1.0.4` into a **Python 3.12+** environment accessible to Ya:
-
-```sh
-python -m pip install octop-memory==1.0.4
-```
-
-- Set `YA_MEMORY_PYTHON` to the full path of that environment's Python executable when using a virtual environment or launching the desktop app with a different `PATH`. Otherwise Ya tries `python` and `py` on Windows, and `python3` and `python` on macOS/Linux.
-- The Python adapter (`octop-memory.py`) ships inside npm, standalone CLI, and Electron packages; Python and `octop-memory` are installed separately. Reads of an empty memory store return empty results; runtime failures for an existing store report an actionable error.
-- On Windows, the memory adapter resolves interpreter names from absolute directories in `PATH` and launches the resulting full path. It starts Python with `-E -P` to exclude the working directory from its default import path and ignore inherited `PYTHON*` settings (`PYTHONPATH`, `PYTHONHOME`). Install `octop-memory` into the selected interpreter's environment or its standard user site-packages directory.
-- **Migration and concurrency:** on first access, Ya imports legacy `memory.json` transactionally, preserving card IDs, kinds, evidence, statuses, creation times, and versions. A database marker makes migration resumable after failure and prevents repeated imports after success; the original `memory.json` remains as a backup (including records later pruned from SQLite). Concurrent processes serialize Octop schema initialization with `memory.init.lock` beside the database; the OS releases the lock when the initializer closes the file or exits. After migration, listing and recalling cards read Ya’s review metadata without rewriting it.
+- **Adding notes:** ask Ya to remember something, or correct it on something that will come up again. It proposes a one-line note with the `remember` tool, and nothing is saved until you approve that note. `--approve`, `--approve-commands` and `/auto` do not cover notes. Subagents and runs without an interactive terminal cannot add any.
+- **Changing or removing notes:** edit the file in any editor, or on the **Memory** page of the desktop app.
+- **Limits:** a note has up to 1,000 characters, and the file up to 16,384. When it is full, shorten it before you add more.
+- **Compared with `AGENTS.md`:** Ya never writes your personal [`AGENTS.md`](#instruction-files), which takes precedence over the memory.
+- **From Ya 0.8.0 and earlier:** the first task or `ya memory` copies the approved cards from `memory.sqlite`, or from the older `memory.json`, into `memory.md`. The old files stay as they are and can be deleted once you have checked the result. Cards that you had not approved are not copied. Python and `octop-memory` are no longer needed. The import needs Node.js 22.13 or newer when it reads `memory.sqlite`; the standalone releases include it. The options `--no-feedback` and `--show-memory` are still accepted, without effect.
 
 ## Local history
 

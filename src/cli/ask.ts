@@ -8,14 +8,6 @@ import { expandHome } from "../fs-utils";
 import { imageContentPartsFromSources } from "../images";
 import { LocalWorkspace } from "../local";
 import type { ApprovalDecision, LocalAction, LocalActivity, UndoStep } from "../local-tools";
-import {
-  createCandidate,
-  DuplicateMemoryError,
-  MemoryLimitError,
-  selectRelevantCards,
-  type MemoryKind,
-} from "../memory";
-import type { RunResult } from "../orchestrator";
 import { runTask } from "../service";
 import { sessionDirectory, SessionLog } from "../sessions";
 import { escapeTerminalControls, formatOutput, StreamingMarkdownRenderer } from "../terminal";
@@ -36,11 +28,6 @@ export function resolveConfig(options: AskOptions): ModelConfig {
   return config;
 }
 
-async function confirmYesNo(io: CliIo, question: string, signal?: AbortSignal): Promise<boolean> {
-  const answer = await abortable(io.prompt(question, false, signal), signal);
-  return ["y", "yes"].includes(answer.trim().toLocaleLowerCase("und"));
-}
-
 /** y approves once; a approves this and later actions like it for the rest of the task. Other words refuse, and the model reads them. */
 async function confirmAction(io: CliIo, question: string, signal?: AbortSignal, alsoYes = (_answer: string): boolean => false): Promise<ApprovalDecision> {
   const reply = (await abortable(io.prompt(question, false, signal), signal)).trim();
@@ -58,49 +45,6 @@ async function answerQuestion({ question, options }: UserQuestion, io: CliIo, si
   write(io.stderr, `\n[Ya question]\n  ${escapeTerminalControls(question)}\n${choices}`);
   const answer = (await abortable(io.prompt(choices ? "Answer (a number or your own words; Enter to skip): " : "Answer (Enter to skip): ", false, signal), signal)).trim();
   return (options[Number(answer) - 1] ?? answer) || undefined;
-}
-
-
-export async function collectFeedback(result: RunResult, disabled: boolean, io: CliIo, signal?: AbortSignal): Promise<void> {
-  void result;
-  if (disabled || !io.stdin.isTTY || !io.stdout.isTTY) return;
-  const prompt = (question: string): Promise<string> => abortable(io.prompt(question, false, signal), signal);
-  if (!await confirmYesNo(io, "\nLearn from this answer? [y/N] ", signal)) return;
-  const text = (await prompt("Candidate preference or procedure: ")).trim();
-  if (!text) {
-    write(io.stdout, "No candidate created.\n");
-    return;
-  }
-  const rawKind = (await prompt("Kind [preference/procedure/knowledge] (procedure): ")).trim() || "procedure";
-  let evidence = "Explicit user feedback after Ya task";
-  if (rawKind === "knowledge") {
-    const source = (await prompt("Source URL for this knowledge: ")).trim();
-    if (!source.startsWith("https://") && !source.startsWith("http://")) {
-      write(io.stdout, "Knowledge candidates require a source URL.\n");
-      return;
-    }
-    evidence += `; source: ${source}`;
-  }
-  try {
-    const card = createCandidate(text, evidence, rawKind as MemoryKind);
-    write(io.stdout, `Created candidate ${card.id}. Review it with: ya memory review\n`);
-  } catch (error) {
-    if (error instanceof DuplicateMemoryError) write(io.stdout, `Matching memory ${error.card.id} already exists; no new candidate created.\n`);
-    else if (error instanceof MemoryLimitError) write(io.stdout, `${error.message}. No candidate created.\n`);
-    else throw error;
-  }
-}
-
-function showMemory(task: string, io: CliIo): void {
-  const matches = selectRelevantCards(task);
-  write(io.stdout, "\n[Ya memory context]\n");
-  if (matches.length === 0) {
-    write(io.stdout, "  No relevant approved memory found.\n");
-    return;
-  }
-  for (const match of matches) {
-    write(io.stdout, `  ${match.card.id}  ${match.card.kind.padEnd(10)} ${match.card.text}\n`);
-  }
 }
 
 /** Saved command rules apply only with the workspace `root` they belong to. */
@@ -225,7 +169,6 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     if (session) session.compact = false;
     saveMessages(log, transcript, io, apiKey);
   };
-  if (options.showMemory) showMemory(task, io);
   const images = imageContentPartsFromSources(options.image, options.imageDetail);
   let thinking = false;
   const color = (code: number): string => "NO_COLOR" in process.env ? "" : `\x1b[${code}m`;
@@ -290,6 +233,11 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
         flushStream();
         return answerQuestion(question, io, cancellation.signal);
       } : undefined,
+      onRemember: io.stdin.isTTY ? (note) => {
+        flushStream();
+        write(io.stderr, `\n[Ya memory]\n  ${escapeTerminalControls(note)}\n`);
+        return confirmAction(io, "Remember this for every later task? [y/N, or say what to do instead] ", cancellation.signal);
+      } : undefined,
       onSubagent: ({ description, status }) => {
         flushStream();
         write(io.stderr, `[Subagent] ${escapeTerminalControls(description)}: ${status}\n`);
@@ -332,7 +280,6 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     const usage = json ? undefined : formatUsage(result.usage);
     if (usage) write(io.stderr, `[Ya usage] ${usage}\n`);
     saveTurn();
-    await collectFeedback(result, json || !options.feedback, io, cancellation.signal);
   } finally {
     endThinking();
     if (!cancellation.signal.aborted) ring();

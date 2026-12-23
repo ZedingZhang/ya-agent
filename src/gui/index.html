@@ -122,7 +122,6 @@
                     </div>
                   </details>
                   <span class="control-spacer"></span>
-                  <button id="learn-button" class="icon-button" type="button" disabled data-i18n-label="learn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M5.6 18.4 18.4 5.6"/></svg></button>
                   <button id="stop-button" class="danger" type="button" hidden data-i18n="stop">Stop</button>
                   <button id="send-button" class="primary send-button" type="button" data-i18n-label="send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12 6-6 6 6M12 6v13"/></svg></button>
                 </div>
@@ -148,7 +147,6 @@
             <div id="drawer-activity" class="context-panel" hidden>
               <section class="context-section action-panel" id="approval-panel" role="region" aria-labelledby="approval-heading"><h2 id="approval-heading" data-i18n="pendingAction">Pending action</h2><p id="action-empty" class="empty" data-i18n="noAction">No action is waiting for approval.</p><div id="action-content" hidden><div id="action-summary" class="action-summary" tabindex="-1"></div><div id="action-paths" class="action-paths"></div><pre id="action-diff" class="action-diff"></pre><div id="action-options" class="action-options"></div><input id="action-reply" class="action-reply" type="text" maxlength="4000" autocomplete="off"><div class="button-row"><button id="action-deny" class="secondary" type="button" data-i18n="deny" aria-describedby="action-summary">Deny</button><button id="action-approve-task" class="secondary" type="button" aria-describedby="action-summary"></button><button id="action-approve" class="primary" type="button" data-i18n="approve" aria-describedby="action-summary">Approve</button></div></div></section>
               <section class="context-section grow"><h2 data-i18n="activity">Activity</h2><div id="activity-list" class="activity-list"><p class="empty" data-i18n="noActivity">No local activity for this task.</p></div></section>
-              <section class="context-section"><h2 data-i18n="relevant">Relevant memory</h2><div id="relevant-list" class="compact-list empty" data-i18n="noRelevant">No relevant approved memory found.</div></section>
             </div>
           </aside>
         </div>
@@ -156,30 +154,13 @@
 
       <section id="page-memory" class="page" aria-labelledby="memory-tab">
         <div class="page-column">
-          <section class="panel form-card">
-            <h1 data-i18n="createCandidate">Create candidate</h1>
-            <textarea id="candidate-text" rows="3" data-i18n-placeholder="candidateText" placeholder="What should Ya learn?"></textarea>
-            <div class="form-grid compact">
-              <label><span data-i18n="kind">Kind</span><select id="candidate-kind"><option value="preference">preference</option><option value="procedure" selected>procedure</option><option value="knowledge">knowledge</option></select></label>
-              <label class="span-two"><span data-i18n="evidence">Evidence</span><input id="candidate-evidence" type="text"><small data-i18n="sourceHint">For knowledge, include a source URL in the evidence.</small></label>
-            </div>
-            <button id="memory-create" class="primary align-end" type="button" data-i18n="createCandidate">Create candidate</button>
-          </section>
-          <section class="panel table-card">
+          <section class="panel memory-card">
             <div class="section-toolbar">
               <h1 data-i18n="memory">Memory</h1>
-              <label class="check"><input id="include-candidates" type="checkbox"><span data-i18n="includeCandidates">Include candidates</span></label>
-              <button id="memory-prune" class="danger" type="button" data-i18n="prune">Prune</button>
+              <button id="memory-save" class="primary" type="button" data-i18n="saveMemory" disabled>Save</button>
             </div>
-            <div id="memory-status" class="empty" role="status" hidden></div>
-            <button id="memory-retry" class="small-button" type="button" data-i18n="retryMemory" hidden>Retry memory</button>
-            <div id="memory-empty" class="empty" hidden>No local memory cards.</div>
-            <div class="table-scroll">
-              <table>
-                <thead><tr><th>ID</th><th data-i18n="status">Status</th><th data-i18n="kind">Kind</th><th data-i18n="text">Text</th><th data-i18n="evidence">Evidence</th><th data-i18n="actions">Actions</th></tr></thead>
-                <tbody id="memory-body"></tbody>
-              </table>
-            </div>
+            <p class="muted" data-i18n="memoryHint">Ya reads this Markdown text at the start of every task. Ask a bot to remember something, or write it here.</p>
+            <textarea id="memory-text" maxlength="16384" spellcheck="false" data-i18n-label="memory" disabled></textarea>
           </section>
         </div>
       </section>

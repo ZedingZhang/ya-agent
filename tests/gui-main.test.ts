@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
   login: vi.fn(),
   logout: vi.fn(),
   accountCredential: vi.fn(),
-  cards: vi.fn(),
   saveWorkspaceModelSelection: vi.fn(),
   userData: "",
   undo: vi.fn(),
@@ -79,7 +78,6 @@ vi.mock("../src/gui/controller", () => ({
     folderState() { return { workspace: undefined, validWorkspace: undefined, ...mocks.folder }; }
     undo = mocks.undo;
     apiKey() { return mocks.accountCredential() ?? "test-key"; }
-    cards = mocks.cards;
     run = mocks.run;
   },
 }));
@@ -105,7 +103,6 @@ describe("GUI pending action lifecycle", () => {
     mocks.login.mockReset().mockResolvedValue(undefined);
     mocks.logout.mockReset().mockResolvedValue(true);
     mocks.accountCredential.mockReset().mockReturnValue(undefined);
-    mocks.cards.mockReset().mockResolvedValue([]);
     mocks.saveWorkspaceModelSelection.mockReset();
     mocks.undo.mockReset();
     mocks.messageBox.mockReset();
@@ -164,23 +161,15 @@ describe("GUI pending action lifecycle", () => {
     expect(JSON.stringify(state)).not.toContain("private-credential-record");
   });
 
-  it("keeps startup state independent of memory and retries card reads on demand", async () => {
-    mocks.cards.mockRejectedValueOnce(new Error("Octop Memory failed"));
-    expect(await mocks.handlers.get("state:get")!(event)).toMatchObject({ config: { model: "deepseek-v4-pro" } });
-    expect(mocks.cards).not.toHaveBeenCalled();
-    const listCards = mocks.handlers.get("memory:cards")!;
-    await expect(listCards(event)).rejects.toThrow("Octop Memory failed");
-
-    const card = { id: "saved-memory", status: "candidate" };
-    mocks.cards.mockResolvedValue([card]);
-    expect(await listCards(event)).toEqual([card]);
-    expect(mocks.cards).toHaveBeenCalledTimes(2);
-  });
-
-  it("rejects memory card reads from an untrusted renderer", () => {
+  it("reads and saves the memory for the trusted renderer only", () => {
+    const [read, save] = ["memory:read", "memory:save"].map((name) => mocks.handlers.get(name)!);
+    expect(read!(event)).toBe("");
+    expect(save!(event, "- A\n", "")).toBe("- A\n");
+    expect(read!(event)).toBe("- A\n");
+    expect(() => save!(event, "- B\n")).toThrow("Invalid memory");
     const untrusted = { ...event, senderFrame: { url: "https://untrusted.example/" } };
-    expect(() => mocks.handlers.get("memory:cards")!(untrusted)).toThrow("Untrusted renderer request");
-    expect(mocks.cards).not.toHaveBeenCalled();
+    for (const handler of [read!, save!]) expect(() => handler(untrusted, "", "- A\n")).toThrow("Untrusted renderer request");
+    expect(read!(event)).toBe("- A\n");
   });
 
   it.each(["login", "logout"])("can recover invalid account state through %s", async (action) => {

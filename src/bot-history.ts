@@ -1,6 +1,6 @@
 import type { ConversationMessage } from "./types";
 
-// Budget only past dialogue. The profile, approved memory and current input have their own place in the request.
+// Budget only past dialogue. The profile, memory and current input have their own place in the request.
 export const BOT_HISTORY_BYTES = 32 * 1024;
 const RECENT_BYTES = BOT_HISTORY_BYTES * 3 / 4;
 const OLDER_TURN_BYTES = 1024;
@@ -24,7 +24,7 @@ export function botRecallQuery(task: string, previousTopic: () => string | undef
   return continuation.test(task.trim()) ? previousTopic() ?? task : task;
 }
 
-export function historyRecallQuery(task: string, history: ConversationMessage[]): string {
+function historyRecallQuery(task: string, history: ConversationMessage[]): string {
   return botRecallQuery(task, () => history.findLast(({ role, content }) => role === "user" && startsHistoryTopic(content))?.content);
 }
 

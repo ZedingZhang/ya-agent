@@ -3,7 +3,7 @@ import { clearPendingAction, renderActivities, renderPendingAction, respondToAct
 import { fileChangeCard, renderChanges } from "./diff-view";
 import { el, element, errorText, getBridge, localDay } from "./dom";
 import { checkSelectedFolder, clearImages } from "./files";
-import { createMemory, pruneMemory, refreshMemory, renderMemory } from "./memory";
+import { saveMemory } from "./memory";
 import { createBot, loadBotPage, loadSessionHistory, persistSessions, scheduleSessionSave } from "./sessions";
 import {
   fillSettings, keepTaskOptions, saveSettings, signInDeepSeek,
@@ -190,9 +190,7 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     if (question || element<HTMLInputElement>("action-reply").value.trim()) respondToAction(store, question);
   });
   onClick("action-approve-task", () => actions.decideLocalAction("task"));
-  onClick("memory-create", () => void createMemory(store));
-  onClick("memory-prune", () => void pruneMemory(store));
-  onClick("memory-retry", () => void refreshMemory(store));
+  onClick("memory-save", () => void saveMemory(store));
   onClick("settings-back", actions.closeSettings);
   onClick("settings-back-mobile", actions.closeSettings);
   on("settings-mobile-select", "change", (event) => {
@@ -288,11 +286,6 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     input.addEventListener("input", actions.renderStorage);
   }
   onClick("storage-delete", () => void actions.deleteSelectedHistory());
-  onClick("learn-button", () => {
-    if (!store.lastAnswer && !store.currentBot.hasEarlierAnswer) return;
-    actions.switchPage("memory");
-    element<HTMLTextAreaElement>("candidate-text").focus();
-  });
 
   bridge.onTaskEvent((event) => {
     if (event.type === "committed") {
@@ -356,7 +349,6 @@ export async function initializeRenderer(store: RendererStore, actions: Workspac
   for (const outcome of await bridge.pendingOutcomes()) actions.applyCommittedOutcome(outcome);
   actions.applyLanguage();
   fillSettings(store);
-  renderMemory(store);
   actions.renderBot();
   if (store.currentBot.id !== activeId) persistSessions(store);
   void checkSelectedFolder(store, actions.syncWorkspaceControls);

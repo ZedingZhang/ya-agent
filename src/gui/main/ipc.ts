@@ -7,7 +7,7 @@ import { isRecord } from "../../guards";
 import { deleteStoredHistory, legacyTaskDates, listStoredHistory, STORED_HISTORY_KINDS, type StoredHistoryKind } from "../../history";
 import { imageContentPartsFromFiles, inspectImageFiles } from "../../images";
 import type { ApprovalDecision } from "../../local-tools";
-import { DuplicateMemoryError, MemoryLimitError, type MemoryKind } from "../../memory";
+import { loadMemory, saveMemory } from "../../memory";
 import { FolderAccessChangedError } from "../folder-grants";
 import { installApplicationMenu } from "../menu";
 import type { ChatMessage } from "../../types";
@@ -348,29 +348,11 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
   });
 
   // Memory, history & external links
-  handle("memory:cards", () => runtime.controller.cards());
-  handle("memory:relevant", (_event, task: unknown, botId?: unknown) => {
-    const query = typeof task === "string" ? task : "";
-    if (botId === undefined) return runtime.controller.relevantCards(query);
-    runtime.controller.assertActiveBot(botId);
-    return runtime.controller.relevantCards(runtime.botHistory.recallQuery(botId, query));
+  handle("memory:read", () => loadMemory());
+  handle("memory:save", (_event, text: unknown, previous: unknown) => {
+    if (typeof text !== "string" || typeof previous !== "string") throw new Error("Invalid memory.");
+    return saveMemory(text, previous);
   });
-  handle("memory:create", (_event, raw: unknown) => {
-    if (!isRecord(raw) || typeof raw.text !== "string" || typeof raw.evidence !== "string") throw new Error("Invalid memory candidate.");
-    try {
-      return runtime.controller.createMemory(raw.text, raw.evidence, raw.kind as MemoryKind);
-    } catch (error) {
-      if (error instanceof DuplicateMemoryError || error instanceof MemoryLimitError) throw new Error(error.message);
-      throw error;
-    }
-  });
-  handle("memory:status", (_event, raw: unknown) => {
-    if (!isRecord(raw) || typeof raw.cardId !== "string") throw new Error("Invalid memory action.");
-    if (raw.status !== "approved" && raw.status !== "rejected" && raw.status !== "revoked") throw new Error("Invalid memory status.");
-    return runtime.controller.setMemoryStatus(raw.cardId, raw.status);
-  });
-  handle("memory:prune-preview", (_event, includeCandidates: unknown) => runtime.controller.prunePreview(Boolean(includeCandidates)));
-  handle("memory:prune", (_event, includeCandidates: unknown) => runtime.controller.prune(Boolean(includeCandidates)));
   handle("audit:clear", () => runtime.controller.clearAuditLogs().length);
   handle("history:list", (_event, kind: unknown) => {
     if (kind === "chats") {

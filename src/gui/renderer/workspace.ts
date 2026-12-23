@@ -6,7 +6,7 @@ import { botChanges, fileChangeCard, renderChanges } from "./diff-view";
 import { el, element, errorText, getBridge } from "./dom";
 import { checkSelectedFolder, chooseImages, clearImages, renderFiles, renderImages, renderWorkspaceLabel, updateFolderAccess, visionEnabled } from "./files";
 import { interpolate } from "./i18n";
-import { refreshActivityMemory, refreshMemory } from "./memory";
+import { refreshMemory } from "./memory";
 import { createBot, loadBotPage, persistSessions, scheduleSessionSave } from "./sessions";
 import {
   clearSearchReveal, fillSettings, keepTaskOptions, renderShortcutsPlatform, resetApiKeyVisibility,
@@ -160,7 +160,6 @@ export function createWorkspaceActions(store: RendererStore) {
     const timeline = element<HTMLDivElement>("timeline");
     timeline.querySelectorAll(".turn").forEach((turn) => turn.remove());
     store.commandLogs.clear();
-    store.lastAnswer = "";
     element("older-turns").hidden = store.currentBot.before === undefined;
     for (const turn of store.currentBot.turns) {
       const answer = appendTask(turn.task, turn.images, false);
@@ -172,7 +171,6 @@ export function createWorkspaceActions(store: RendererStore) {
         answer.classList.add("error-copy");
       } else {
         renderMarkdown(answer, turn.answer);
-        if (turn.status === "complete") store.lastAnswer = turn.answer;
       }
       if (turn.partial || turn.status === "interrupted") {
         answer.append(el("p", "warning", t(store, turn.status === "interrupted" ? "interrupted" : "partial")));
@@ -193,7 +191,6 @@ export function createWorkspaceActions(store: RendererStore) {
     scrollTimelineToEnd();
     element<HTMLTextAreaElement>("task-input").value = store.currentBot.draft;
     resizeTaskInput();
-    element<HTMLButtonElement>("learn-button").disabled = !store.lastAnswer && !store.currentBot.hasEarlierAnswer;
     element<HTMLInputElement>("local-enabled").checked = Boolean(store.state.validWorkspace);
     element<HTMLInputElement>("exec-enabled").checked = false;
     element<HTMLInputElement>("plan-enabled").checked = false;
@@ -205,14 +202,9 @@ export function createWorkspaceActions(store: RendererStore) {
     renderWorkspaceLabel(store);
     renderPageTitle();
     syncControls();
-    store.relevantMemoryRequest++;
-    const relevant = element<HTMLDivElement>("relevant-list");
-    relevant.className = "compact-list empty";
-    relevant.textContent = t(store, "noRelevant");
   };
 
   const setDrawer = (page: DrawerPage | undefined): void => {
-    const openingActivity = page === "activity" && store.drawerPage !== page;
     store.drawerPage = page;
     element<HTMLElement>("details-drawer").hidden = page === undefined;
     document.querySelector(".workbench")?.classList.toggle("drawer-open", page !== undefined);
@@ -225,7 +217,6 @@ export function createWorkspaceActions(store: RendererStore) {
       button.setAttribute("aria-expanded", String(page === name));
     }
     if (page === "changes") renderChanges(store);
-    if (openingActivity) void refreshActivityMemory(store);
     if (page === "files") void renderFiles(store, syncControls);
   };
 
@@ -234,7 +225,6 @@ export function createWorkspaceActions(store: RendererStore) {
     if (page === "settings" && !currentlySettings) {
       store.lastNonSettingsPage = element("page-memory").classList.contains("active") ? "memory" : "workspace";
     }
-    const returningToWorkspace = page === "workspace" && !element("page-workspace").classList.contains("active");
     document.body.classList.toggle("settings-open", page === "settings");
     document.querySelectorAll<HTMLElement>(".page").forEach((node) => node.classList.toggle("active", node.id === `page-${page}`));
     document.querySelectorAll<HTMLButtonElement>(".tab").forEach((node) => {
@@ -260,7 +250,6 @@ export function createWorkspaceActions(store: RendererStore) {
       ++store.storageRequest;
       store.storageItems = undefined;
     }
-    if (returningToWorkspace) void refreshActivityMemory(store);
   };
 
   const closeSettings = (): void => {
@@ -381,7 +370,6 @@ export function createWorkspaceActions(store: RendererStore) {
       store.currentBot.turnCount++;
       store.activeAnswer = appendTask(task, taskImages);
       store.activeAnswer.parentElement!.dataset.turnId = turnId;
-      store.lastAnswer = "";
       store.actionExpired = false;
       store.activities = [];
       store.currentBot.activities = store.activities;
@@ -392,7 +380,6 @@ export function createWorkspaceActions(store: RendererStore) {
       renderPageTitle();
       persistSessions(store);
       element<HTMLDetailsElement>("task-options").open = false;
-      void refreshActivityMemory(store);
       setStatus(store, t(store, "working"), "busy");
       return { turn: store.activeTurn, answer: store.activeAnswer };
     };
@@ -444,14 +431,12 @@ export function createWorkspaceActions(store: RendererStore) {
       const { turn, answer } = beginTurn();
       turn.answer = result.content;
       turn.status = "complete";
-      store.lastAnswer = result.content;
       answer.classList.remove("busy-answer");
       renderMarkdown(answer, result.content);
       if (store.activePreview) {
         store.activePreview.cancel();
         scrollTimelineToEnd();
       }
-      element<HTMLButtonElement>("learn-button").disabled = false;
       setStatus(store, t(store, "done"));
     } catch (error) {
       if (!store.activeTurn || !store.activeAnswer) {
