@@ -8,7 +8,7 @@ import { auditLogPath, LocalWorkspace, type LocalAction } from "../src/local";
 import type { ScopedFolderIO } from "../src/local-tools";
 import { runTask } from "../src/service";
 import type { ChatMessage, ToolCall } from "../src/types";
-import { tempHome, type TempHome } from "./helpers";
+import { SHELL_TEMP, tempHome, type TempHome } from "./helpers";
 
 describe("command execution and verification", () => {
   let home: TempHome;
@@ -268,7 +268,7 @@ describe("command execution and verification", () => {
 
   it("preserves system paths, locale, temporary directories and common toolchain locations", async () => {
     const supplied = {
-      HOME: root, USERPROFILE: root, LANG: "C.UTF-8", LC_ALL: "C", TMPDIR: root, TMP: root, TEMP: root,
+      HOME: root, USERPROFILE: root, LANG: "C.UTF-8", LC_ALL: "C", TMPDIR: root, TMP: SHELL_TEMP, TEMP: SHELL_TEMP,
       JAVA_HOME: join(root, "jdk"), GOPATH: join(root, "go"), CARGO_HOME: join(root, "cargo"),
       VIRTUAL_ENV: join(root, "venv"), PNPM_HOME: join(root, "pnpm"), NPM_CONFIG_CACHE: join(root, "npm-cache"),
     };
