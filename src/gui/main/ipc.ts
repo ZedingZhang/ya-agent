@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { relative } from "node:path";
-import { app, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
+import { app, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { loginDeepSeek, logoutDeepSeek } from "../../account";
 import { isVisionModel, ModelConfig, VALID_MODELS } from "../../config";
 import { isRecord } from "../../guards";
@@ -187,6 +187,10 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
     runtime.controller.setLanguage(settings.language);
     installApplicationMenu(runtime.controller.language);
     runtime.controller.setStream(settings.stream);
+    if (settings.theme) {
+      runtime.controller.setTheme(settings.theme);
+      nativeTheme.themeSource = settings.theme;
+    }
     if (settings.apiKey?.trim()) {
       if (settings.keyStorage === "keychain") runtime.controller.saveMacosApiKey(settings.apiKey);
       else runtime.controller.setSessionApiKey(settings.apiKey);

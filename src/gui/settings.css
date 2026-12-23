@@ -243,8 +243,8 @@ body.settings-open {
   background: var(--settings-card);
   border: 0.5px solid var(--settings-border);
   color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
   line-height: 14px;
   pointer-events: none;
 }
@@ -296,7 +296,7 @@ body.settings-open {
 .settings-search-group-label {
   padding: 8px 8px 4px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 14px;
 }
@@ -341,13 +341,13 @@ body.settings-open {
   margin-left: auto;
   flex-shrink: 0;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .settings-search-empty {
   padding: 12px 8px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 18px;
   overflow-wrap: anywhere;
 }
@@ -478,7 +478,7 @@ body.settings-open {
 .settings-tab-description {
   margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 400;
   line-height: 18px;
 }
@@ -565,7 +565,7 @@ body.settings-open {
 [data-slot="settings-row-description"] {
   margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 400;
   line-height: 19px;
 }
@@ -759,7 +759,7 @@ body.settings-open {
   background: var(--settings-control);
   border: 0.5px solid var(--settings-border);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 16px;
 
@@ -856,7 +856,7 @@ body.settings-open {
 }
 
 #storage-summary {
-  font-size: 12.5px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   line-height: 19px;
 }
@@ -905,8 +905,8 @@ body.settings-open {
   background: var(--settings-kbd-bg);
   box-shadow: var(--settings-kbd-shadow);
   color: var(--text-secondary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
 }
@@ -973,7 +973,7 @@ body.settings-open {
   background: var(--settings-card);
   border: 0.5px solid var(--settings-border);
   color: var(--text-secondary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
@@ -999,7 +999,7 @@ body.settings-open {
 
 .settings-about-meta-value {
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .settings-about-links {
@@ -1017,7 +1017,7 @@ body.settings-open {
   border-radius: 4px;
   background: transparent;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
   cursor: pointer;
 
   &:hover,
@@ -1073,7 +1073,7 @@ body.settings-open {
   border: 0.5px solid var(--settings-border-strong);
   box-shadow: var(--shadow-md);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 18px;
 

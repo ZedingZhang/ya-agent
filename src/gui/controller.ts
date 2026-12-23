@@ -23,8 +23,12 @@ import type { ApprovalAction, FolderAccess, WorkspaceListing, WorkspaceModelSele
 export const LANGUAGES = ["en", "zh-CN"] as const;
 export type Language = (typeof LANGUAGES)[number];
 
+export const THEMES = ["system", "light", "dark"] as const;
+export type Theme = (typeof THEMES)[number];
+
 export interface GuiPreferences {
   language: Language;
+  theme: Theme;
   stream: boolean;
 }
 
@@ -75,7 +79,7 @@ export function preferencesPath(): string {
 }
 
 export function loadPreferences(): GuiPreferences {
-  const defaults: GuiPreferences = { language: "en", stream: true };
+  const defaults: GuiPreferences = { language: "en", theme: "system", stream: true };
   const path = preferencesPath();
   if (!existsSync(path)) return defaults;
   try {
@@ -83,6 +87,7 @@ export function loadPreferences(): GuiPreferences {
     if (!isRecord(value)) return defaults;
     return {
       language: LANGUAGES.includes(value.language as Language) ? value.language as Language : "en",
+      theme: THEMES.includes(value.theme as Theme) ? value.theme as Theme : "system",
       stream: typeof value.stream === "boolean" ? value.stream : true,
     };
   } catch {
@@ -90,9 +95,9 @@ export function loadPreferences(): GuiPreferences {
   }
 }
 
-export function savePreferences(language: Language, stream = true): void {
+export function savePreferences({ language, theme, stream }: GuiPreferences): void {
   if (!LANGUAGES.includes(language)) throw new Error("GUI language must be en or zh-CN.");
-  atomicWriteFileSync(preferencesPath(), `${JSON.stringify({ language, stream }, null, 2)}\n`);
+  atomicWriteFileSync(preferencesPath(), `${JSON.stringify({ language, theme, stream }, null, 2)}\n`);
 }
 
 function describeFolderAccess(grant?: FolderGrant, validWorkspace?: string): FolderAccess {
@@ -109,6 +114,7 @@ export class GuiController {
   private readonly verifiedGrants = new Map<string, string>();
   config: ModelConfig;
   language: Language;
+  theme: Theme;
   activeBotId?: string;
   stream: boolean;
   private sessionApiKey?: string;
@@ -118,12 +124,18 @@ export class GuiController {
     this.config = loadConfig();
     const preferences = loadPreferences();
     this.language = preferences.language;
+    this.theme = preferences.theme;
     this.stream = preferences.stream;
     this.taskRunner = taskRunner;
   }
 
   private persistPreferences(): void {
-    savePreferences(this.language, this.stream);
+    savePreferences(this);
+  }
+
+  setTheme(theme: Theme): void {
+    this.theme = theme;
+    this.persistPreferences();
   }
 
   setLanguage(language: Language): void {

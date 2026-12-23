@@ -6,11 +6,14 @@ The desktop application uses a two-column workspace inspired by the [official De
 
 - **Bot navigation** on the left, with **Settings** pinned to the bottom and a separate **Memory** entry.
 - **Conversation history and a compact composer** on the right.
-- An optional **Files / Changes / Activity** details panel on the right for file navigation, applied diffs, activity, and approvals. Pending approvals open the panel automatically and remain visible and keyboard-accessible.
+- An optional **Files / Changes / Activity** details panel on the right for file navigation, applied diffs, and activity.
+- **Pending approvals and questions** appear directly above the composer, with file changes and the content of new files shown as a colored diff of up to 200 lines. They stay visible and keyboard-accessible while you scroll the conversation.
 
 ## Persistent named bots
 
 Instead of disposable chat sessions, the desktop app organizes work around persistent named bots. Start with the default **Ya** bot, or click **New bot** (`Ctrl/⌘+N`) to create a named bot with optional standing instructions—for example, `"Review patches and suggest a regression test."` Each model request includes the selected bot's profile and conversation history. Click **Edit bot** in the chat header to update its name or instructions at any time.
+
+The sidebar lists the most recently used bots first and shows when each was last used. Point at a bot and click the pin to keep it at the top. With eight or more bots, a search field appears above the list.
 
 The desktop app stores bot profiles, drafts and conversation turns in `bot-history.sqlite` in the Electron user data directory. Each turn has its own row, including its command output, image metadata and file diffs. Draft edits and streamed replies update the affected profile or turn. Opening a bot shows its latest 50 turns. Choose **Load earlier turns** at the top of the conversation to read the previous page. Earlier pages are available to topic recall and the **Changes** panel.
 
@@ -34,6 +37,14 @@ An explicit follow-up such as “continue” or “继续” belongs to the prec
 
 Ya indexes words from each bot's requests and completed replies locally in SQLite. Existing transcripts are indexed once on upgrade. Deleting a turn in **Settings → Storage** also deletes its index entries. Building the index uses no model calls. The bot profile, approved cards, current task and attachments have their own places in the request.
 
+## While a task runs
+
+- **Queue messages:** keep writing and click **Queue** or press `Ctrl/⌘+Enter`. Queued messages are sent in order when the task is complete, with the permissions shown in the message box. If the task fails or you stop it, they return to the message box instead. They are part of the saved draft, so closing the app does not lose them.
+- **Read another bot:** select it in the sidebar. Its conversation is read-only until the task and the queue end; then the bot is selected. An approval or question brings you back to the running bot.
+- **Progress:** the line above the message box shows the current step of the plan and the elapsed time. An approval does not take the focus while you are writing; press `Esc` to move to it.
+
+Below each answer you can **copy** it, **retry** the request, or **edit and resend** it. Both send a new turn and leave the earlier one in place. The row also shows the tokens the provider counted. Code blocks have their own copy button.
+
 ## Per-bot folder grants and scoped file tools
 
 Every bot starts with **no local directory access**, including bots imported from older sessions.
@@ -43,7 +54,7 @@ Every bot starts with **no local directory access**, including bots imported fro
 3. Ya restores the grant across restarts when the filesystem supplies a persistent directory identifier. On other filesystems, the **Files** panel prompts you to choose the folder again after restarting.
 4. Pick another folder to replace the grant, or use **Revoke access** to remove it.
 
-File changes require approval. **Allow all file changes in this task** in the approval panel applies the current change and every later one of the same task without asking again; the next task asks again. To refuse and say why, write what the bot should do instead in the field above the buttons, then click **Deny** or press Enter. This works for commands and MCP calls too. Enter never approves.
+File changes require approval. **Allow all file changes in this task** in the approval applies the current change and every later one of the same task without asking again; the next task asks again. To refuse and say why, write what the bot should do instead in the field next to the buttons, then click **Deny** or press Enter. This works for commands and MCP calls too. Enter never approves.
 
 **Notifications:** when another window has focus, Ya shows a system notification if an action needs your approval, the bot asks a question, or the task ends, and marks its taskbar or Dock icon. The text never mentions the content of the task. Turn notifications off in your system's settings.
 
@@ -51,11 +62,13 @@ File changes require approval. **Allow all file changes in this task** in the ap
 
 **Task plan:** with local tools on, the bot can keep a checklist for multi-step work with `todo_write`. The current plan appears above the running answer, with finished steps struck through and the step in progress in bold. It needs no approval and is not saved with the turn.
 
-**Plan mode:** check **Plan mode** in Task options to let the bot only list, read and search its folder and answer with a plan. It gets no tool that changes files or runs commands; selected MCP servers stay available, with their usual approvals. The message box shows when the mode is on. It stays on until you clear it or switch bots. Then ask the bot to carry the plan out.
+**Permissions:** the selector in the message box shows what the next task may do: **Chat only**, **Plan, read-only**, **Edit files** (the default with a granted folder) or **Edit + commands**. Ya remembers the choice for each bot until you restart the app. Granting another folder or revoking access resets it. It cannot change while a task runs.
+
+**Plan mode:** choose **Plan, read-only** to let the bot only list, read and search its folder and answer with a plan. It gets no tool that changes files or runs commands; selected MCP servers stay available, with their usual approvals. When you agree with the plan, choose another mode and ask the bot to carry the plan out.
 
 **Hooks and images:** [hooks](cli-and-tools.md#hooks) in `ya-hooks.json` also run for desktop tasks. A bot with a vision model can open images in its folder.
 
-**Shell commands:** with local tools on, check **Allow shell commands (approve each)** in Task options to give the bot `local_run` for that task. It is off by default, cleared when you switch bots, and unavailable without a valid folder grant. Every command is approved separately in the approval panel, which shows the exact command, its directory and timeout; denial or a 120-second wait means it does not run. **Allow this command for this task** lets the same command run again in the same directory, even with another timeout, without asking until the task ends. The working directory must be inside the granted folder and is checked through the same folder worker as file operations, both before the approval and again just before the command starts. Output streams into the conversation and is saved with the turn. Commands run with your account permissions, are not sandboxed, and can change files outside the **Changes** history or reach the network, as with [the CLI](cli-and-tools.md#command-execution-and-verification). The bot can keep a development server or watcher running [in the background](cli-and-tools.md#command-execution-and-verification) while it works; the approval says so, and it stops when the turn ends. On macOS and Linux, before the first command, Ya reads `PATH` from your login shell (`$SHELL -ilc env`, 5-second limit) so that tools such as Homebrew and nvm are found as they are in a terminal.
+**Shell commands:** choose **Edit + commands** to give the bot `local_run`. It is never the default, and unavailable without a valid folder grant. Every command is approved separately in the approval panel, which shows the exact command, its directory and timeout; denial or a 120-second wait means it does not run. **Allow this command for this task** lets the same command run again in the same directory, even with another timeout, without asking until the task ends. The working directory must be inside the granted folder and is checked through the same folder worker as file operations, both before the approval and again just before the command starts. Output streams into the conversation and is saved with the turn. Commands run with your account permissions, are not sandboxed, and can change files outside the **Changes** history or reach the network, as with [the CLI](cli-and-tools.md#command-execution-and-verification). The bot can keep a development server or watcher running [in the background](cli-and-tools.md#command-execution-and-verification) while it works; the approval says so, and it stops when the turn ends. On macOS and Linux, before the first command, Ya reads `PATH` from your login shell (`$SHELL -ilc env`, 5-second limit) so that tools such as Homebrew and nvm are found as they are in a terminal.
 
 Saved transcripts and drafts remain accessible if a bot's granted folder is moved or deleted:
 
@@ -64,7 +77,9 @@ Saved transcripts and drafts remain accessible if a bot's granted folder is move
 
 ## File diffs and change history
 
-After a successful `local_write` or `local_edit`, the conversation shows an expandable diff card. Open **Changes** in the top-right corner to review the current bot's file changes; repeated edits to the same path are recorded separately.
+**Timeline:** while a task runs, the conversation shows what happens in order: what the bot writes between tool calls, the files it looks at, commands and file changes. Successful commands fold; failed ones stay open. When the task is complete, the steps fold into one line with their count and duration above the answer; click it to open them. The steps are saved with the turn. Turns saved by an earlier version have no recorded order and list their commands and changes after the answer.
+
+After a successful `local_write` or `local_edit`, the conversation shows an expandable diff, and the changes of a finished task are listed again below its answer. Open **Changes** in the top-right corner to review the current bot's file changes; repeated edits to the same path are recorded separately.
 
 - Diffs show red/green additions and deletions, old/new line numbers, three lines of context, expansion for longer changes, and one-click copying.
 - Cards and change history are saved with the bot, so switching bots or restarting preserves the diff at the time of each operation without requiring Git.
@@ -82,8 +97,9 @@ After a successful `local_write` or `local_edit`, the conversation shows an expa
 ## Workspace controls, vision, and shortcuts
 
 - **Keyboard shortcuts:** `Ctrl/⌘+N` creates a new bot, `Ctrl/⌘+B` collapses the sidebar, `Ctrl/⌘+,` opens or closes **Settings** (organized into **General**, **Account & API**, **Storage**, **Shortcuts**, and **About** with live search via `Ctrl/⌘+F`), and `Ctrl/⌘+Enter` sends a task.
+- **Appearance:** follows the system by default. Choose light or dark in **Settings → General**.
 - **Model & reasoning controls:** live in the workspace and save immediately when changed. `deepseek-flash` is selected by default and supports native vision input; select it before attaching images.
-- **Task options menu:** in the composer; toggles local tools, web search, and image detail (`low` is labeled as API-key-only while signed in with a DeepSeek account).
+- **Task options menu:** in the composer; selects MCP servers, web search, and image detail (`low` is labeled as API-key-only while signed in with a DeepSeek account).
 - **Additional capabilities:** bilingual English / 简体中文 UI, DeepSeek platform account sign-in and settings, a memory editor, subagent progress, streaming answers (including local and MCP tool loops), vision image selection, and audit-history management.
 
 ## Isolated renderer architecture

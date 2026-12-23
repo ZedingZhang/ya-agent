@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { tempHome, type TempHome } from "./helpers";
+import { SHELL_TEMP, tempHome, type TempHome } from "./helpers";
 
 const bash = process.platform === "win32" ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe") : "/bin/bash";
 const credentials = {
@@ -58,7 +58,7 @@ describe("macOS release packaging", { timeout: subprocessTimeout + 10_000 }, () 
     const portable = (path: string) => path.replace(/\\/gu, "/");
     environment = {
       PATH: [join(home.path, "bin"), dirname(process.execPath), process.env.PATH ?? ""].join(delimiter),
-      SYSTEMROOT: process.env.SystemRoot, TEMP: home.path, TMP: home.path, HOME: home.path,
+      SYSTEMROOT: process.env.SystemRoot, TEMP: SHELL_TEMP, TMP: SHELL_TEMP, HOME: home.path,
       RUNNER_TEMP: portable(home.path), TEST_NODE: portable(process.execPath), TEST_DRIVER: portable(driver),
       TOOL_LOG: join(home.path, "tools.jsonl"), CLI_ASSET: "ya-macos-arm64", ELECTRON_ARGS: "--mac zip --arm64",
     };

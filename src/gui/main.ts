@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, nativeTheme } from "electron";
 import { installApplicationMenu } from "./menu";
 import { registerDesktopIpc } from "./main/ipc";
 import { DesktopRuntime } from "./main/runtime";
@@ -11,6 +11,7 @@ const runtime = new DesktopRuntime();
 app.whenReady().then(async () => {
   installApplicationMenu(runtime.controller.language);
   registerDesktopIpc(runtime);
+  nativeTheme.themeSource = runtime.controller.theme;
   await createDesktopWindow(runtime);
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) void createDesktopWindow(runtime);

@@ -68,6 +68,8 @@ describe("GUI main IPC validators (without Electron mocks)", () => {
       keyStorage: "keychain",
     });
     expect(() => validateSettings({ language: "fr" })).toThrow("Invalid language.");
+    expect(validateSettings({ language: "en", theme: "dark" })).toMatchObject({ theme: "dark" });
+    expect(() => validateSettings({ language: "en", theme: "sepia" })).toThrow("Invalid theme.");
 
     expect(validateWorkspaceModelSelection({ field: "model", model: "deepseek-flash", reasoningEffort: "max" })).toEqual({
       field: "model",

@@ -1,4 +1,6 @@
 import type { StreamingAnswerPreview } from "./answer-view";
+import type { QueuedMessage } from "./composer";
+import type { TaskMode } from "./task-mode";
 import { translate, type TextKey } from "./i18n";
 import type {
   AppState,
@@ -11,9 +13,10 @@ import type {
   SelectedImage,
   SettingsTab,
   StorageItem,
+  TodoItem,
 } from "./types";
 
-export type SettingsField = "language" | "thinkingEnabled" | "stream";
+export type SettingsField = "language" | "theme" | "thinkingEnabled" | "stream";
 
 export interface RendererStore {
   state: AppState;
@@ -35,6 +38,13 @@ export interface RendererStore {
   bots: DesktopBot[];
   currentBot: DesktopBot;
   activeTurn?: ConversationTurn;
+  /** Another bot whose conversation is shown, read-only, while `currentBot` runs a task. */
+  peekBot?: DesktopBot;
+  queue: QueuedMessage[];
+  taskModes: Map<string, TaskMode>;
+  todos: TodoItem[];
+  runStartedAt?: number;
+  runTimer?: number;
   navigationPending: boolean;
   sessionSaveTimer?: number;
   dirtyHistory: Map<DesktopBot, Set<ConversationTurn>>;
@@ -69,6 +79,9 @@ export function createRendererStore(): RendererStore {
     workspaceModelSaving: false,
     bots: [],
     currentBot: undefined as unknown as DesktopBot,
+    queue: [],
+    taskModes: new Map(),
+    todos: [],
     navigationPending: false,
     dirtyHistory: new Map(),
     commandLogs: new Map(),

@@ -135,6 +135,70 @@ export async function verifyRenderer(window: BrowserWindow): Promise<void> {
   if (!commandRendering) throw new Error("Command output, exit status or stop controls failed to render.");
 }
 
+export async function verifyTimelineFollow(window: BrowserWindow): Promise<void> {
+  await window.webContents.executeJavaScript(`(async () => {
+    const timeline = document.querySelector('#timeline');
+    const jump = document.querySelector('#jump-to-latest');
+    const turn = document.createElement('div');
+    const priorAnswer = activeAnswer;
+    const until = async (check, problem) => {
+      const deadline = Date.now() + 3000;
+      while (!check()) {
+        if (Date.now() > deadline) throw new Error(problem);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
+    const atEnd = () => jump.hidden && timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <= 2;
+    let commands = 0;
+    const addOutput = () => {
+      for (let count = 0; count < 6; count++) {
+        const id = 'follow-' + commands++;
+        renderCommand({ type: 'start', id, command: 'npm test', cwd: '.' });
+        renderCommand({ type: 'output', id, stream: 'stdout', text: 'line\\n'.repeat(20) });
+      }
+    };
+    activeAnswer = document.createElement('div');
+    turn.append(activeAnswer);
+    timeline.append(turn);
+    timeline.style.scrollBehavior = 'auto';
+    try {
+      switchPage('workspace');
+      jump.click();
+      addOutput();
+      await until(atEnd, 'The conversation did not follow new output.');
+      timeline.scrollTop -= 12;
+      await until(() => !jump.hidden, 'A small scroll upwards did not stop following.');
+      const held = timeline.scrollTop;
+      addOutput();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      if (timeline.scrollTop !== held || jump.hidden) throw new Error('New output moved the conversation while reading.');
+      jump.click();
+      await until(atEnd, 'Jump to latest did not resume following.');
+      // Output in the same frame as the scroll, before its event.
+      timeline.scrollTop -= 300;
+      const early = timeline.scrollTop;
+      addOutput();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      if (timeline.scrollTop !== early || jump.hidden) throw new Error('Output that arrived right after scrolling up moved the conversation.');
+      jump.click();
+      await until(atEnd, 'Jump to latest did not resume following.');
+      document.querySelector('#task-input').style.minHeight = '180px';
+      await until(atEnd, 'A taller composer covered the end of the conversation.');
+      document.querySelector('#task-input').style.minHeight = '';
+      switchPage('settings');
+      addOutput();
+      switchPage('workspace');
+      await until(atEnd, 'Output that arrived behind Settings was not followed.');
+    } finally {
+      timeline.style.scrollBehavior = '';
+      activeAnswer = priorAnswer;
+      commandLogs.clear();
+      turn.remove();
+      switchPage('workspace');
+    }
+  })()`);
+}
+
 export async function verifyFileDiffRendering(window: BrowserWindow): Promise<void> {
   const before = Array.from({ length: 40 }, (_, index) => `line ${index + 1}${index === 4 ? ` ${"wide ".repeat(250)}` : ""}\n`).join("");
   const after = before.replace("line 8\n", "<img src=x onerror=alert(1)>\n").replace("line 30\n", "updated 30\n");
@@ -236,20 +300,27 @@ export async function verifyBotNavigation(runtime: DesktopRuntime, window: Brows
       const deadline = Date.now() + 3000;
       while (navigationPending && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
       if (navigationPending || !state.validWorkspace || document.querySelector('#revoke-folder').hidden) return false;
-      const exec = document.querySelector('#exec-enabled');
-      const plan = document.querySelector('#plan-enabled');
+      const mode = document.querySelector('#task-mode');
+      const choose = (value) => { mode.value = value; mode.dispatchEvent(new Event('change')); };
       const placeholder = input.placeholder;
-      exec.checked = true;
-      plan.click();
-      if (!plan.checked || exec.checked || !exec.disabled || input.placeholder === placeholder) return false;
-      plan.click();
-      if (exec.disabled || input.placeholder !== placeholder) return false;
+      if (mode.disabled || mode.value !== 'edit') return false;
+      choose('plan');
+      if (input.placeholder === placeholder) return false;
+      choose('exec');
+      if (input.placeholder !== placeholder) return false;
+      // A bot keeps its mode while another one is visited.
+      await selectBot(createBot({ title: 'Visited', instructions: '' }));
+      if (mode.value !== 'off' || !mode.disabled) return false;
+      bots = bots.filter((bot) => bot !== currentBot);
+      await selectBot(reviewer);
+      if (mode.value !== 'exec') return false;
       if (await bridge.undoChanges(reviewer.id) !== 'none' || document.querySelector('#undo-changes').disabled) return false;
-      exec.checked = true;
       await updateFolderAccess(true);
-      if (state.workspace || !document.querySelector('#revoke-folder').hidden || !document.querySelector('#local-enabled').disabled) return false;
-      if (exec.checked || !exec.disabled || !plan.disabled || !document.querySelector('#undo-changes').disabled) return false;
+      if (state.workspace || !document.querySelector('#revoke-folder').hidden || mode.value !== 'off' || !mode.disabled) return false;
+      if (!document.querySelector('#undo-changes').disabled) return false;
       await updateFolderAccess(false);
+      // Consent to commands does not carry over to a new grant.
+      if (mode.value !== 'edit') return false;
       return currentBot === reviewer && bots.length === count && state.validWorkspace
         && state.validWorkspace === (await bridge.selectBot(reviewer.id)).validWorkspace && input.value === reviewer.draft;
     })()`);
@@ -266,14 +337,24 @@ export async function verifyBotNavigation(runtime: DesktopRuntime, window: Brows
     writer.workspace = first; // A path in legacy renderer history is not a grant.
     const input = document.querySelector('#task-input');
     await selectBot(writer);
-    const draftsIsolated = input.value === '' && !state.validWorkspace && document.querySelector('#local-enabled').disabled;
+    const draftsIsolated = input.value === '' && !state.validWorkspace && document.querySelector('#task-mode').disabled;
     await selectBot(bots.find((session) => session.id === firstId));
     const draftRestored = input.value === 'A draft for the first bot';
     const folderRestored = (await bridge.state()).validWorkspace === first;
     const attachmentsAvailable = !document.querySelector('#choose-images').disabled;
     await selectBot(createBot({ title: 'Research', instructions: '' }));
     const newBot = currentBot.id !== firstId && input.value === '' && !(await bridge.state()).validWorkspace;
-    const flatList = document.querySelectorAll('#bot-list > .bot-button').length === bots.length;
+    const flatList = document.querySelectorAll('#bot-list .bot-button').length === bots.length;
+    const homeActions = !document.querySelector('#home-folder').hidden && document.querySelector('#home-examples-folder').hidden;
+    const pin = () => document.querySelector('[data-bot-id="' + firstId + '"] + .bot-pin').click();
+    const top = () => document.querySelector('#bot-list .bot-button').dataset.botId;
+    const saved = async () => (await bridge.botIndex()).bots.find((bot) => bot.id === firstId).pinned;
+    const unpinnedTop = top();
+    pin();
+    const pinned = unpinnedTop !== firstId && top() === firstId && await saved() === true;
+    pin();
+    const unpinned = top() === unpinnedTop && !await saved();
+    if (!homeActions || !pinned || !unpinned) throw new Error('Home actions or pinning failed: ' + JSON.stringify({ homeActions, pinned, unpinned }));
     const source = bots.find((session) => session.id === firstId);
     source.turns.push({ task: 'Summarize the YA desktop layout', images: [],
       answer: '## Desktop workspace\\nBot navigation stays on the left.\\n\\n- Conversations and the composer fill the right side.\\n- Settings stays at the bottom of the sidebar.',
@@ -291,17 +372,21 @@ export async function verifyBotNavigation(runtime: DesktopRuntime, window: Brows
       && document.querySelector('#timeline .file-change .addition .diff-code').textContent === 'const width = 920;';
     setRunning(true);
     const locked = document.querySelector('#new-bot').disabled && document.querySelector('#choose-workspace').disabled
-      && Array.from(document.querySelectorAll('.bot-button')).every((button) => button.disabled);
+      && document.querySelector('#task-mode').disabled;
     const runningId = currentBot.id;
     await selectBot(writer);
-    const runningSessionStable = currentBot.id === runningId;
+    const runningSessionStable = currentBot.id === runningId && peekBot === writer;
+    closePeek();
     setRunning(false);
-    pendingAction = { id: 'approval-preview', action: { operation: 'edit', paths: ['README.md'], summary: 'Update desktop documentation', diff: '+ New desktop layout' } };
+    pendingAction = { id: 'approval-preview', action: { operation: 'edit', paths: ['README.md'], summary: 'Update desktop documentation',
+      diff: '--- README.md\\n+++ README.md\\n@@ -1,2 +1,2 @@\\n # Ya\\n-Old layout\\n+New desktop layout\\n' } };
     renderPendingAction();
     switchPage('workspace');
-    setDrawer('activity');
-    const approvalVisible = !document.querySelector('#details-drawer').hidden && !document.querySelector('#action-content').hidden
-      && document.querySelector('#toggle-activity').classList.contains('has-pending');
+    const approvalVisible = document.querySelector('.composer-area').contains(document.querySelector('#action-content'))
+      && document.querySelector('#action-content').getClientRects().length > 0
+      && document.querySelector('#action-diff .addition .diff-code').textContent === 'New desktop layout'
+      && document.querySelector('#action-diff .deletion .diff-code').textContent === 'Old layout'
+      && document.querySelector('#action-stats').textContent === '+1−1';
     pendingAction = undefined;
     renderPendingAction();
     setDrawer(undefined);
@@ -360,8 +445,23 @@ export async function verifyResponsiveLayout(runtime: DesktopRuntime, window: Br
           const close = document.querySelector('#close-drawer').getBoundingClientRect();
           const changesFit = drawer.right <= innerWidth + 1 && drawer.left >= sidebar.right
             && tabs.right <= close.left && document.documentElement.scrollWidth <= innerWidth;
+          setRunning(true);
+          const stop = document.querySelector('#stop-button').getBoundingClientRect();
+          const stopReachable = stop.width > 0 && (stop.right <= drawer.left || stop.top >= drawer.bottom);
+          const lines = Array.from({ length: 60 }, (_, index) => '+const value' + index + ' = ' + index + ';').join('\\n');
+          pendingAction = { id: 'layout', action: { operation: 'edit', paths: ['src/values.ts'], summary: 'Edit', diff: '@@ -0,0 +1,60 @@\\n' + lines + '\\n' } };
+          renderPendingAction();
+          // A long change must leave the decision, Stop and some of the conversation in the window, also beside the open drawer.
+          const approvalReachable = ['action-deny', 'action-approve-task', 'action-approve', 'stop-button'].every((id) => {
+            const target = document.getElementById(id);
+            const box = target.getBoundingClientRect();
+            return box.width > 0 && target.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+          }) && document.querySelector('#timeline').clientHeight >= 100;
+          pendingAction = undefined;
+          renderPendingAction();
+          setRunning(false);
           setDrawer(undefined);
-          return changesFit && document.documentElement.scrollWidth <= innerWidth && composer.right <= innerWidth
+          return changesFit && stopReachable && approvalReachable && document.documentElement.scrollWidth <= innerWidth && composer.right <= innerWidth
             && composer.left >= sidebar.right && composer.bottom <= innerHeight
             && sidebar.bottom - settings.bottom < 32 && popup.left >= sidebar.right
             && popup.right <= innerWidth && popup.top >= 0;
@@ -486,8 +586,8 @@ export async function verifyUnavailableHistory(runtime: DesktopRuntime, window: 
     rmSync(note);
     rmdirSync(replacement);
     const refreshed = await window.webContents.executeJavaScript(`(async () => {
-      const local = document.querySelector('#local-enabled');
-      if (!local.checked) return false;
+      const mode = document.querySelector('#task-mode');
+      if (mode.value !== 'edit') return false;
       const before = currentBot.turns.length;
       const confirm = window.confirm;
       let asked = false;
@@ -498,7 +598,7 @@ export async function verifyUnavailableHistory(runtime: DesktopRuntime, window: 
       if (!asked || currentBot.turns.length !== before + 1 || currentBot.turns.at(-1)?.answer !== 'Ordinary chat reply') return false;
       if (state.validWorkspace || !document.querySelector('#file-list').textContent.includes(t('folderMissing'))) return false;
       await saveWorkspaceModelSelection("model");
-      if (!local.disabled || local.checked || document.querySelector('#send-button').disabled) return false;
+      if (!mode.disabled || mode.value !== 'off' || document.querySelector('#send-button').disabled) return false;
       const input = document.querySelector('#task-input');
       input.value = 'Saved draft';
       input.dispatchEvent(new Event('input'));
@@ -519,7 +619,7 @@ export async function verifyUnavailableHistory(runtime: DesktopRuntime, window: 
       return currentBot.id === archived.id && document.querySelector('#timeline').textContent.includes('Saved answer')
         && document.querySelector('#task-input').value === 'Saved draft'
         && main.validWorkspace === undefined
-        && !document.querySelector('#local-enabled').checked && document.querySelector('#local-enabled').disabled
+        && document.querySelector('#task-mode').value === 'off' && document.querySelector('#task-mode').disabled
         && document.querySelectorAll('#file-list .file-row').length === 0;
     })()`) as boolean;
     if (!restored) throw new Error("Unavailable-folder history cannot open independently of the previous bot's files.");
@@ -567,7 +667,7 @@ export async function verifyPendingFolderChat(runtime: DesktopRuntime, window: B
       const deadline = Date.now() + 5000;
       while (document.body.dataset.ready !== 'true' && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
       if (document.body.inert || document.querySelector('#send-button').disabled) return false;
-      document.querySelector('#local-enabled').checked = false;
+      document.querySelector('#task-mode').value = 'off';
       document.querySelector('#task-input').value = 'Chat with the folder disconnected';
       await runTask();
       return currentBot.turns.at(-1)?.answer === 'Reply while folder is pending';
@@ -629,13 +729,13 @@ export async function verifyBotIdRecovery(runtime: DesktopRuntime, window: Brows
     }
     if (!document.querySelector('#change-list').textContent.includes('archived.txt')) return false;
     setDrawer(undefined);
-    const local = document.querySelector('#local-enabled');
-    local.checked = false;
+    const mode = document.querySelector('#task-mode');
+    mode.value = 'off';
     document.querySelector('#older-turns').click();
     while (navigationPending) await new Promise((resolve) => setTimeout(resolve, 10));
     if (currentBot.turns.length !== 100 || currentBot.turns[0].task !== 'legacy 20' || currentBot.draft !== 'Saved draft') return false;
     if (['#send-button', '#task-model', '#task-reasoning'].some((selector) => document.querySelector(selector).disabled)
-      || local.disabled !== !state.validWorkspace || local.checked) throw new Error('Loading older turns left workspace controls disabled.');
+      || mode.disabled !== !state.validWorkspace || mode.value !== 'off') throw new Error('Loading older turns left workspace controls disabled.');
     if (bots.some((bot) => bot.title === 'Damaged owner')) return false;
     const survivor = bots.find((bot) => bot.title === 'Surviving bot');
     if (!survivor || survivor.id === 'duplicate') return false;

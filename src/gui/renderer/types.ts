@@ -64,10 +64,10 @@ export interface PendingActionState {
 }
 
 export interface CommandLogEntry {
-  summary: HTMLElement;
+  card: HTMLDetailsElement;
+  meta: HTMLElement;
   stdout: HTMLElement;
   stderr: HTMLElement;
-  command: string;
   cwd: string;
 }
 

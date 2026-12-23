@@ -9,7 +9,27 @@ export function botChanges(store: RendererStore): FileChange[] {
   return bot ? [...(bot.olderChanges ?? []), ...bot.turns.flatMap((turn) => turn.changes ?? [])] : [];
 }
 
-export function diffDisplayLines(change: FileChange, language: Language = "en"): DiffDisplayLine[] {
+/** The hunks of a unified patch, which is how an action describes a change that is not applied yet. */
+export function patchHunks(patch: string): Pick<FileChange, "hunks" | "truncated"> {
+  const hunks: FileChange["hunks"] = [];
+  let truncated = false;
+  for (const line of patch.split("\n")) {
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(line);
+    if (header) {
+      const [oldStart, oldLines, newStart, newLines] = header.slice(1).map((value) => Number(value ?? 1)) as [number, number, number, number];
+      hunks.push({ oldStart, oldLines, newStart, newLines, lines: [] });
+    } else if (hunks.length > 0 && /^[ +\-\\]/u.test(line)) {
+      hunks.at(-1)!.lines.push(line);
+    } else if (line.startsWith("... diff truncated")) {
+      truncated = true;
+    }
+  }
+  return { hunks, truncated };
+}
+
+export function diffDisplayLines(change: Pick<FileChange, "hunks">, language: Language = "en"): DiffDisplayLine[] {
+  // A file that only uses CRLF would show a carriage return on every line; mixed endings stay visible.
+  const crlf = change.hunks.every((hunk) => hunk.lines.every((line) => line.startsWith("\\") || line.endsWith("\r")));
   return change.hunks.flatMap((hunk) => {
     let oldLine = hunk.oldStart;
     let newLine = hunk.newStart;
@@ -22,7 +42,7 @@ export function diffDisplayLines(change: FileChange, language: Language = "en"):
         lines.push({
           kind,
           marker: line[0],
-          text: line.slice(1),
+          text: line.slice(1, crlf ? -1 : undefined),
           ...(kind !== "addition" ? { oldLine: oldLine++ } : {}),
           ...(kind !== "deletion" ? { newLine: newLine++ } : {}),
         });
@@ -40,6 +60,17 @@ export function fileChangeText(change: FileChange, language: Language = "en"): s
     ...(change.truncated ? [`... ${translate(language, "diffTruncated")}`] : []),
     "",
   ].join("\n");
+}
+
+export function diffRow(line: DiffDisplayLine): HTMLElement {
+  if (line.kind === "hunk") return el("div", "diff-row hunk", line.text);
+  const safeText = line.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return el("div", `diff-row ${line.kind}`,
+    ...[line.oldLine, line.newLine].map((n) => el("span", { className: "diff-number", attrs: { "aria-hidden": "true" } }, n === undefined ? "" : String(n))),
+    el("span", "diff-marker", line.marker ?? ""),
+    el("code", "diff-code", safeText),
+  );
 }
 
 export function fileChangeCard(store: RendererStore, change: FileChange, open = false): HTMLDetailsElement {
@@ -80,19 +111,7 @@ export function fileChangeCard(store: RendererStore, change: FileChange, open = 
         attrs: { role: "region", "aria-label": `${t(store, "changes")} · ${change.path}` },
       }, grid);
       let expanded = false;
-      const appendRow = (line: DiffDisplayLine): void => {
-        if (line.kind === "hunk") {
-          grid.append(el("div", "diff-row hunk", line.text));
-          return;
-        }
-        const safeText = line.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu,
-          (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
-        grid.append(el("div", `diff-row ${line.kind}`,
-          ...[line.oldLine, line.newLine].map((n) => el("span", { className: "diff-number", attrs: { "aria-hidden": "true" } }, n === undefined ? "" : String(n))),
-          el("span", "diff-marker", line.marker ?? ""),
-          el("code", "diff-code", safeText),
-        ));
-      };
+      const appendRow = (line: DiffDisplayLine): void => grid.append(diffRow(line));
       const renderRows = (): void => {
         grid.replaceChildren();
         if (rows.length <= 16 || expanded) rows.forEach(appendRow);

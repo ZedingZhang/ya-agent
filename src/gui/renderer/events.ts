@@ -1,6 +1,10 @@
 import { StreamingAnswerPreview } from "./answer-view";
+import { refreshBotTimes } from "./bot-list";
+import { fillExample, resizeTaskInput, saveDraft } from "./composer";
+import { renderRunStatus } from "./run-status";
+import { rememberTaskMode } from "./task-mode";
 import { clearPendingAction, renderActivities, renderPendingAction, respondToAction } from "./approvals";
-import { fileChangeCard, renderChanges } from "./diff-view";
+import { renderChanges } from "./diff-view";
 import { el, element, errorText, getBridge, localDay } from "./dom";
 import { checkSelectedFolder, clearImages } from "./files";
 import { saveMemory } from "./memory";
@@ -13,7 +17,11 @@ import { clearSettingsSearch, renderSettingsSearch, revealSettingTarget, setHigh
 import { t, type RendererStore } from "./state";
 import { reportTaskError, setStatus } from "./status";
 import { SETTINGS_TABS, type AppPage, type SettingsTab, type TodoItem } from "./types";
-import { resizeTaskInput, scrollTimelineToEnd, type WorkspaceActions } from "./workspace";
+import { followTimeline, holdTimelineAt, registerTimelineScroll } from "./timeline-scroll";
+import { activityStep } from "./turn-steps";
+import { recordStep } from "./turn-view";
+import { registerCodeCopy } from "./turn-actions";
+import type { WorkspaceActions } from "./workspace";
 
 /*
  * DOM event wiring and renderer startup. The behaviour each handler triggers
@@ -69,7 +77,7 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     try {
       await loadBotPage(bot, bot.before);
       keepTaskOptions(store, actions.renderBot);
-      timeline.scrollTop = timeline.scrollHeight - fromBottom;
+      holdTimelineAt(timeline.scrollHeight - fromBottom);
     } catch (error) {
       setStatus(store, errorText(error), "error");
     } finally {
@@ -77,9 +85,23 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     }
   });
   registerHomeSprout();
+  registerTimelineScroll();
   document.querySelectorAll<HTMLButtonElement>(".tab").forEach((button) => {
     button.addEventListener("click", () => actions.switchPage(button.dataset.page as AppPage));
   });
+  onClick("home-folder", () => void actions.updateFolderAccess(false));
+  document.querySelectorAll<HTMLButtonElement>(".home-examples button").forEach((button) => {
+    button.addEventListener("click", () => fillExample(store, button.textContent ?? ""));
+  });
+  on("bot-search", "input", actions.renderNavigation);
+  on("bot-search", "keydown", (event) => {
+    const search = element<HTMLInputElement>("bot-search");
+    if (event.key !== "Escape" || !search.value) return;
+    event.stopPropagation();
+    search.value = "";
+    actions.renderNavigation();
+  });
+  window.setInterval(() => refreshBotTimes(store), 60_000);
   onClick("choose-workspace", () => void actions.updateFolderAccess(false));
   onClick("revoke-folder", () => void actions.updateFolderAccess(true));
   onClick("edit-bot", () => void actions.showBotEditor(store.currentBot));
@@ -115,8 +137,12 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
   on("task-reasoning", "change", () => void actions.saveWorkspaceModelSelection("reasoningEffort"));
   onClick("send-button", () => void actions.runTask());
   onClick("stop-button", () => void stopTask());
-  on("local-enabled", "change", actions.syncWorkspaceControls);
-  on("plan-enabled", "change", actions.syncWorkspaceControls);
+  on("task-mode", "change", () => {
+    rememberTaskMode(store);
+    actions.syncWorkspaceControls();
+  });
+  onClick("peek-back", actions.closePeek);
+  registerCodeCopy(element("page-workspace"));
   onClick("undo-changes", () => void actions.undoChanges());
   on("task-input", "keydown", (event) => {
     if (!event.isComposing && (event.metaKey || event.ctrlKey) && event.key === "Enter") {
@@ -124,8 +150,8 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
       void actions.runTask();
     }
   });
-  on("task-input", "input", (event) => {
-    store.currentBot.draft = (event.currentTarget as HTMLTextAreaElement).value;
+  on("task-input", "input", () => {
+    saveDraft(store);
     resizeTaskInput();
     scheduleSessionSave(store);
   });
@@ -152,7 +178,6 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
       if (store.pendingAction) {
         event.preventDefault();
         actions.switchPage("workspace");
-        actions.setDrawer("activity");
         element<HTMLElement>(store.pendingAction.responding ? "action-summary" : "action-deny").focus({ preventScroll: true });
         return;
       }
@@ -177,7 +202,7 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
     }
   });
   window.addEventListener("beforeunload", () => {
-    store.currentBot.draft = element<HTMLTextAreaElement>("task-input").value;
+    saveDraft(store);
     persistSessions(store);
   });
   onClick("action-approve", () => respondToAction(store, true));
@@ -229,6 +254,7 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
   onClick("settings-search-clear", () => clearSettingsSearch(store, true));
   const settingsControls = [
     ["setting-language", "language"],
+    ["setting-theme", "theme"],
     ["setting-stream", "stream"],
     ["setting-thinking", "thinkingEnabled"],
   ] as const;
@@ -298,35 +324,44 @@ export function registerEvents(store: RendererStore, actions: WorkspaceActions):
       setStatus(store, `${t(store, "subagent")} · ${description} · ${state}`, "busy");
     } else if (event.type === "todos" && store.activeAnswer) {
       renderTodoPlan(store, store.activeAnswer, event.todos);
-      scrollTimelineToEnd();
+      store.todos = event.todos;
+      renderRunStatus(store);
+      followTimeline();
     } else if (event.type === "content" && store.activeTurn && store.activeAnswer) {
-      store.activeTurn.answer += event.content;
-      store.activePreview ??= new StreamingAnswerPreview(store.activeAnswer, scrollTimelineToEnd);
-      store.activePreview.append(event.content);
+      // A new round starts with a separator, which has nothing to separate after a step.
+      const content = store.activeTurn.answer ? event.content : event.content.replace(/^\n+/u, "");
+      if (!content) return;
+      store.activeTurn.answer += content;
+      store.activePreview ??= new StreamingAnswerPreview(store.activeAnswer, () => followTimeline());
+      store.activePreview.append(content);
       scheduleSessionSave(store);
     } else if (event.type === "activity") {
       store.activities.push(event.activity);
       renderActivities(store);
+      recordStep(store, activityStep(event.activity));
       scheduleSessionSave(store);
     } else if (event.type === "command") {
       actions.renderCommand(event.event);
     } else if (event.type === "file-change" && store.activeTurn && store.activeAnswer) {
       store.activeTurn.changes.push(event.change);
-      store.activeAnswer.parentElement?.append(fileChangeCard(store, event.change, true));
+      recordStep(store, { kind: "change", id: event.change.id });
       renderChanges(store);
       persistSessions(store);
       void actions.renderFiles();
     } else if (event.type === "local-action") {
+      const input = element<HTMLTextAreaElement>("task-input");
+      // Someone writing the next message would answer with their next key press. Escape moves to the decision.
+      const typing = document.activeElement === input && Boolean(input.value.trim());
       if (!store.pendingAction) store.approvalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
       store.actionExpired = false;
       store.pendingAction = { id: event.id, action: event.action };
       element<HTMLInputElement>("action-reply").value = "";
       renderPendingAction(store);
+      actions.closePeek();
       actions.switchPage("workspace");
-      actions.setDrawer("activity");
       const question = event.action.operation === "ask";
       setStatus(store, t(store, question ? "waitingAnswer" : "waiting"), "busy");
-      element<HTMLElement>(question ? "action-reply" : "action-deny").focus({ preventScroll: true });
+      if (!typing) element<HTMLElement>(question ? "action-reply" : "action-deny").focus({ preventScroll: true });
     } else if (event.type === "local-action-expired" && store.pendingAction?.id === event.id) {
       clearPendingAction(store, true);
       setStatus(store, t(store, "approvalExpired"), "error");
@@ -367,7 +402,7 @@ function renderTodoPlan(store: RendererStore, answer: HTMLElement, todos: TodoIt
   }
   if (!plan) {
     plan = el("div", { className: "todo-plan", attrs: { role: "status" } });
-    turn.insertBefore(plan, answer);
+    turn.querySelector(":scope > .prompt-bubble")?.after(plan);
   }
   const done = todos.filter((todo) => todo.status === "completed").length;
   plan.replaceChildren(

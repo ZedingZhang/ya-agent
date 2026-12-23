@@ -14,6 +14,7 @@ import {
   verifyActionReplies,
   verifyApprovalLifecycle,
   verifyConversationContext,
+  verifyQueuedMessages,
   verifyReloadDuringTask,
   verifyStorageManagement,
   verifySubagentProgress,
@@ -28,6 +29,7 @@ import {
   verifyPendingFolderChat,
   verifyRenderer,
   verifyResponsiveLayout,
+  verifyTimelineFollow,
   verifyUnavailableHistory,
 } from "./verify-workspace";
 
@@ -52,6 +54,7 @@ app.whenReady().then(async () => {
   const window = await createDesktopWindow(runtime, { show: false, smokeTest: true });
   seed.destroy();
   await verifyRenderer(window);
+  await verifyTimelineFollow(window);
   await verifyBotIdRecovery(runtime, window);
   await verifyFileDiffRendering(window);
   await verifyApplicationMenu(runtime, window);
@@ -59,6 +62,7 @@ app.whenReady().then(async () => {
   await verifyUnavailableHistory(runtime, window, smokeRoot);
   await verifyPendingFolderChat(runtime, window, smokeRoot);
   await verifyTaskHistory(runtime, window);
+  await verifyQueuedMessages(runtime, window);
   await verifyStorageManagement(window);
   await verifyApprovalLifecycle(runtime, window);
   await verifyActionReplies(runtime, window);

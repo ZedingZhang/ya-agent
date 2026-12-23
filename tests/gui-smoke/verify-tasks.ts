@@ -140,10 +140,12 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
       return { content: markdown, usage: {} };
     }
     if (options.localWorkspace) {
+      if (task === "smoke-approval") options.onContent?.("I will write the file.");
       await options.localWorkspace.write({ path: "smoke.txt", content: "Approved smoke task" });
       if (task === "smoke-approval") {
         const result = JSON.parse(await options.localWorkspace.toolHandlers.local_search!({ query: "Approved smoke task" }));
         if (!result.results.some((hit: { path: string }) => hit.path === "smoke.txt")) throw new Error("Granted folder search failed.");
+        options.onContent?.("\n\nA streamed reply.");
       }
     }
     return { content: "A streamed reply.", usage: {} };
@@ -161,7 +163,7 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
       await updateFolderAccess(false);
       const testSession = currentBot;
       const input = document.querySelector('#task-input');
-      document.querySelector('#local-enabled').checked = false;
+      document.querySelector('#task-mode').value = 'off';
       document.querySelector('#web-mode').value = 'off';
       syncWorkspaceControls();
       const markdown = ${JSON.stringify(markdown)};
@@ -177,7 +179,7 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
           const turn = currentBot.turns.at(-1);
           const answer = document.querySelector('#timeline .turn:last-child .answer-card');
           if (turn.status !== 'complete' || turn.answer !== markdown || answer?.innerHTML !== expected.innerHTML
-            || !answer.querySelector('p + ul + pre > code') || answer.querySelectorAll('li').length !== 2) {
+            || !answer.querySelector('p + ul + .code-block > pre > code') || answer.querySelectorAll('li').length !== 2) {
             throw new Error(task + ' produced a different final answer.');
           }
           if (parsed.length !== 1 || parsed[0] !== markdown) throw new Error(task + ' parsed intermediate Markdown.');
@@ -196,7 +198,7 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
       element('action-deny').click();
       await mcpRun;
       if (!mcpPreview || document.querySelector('#mcp-control input:checked') || currentBot.turns.at(-1).answer !== 'Declined') throw new Error('MCP approval or turn reset failed.');
-      document.querySelector('#local-enabled').checked = true;
+      document.querySelector('#task-mode').value = 'edit';
       syncWorkspaceControls();
       input.value = 'smoke-approval';
       const running = runTask();
@@ -207,8 +209,11 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
         await running;
         throw new Error('The live task did not request approval.');
       }
-      const automaticApproval = !document.querySelector('#details-drawer').hidden && drawerPage === 'activity'
-        && !document.querySelector('#action-content').hidden;
+      const automaticApproval = !document.querySelector('#approval-panel').hidden && !document.querySelector('#action-content').hidden
+        && document.querySelector('#approval-heading').textContent === t('approveNewFile')
+        && document.querySelector('#action-diff .addition .diff-code').textContent === 'Approved smoke task';
+      const waitingShown = document.querySelector('#timeline .turn:last-child .steps').textContent.startsWith('I will write the file.')
+        && document.querySelector('#timeline .turn:last-child .steps > :last-child').classList.contains('step-waiting');
       const originalFolder = state.workspace;
       let folderLocked = false;
       try { await bridge.revokeFolder(currentBot.id); } catch (error) { folderLocked = errorText(error).includes('running'); }
@@ -219,9 +224,30 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
       const approvalCompleted = currentBot.turns.at(-1).status === 'complete'
         && currentBot.activities.some((activity) => activity.operation === 'write' && activity.status === 'success')
         && state.workspace === originalFolder;
+      // Narration, the change and the search in the order they happened, folded; the answer and a summary of the changes below.
+      const timelineOrdered = async (turn) => {
+        const article = Array.from(document.querySelectorAll('#timeline .turn')).find((item) => item.dataset.turnId === turn.turnId);
+        const process = article.querySelector('.turn-process');
+        if (process.open || article.querySelector('.step-waiting') || article.querySelector('.answer-card').textContent !== 'A streamed reply.') return false;
+        process.open = true;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const order = Array.from(process.querySelectorAll('.steps > *'), (step) => step.className.split(' ')[0]).join();
+        const text = process.querySelector('.step-text').textContent;
+        process.open = false;
+        return turn.steps.map((step) => step.kind).join() === 'text,change,read' && order === 'step-text,file-change,step'
+          && text === 'I will write the file.' && turn.durationMs >= 0 && process.nextElementSibling.classList.contains('answer-card')
+          && article.querySelectorAll('.turn-changes .file-change').length === 1;
+      };
+      const openedChange = async () => {
+        document.querySelector('#timeline .turn-changes .file-change').open = true;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return document.querySelector('#timeline .turn-changes .addition .diff-code')?.textContent;
+      };
+      const timelineShown = await timelineOrdered(currentBot.turns.at(-1));
+      const approvedTurnId = currentBot.turns.at(-1).turnId;
       const changeDelivered = currentBot.turns.at(-1).changes.length === 1
         && currentBot.turns.at(-1).changes[0].operation === 'create'
-        && document.querySelector('#timeline .file-change .addition .diff-code').textContent === 'Approved smoke task';
+        && await openedChange() === 'Approved smoke task';
       document.querySelector('#toggle-changes').click();
       const changesPanel = drawerPage === 'changes' && !document.querySelector('#drawer-changes').hidden
         && document.querySelectorAll('#change-list .file-change').length === 1;
@@ -233,7 +259,8 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
       document.querySelector('#action-deny').click();
       await deniedRun;
       const deniedChanges = currentBot.turns.at(-1).changes.length === 0
-        && botChanges().length === 1 && document.querySelectorAll('#timeline .file-change').length === 1;
+        && botChanges().length === 1 && document.querySelectorAll('#timeline .turn-changes .file-change').length === 1
+        && currentBot.turns.at(-1).steps.some((step) => step.kind === 'action' && step.status === 'denied');
       input.value = 'smoke-error';
       await runTask();
       const failureSaved = currentBot.turns.at(-1).status === 'error'
@@ -243,10 +270,11 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
       await selectBot(testSession);
       const historyRestored = document.querySelector('#timeline').textContent.includes('A streamed reply.')
         && document.querySelector('#timeline').textContent.includes('Expected smoke failure')
-        && document.querySelector('#timeline .file-change .addition .diff-code').textContent === 'Approved smoke task';
+        && await openedChange() === 'Approved smoke task'
+        && await timelineOrdered(currentBot.turns.find((turn) => turn.turnId === approvedTurnId));
       bots = bots.filter((session) => session.id !== testSession.id);
       await selectBot(originalSession);
-      return { automaticApproval, folderLocked, navigationLocked, approvalCompleted, changeDelivered,
+      return { automaticApproval, waitingShown, timelineShown, folderLocked, navigationLocked, approvalCompleted, changeDelivered,
         changesPanel, deniedChanges, failureSaved, historyRestored };
       } catch (error) { return { failure: errorText(error) }; }
     })()`) as Record<string, boolean | string>;
@@ -257,6 +285,115 @@ export async function verifyTaskHistory(runtime: DesktopRuntime, window: Browser
     dialog.showOpenDialog = originalPicker;
     runtime.controller = originalController;
     await window.webContents.executeJavaScript("(async () => { state = await bridge.state(); fillSettings(); renderNavigation(); })()");
+  }
+}
+
+/** While a task runs: queue messages, read another bot, keep typing. Afterwards: send a turn again. */
+export async function verifyQueuedMessages(runtime: DesktopRuntime, window: BrowserWindow): Promise<void> {
+  const originalController = runtime.controller;
+  const sent: string[] = [];
+  let release = (): void => undefined;
+  runtime.controller = new GuiController(async (_key, task, _config, options = {}) => {
+    sent.push(task);
+    options.onContent?.("Reply to ");
+    if (task.startsWith("wait")) {
+      await new Promise<void>((resolve, reject) => {
+        release = resolve;
+        options.signal?.addEventListener("abort", () => reject(options.signal?.reason), { once: true });
+      });
+    }
+    return { content: `Reply to ${task}`, usage: { prompt_tokens: 1_234, completion_tokens: 56 } };
+  });
+  runtime.controller.setSessionApiKey("smoke-only-key");
+  const run = (script: string): Promise<unknown> => window.webContents.executeJavaScript(`(async () => {
+    const until = async (check, problem) => {
+      const deadline = Date.now() + 3000;
+      while (!check()) {
+        if (Date.now() > deadline) throw new Error(problem);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
+    const check = (value, problem) => { if (!value) throw new Error(problem); };
+    const input = element('task-input');
+    const type = (text) => { input.value = text; input.dispatchEvent(new Event('input')); };
+    const visible = (id) => element(id).getClientRects().length > 0;
+    ${script}
+  })()`);
+  try {
+    const ids = await run(`
+      const originalId = currentBot.id;
+      const other = createBot({ title: 'Other bot', instructions: '' });
+      await selectBot(other);
+      other.turns.push({ turnId: crypto.randomUUID(), task: 'Earlier', images: [], answer: 'Earlier answer', status: 'complete', commands: [], changes: [], steps: [] });
+      other.turnCount = 1;
+      persistSessions(other, other.turns[0]);
+      const worker = createBot({ title: 'Worker', instructions: '' });
+      await selectBot(worker);
+      check(element('task-mode').disabled && element('task-mode').value === 'off', 'A bot without a folder offered file access.');
+      type('wait');
+      void runTask();
+      await until(() => activeTurn && !input.readOnly, 'The first task did not start.');
+      check(input.value === '' && !input.disabled && visible('run-status') && element('send-button').title === t('queueSend'), 'The composer was not ready for the next message.');
+      type('second');
+      element('send-button').click();
+      type('unfinished');
+      check(queue.length === 1 && document.querySelectorAll('#queued-messages li').length === 1 && currentBot.draft === 'second\\n\\nunfinished', 'The message was not queued and saved.');
+      const button = (bot) => document.querySelector('[data-bot-id="' + bot.id + '"]');
+      check(button(worker).querySelector('.bot-running'), 'The sidebar does not show the running bot.');
+      button(other).click();
+      await until(() => peekBot === other, 'The other conversation did not open.');
+      check(currentBot === worker && element('page-title').textContent === 'Other bot' && element('peek-timeline').textContent.includes('Earlier answer')
+        && !visible('task-input') && !visible('timeline') && !element('peek').querySelector('[data-action="retry"]') && button(other).classList.contains('active'),
+        'The other conversation was not shown read-only.');
+      element('peek-back').click();
+      check(!peekBot && visible('task-input') && input.value === 'unfinished' && element('page-title').textContent === 'Worker', 'Returning to the running bot failed.');
+      input.focus();
+      return { originalId, otherId: other.id, workerId: worker.id };`) as { originalId: string; otherId: string; workerId: string };
+    runtime.sendTaskEvent({ type: "local-action", id: "smoke-typing", action: { operation: "write", paths: [], summary: "Write" } });
+    await run(`
+      await until(() => pendingAction, 'The approval did not arrive.');
+      check(document.activeElement === input, 'An approval took the focus from someone who was typing.');
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      check(document.activeElement === element('action-deny'), 'Escape did not move to the approval.');`);
+    runtime.sendTaskEvent({ type: "local-action-resolved", id: "smoke-typing" });
+    await run(`
+      await until(() => !pendingAction, 'The approval stayed open.');
+      await selectBot(bots.find((bot) => bot.id === '${ids.otherId}'));
+      check(peekBot, 'The other conversation did not open again.');`);
+    release();
+    await run(`
+      await until(() => currentBot.id === '${ids.otherId}' && !navigationPending, 'The bot that was being read was not selected after the tasks.');
+      const worker = bots.find((bot) => bot.id === '${ids.workerId}');
+      check(!peekBot && !queue.length && !document.body.classList.contains('task-running') && visible('task-input'), 'The finished run left the view locked.');
+      check(worker.turns.map((turn) => turn.task + ':' + turn.status).join() === 'wait:complete,second:complete' && worker.draft === 'unfinished', 'The queue was not sent in order.');
+      await selectBot(worker);
+      const last = document.querySelector('#timeline .turn:last-child');
+      check(input.value === 'unfinished' && last.querySelector('.turn-tokens').textContent.includes('1.2k'), 'The draft or the token count was lost.');
+      last.querySelector('[data-action="retry"]').click();
+      await until(() => worker.turns.length === 3 && !document.body.classList.contains('task-running'), 'Retry did not run.');
+      check(worker.turns[2].task === 'second' && input.value === 'unfinished', 'Retry changed the draft or the task.');
+      type('');
+      document.querySelector('#timeline .turn:last-child [data-action="editResend"]').click();
+      check(input.value === 'second' && document.activeElement === input, 'Edit and resend did not fill the composer.');
+      type('wait again');
+      const stopped = runTask();
+      await until(() => activeTurn && !input.readOnly, 'The second wait did not start.');
+      type('later');
+      void runTask();
+      type('draft');
+      element('stop-button').click();
+      await stopped;
+      check(worker.turns.length === 4 && worker.turns[3].status === 'error' && !queue.length && input.value === 'later\\n\\ndraft', 'Stop sent or lost the queued message.');
+      type('');`);
+    if (sent.join() !== "wait,second,second,wait again") throw new Error(`Wrong tasks were sent: ${sent.join()}.`);
+    await window.webContents.executeJavaScript(`(async () => {
+      await selectBot(bots.find((bot) => bot.id === '${ids.originalId}'));
+      bots = bots.filter((bot) => !['${ids.otherId}', '${ids.workerId}'].includes(bot.id));
+      renderNavigation();
+    })()`);
+  } finally {
+    runtime.controller = originalController;
+    await window.webContents.executeJavaScript("(async () => { state = await bridge.state(); fillSettings(); setStatus(t('ready')); })()");
   }
 }
 
@@ -278,14 +415,14 @@ export async function verifyApprovalLifecycle(runtime: DesktopRuntime, window: B
       await window.webContents.executeJavaScript(`
         state.language = ${JSON.stringify(locale)}; applyLanguage();
         pendingAction = { id: ${JSON.stringify(expiredId)}, action: { operation: 'write', paths: ['expired.txt'], summary: 'Expired action' } };
-        actionExpired = false; setRunning(true); renderPendingAction(); setDrawer('activity'); setStatus(t('waiting'), 'busy');
+        actionExpired = false; setRunning(true); renderPendingAction(); setStatus(t('waiting'), 'busy');
       `);
       runtime.sendTaskEvent({ type: "local-action-expired", id: expiredId });
       const expired = await window.webContents.executeJavaScript(`(async () => {
         const deadline = Date.now() + 3000;
         while (pendingAction && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
         const hidden = !pendingAction && document.querySelector('#action-content').hidden;
-        const notice = document.querySelector('#action-empty').textContent === t('approvalExpired');
+        const notice = !document.querySelector('#approval-panel').hidden && document.querySelector('#action-empty').textContent === t('approvalExpired');
         const status = document.querySelector('#app-status').textContent;
         document.querySelector('#action-approve').click();
         bridge.respondLocalAction(${JSON.stringify(expiredId)}, true);
@@ -313,7 +450,7 @@ export async function verifyApprovalLifecycle(runtime: DesktopRuntime, window: B
       const accepted = await window.webContents.executeJavaScript(`(async () => {
         const deadline = Date.now() + 3000;
         while (pendingAction && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
-        return !pendingAction && document.querySelector('#action-content').hidden
+        return !pendingAction && document.querySelector('#approval-panel').hidden
           && document.querySelector('#app-status').textContent === t('working');
       })()`) as boolean;
       if (!accepted) throw new Error(`Accepted approval acknowledgement was not displayed (${locale}).`);
@@ -365,23 +502,22 @@ export async function verifyApprovalAccessibility(runtime: DesktopRuntime, windo
     for (const language of LANGUAGES) {
       const id = `accessible-approval-${language}`;
       const summary = "Create text file: synthetic-approval.txt";
+      const details = "synthetic-approval.txt";
       await window.webContents.executeJavaScript(`state.language = ${JSON.stringify(language)}; applyLanguage();
-        switchPage('workspace'); setRunning(true); document.querySelector('#toggle-files').focus();`);
-      runtime.sendTaskEvent({ type: "local-action", id, action: { operation: "write", paths: ["synthetic-approval.txt"], summary } });
+        switchPage('workspace'); setDrawer(undefined); setRunning(true); document.querySelector('#toggle-files').focus();`);
+      runtime.sendTaskEvent({ type: "local-action", id, action: { operation: "write", paths: ["synthetic-approval.txt"], summary, newFile: true } });
       const names = await window.webContents.executeJavaScript(`(async () => {
         const deadline = Date.now() + 3000;
         while (pendingAction?.id !== ${JSON.stringify(id)} && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
         if (document.activeElement?.id !== 'action-deny') throw new Error('Approval did not take focus.');
-        const toggle = document.querySelector('#toggle-activity');
-        if (toggle.getAttribute('aria-label') !== t('activityPending') || toggle.title !== t('activityPending')) throw new Error('Missing pending accessible name.');
         if (document.querySelector('#approval-announcement').textContent !== t('approvalAnnouncement')) throw new Error('Missing live announcement.');
         document.querySelector('#task-options').open = true;
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-        if (document.querySelector('#task-options').open || document.querySelector('#details-drawer').hidden
-          || document.querySelector('#action-content').hidden || drawerPage !== 'activity' || document.activeElement?.id !== 'action-deny') {
+        if (document.querySelector('#task-options').open || document.querySelector('#approval-panel').hidden
+          || document.querySelector('#action-content').hidden || drawerPage || document.activeElement?.id !== 'action-deny') {
           throw new Error('Escape hid the approval or lost its focus.');
         }
-        return { heading: t('pendingAction'), deny: t('deny'), announcement: t('approvalAnnouncement') };
+        return { heading: t('approveNewFile'), deny: t('deny'), announcement: t('approvalAnnouncement') };
       })()`) as { heading: string; deny: string; announcement: string };
       const attached = window.webContents.debugger.isAttached();
       if (!attached) window.webContents.debugger.attach("1.3");
@@ -392,10 +528,8 @@ export async function verifyApprovalAccessibility(runtime: DesktopRuntime, windo
             description?: { value: string }; childIds?: string[]; properties?: Array<{ name: string; value: { value: unknown } }> }>;
         };
         const nodes = tree.nodes.filter((node) => !node.ignored);
-        // Chromium can expose the Activity heading's CSS capitalization in the region name.
-        const heading = names.heading.toLocaleLowerCase(language);
-        const region = nodes.find((node) => node.role?.value === "region" && node.name?.value.toLocaleLowerCase(language) === heading);
-        const deny = nodes.find((node) => node.role?.value === "button" && node.name?.value === names.deny && node.description?.value === summary);
+        const region = nodes.find((node) => node.role?.value === "region" && node.name?.value === names.heading);
+        const deny = nodes.find((node) => node.role?.value === "button" && node.name?.value === names.deny && node.description?.value === details);
         const announced = nodes.find((node) => node.role?.value === "StaticText" && node.name?.value === names.announcement);
         const live = nodes.find((node) => node.role?.value === "status" && node.childIds?.includes(announced?.nodeId ?? "")
           && node.properties?.some((property) => property.name === "live" && property.value.value === "polite"));
@@ -410,11 +544,11 @@ export async function verifyApprovalAccessibility(runtime: DesktopRuntime, windo
       const restored = await window.webContents.executeJavaScript(`(async () => {
         const deadline = Date.now() + 3000;
         while (pendingAction && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
-        return document.activeElement?.id === 'toggle-files' && document.querySelector('#toggle-activity').getAttribute('aria-label') === t('activity');
+        return document.activeElement?.id === 'toggle-files' && document.querySelector('#approval-panel').hidden;
       })()`) as boolean;
       if (!restored) throw new Error(`Approval did not restore prior focus and accessible name (${language}).`);
       await window.webContents.executeJavaScript(`setRunning(false); document.querySelector('#task-input').focus(); setRunning(true);
-        // Hidden smoke windows may retain a disabled input as activeElement until explicitly blurred.
+        // Nothing has focus, so there is nothing to return to.
         document.activeElement?.blur();
         if (document.activeElement !== document.body) throw new Error('Expected document focus before approval.');`);
       runtime.sendTaskEvent({ type: "local-action", id: `${id}-disabled-input`, action: { operation: "write", paths: [], summary } });
@@ -426,9 +560,9 @@ export async function verifyApprovalAccessibility(runtime: DesktopRuntime, windo
       const fallback = await window.webContents.executeJavaScript(`(async () => {
         const deadline = Date.now() + 3000;
         while (pendingAction && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
-        return document.activeElement?.id === 'toggle-activity';
+        return document.activeElement?.id === 'task-input';
       })()`) as boolean;
-      if (!fallback) throw new Error(`Approval did not restore usable focus after the composer was disabled (${language}).`);
+      if (!fallback) throw new Error(`Approval did not restore usable focus without an earlier focus (${language}).`);
       runtime.sendTaskEvent({ type: "local-action", id: `${id}-expired`, action: { operation: "write", paths: [], summary } });
       await window.webContents.executeJavaScript(`(async () => {
         const deadline = Date.now() + 3000;
@@ -476,7 +610,7 @@ export async function verifySubagentProgress(runtime: DesktopRuntime, window: Br
         if (event.type === 'subagent') seen.push(element('app-status').textContent);
       });
       try {
-        element('local-enabled').checked = false;
+        element('task-mode').value = 'off';
         element('web-mode').value = 'auto';
         element('task-input').value = 'Compare options';
         await runTask();
@@ -546,7 +680,7 @@ export async function verifyConversationContext(runtime: DesktopRuntime, window:
       if (bots.length !== count + 1 || source.title !== 'Code reviewer' || source.id === originalId) {
         throw new Error('Creating or renaming a bot did not preserve its identity.');
       }
-      document.querySelector('#local-enabled').checked = false;
+      document.querySelector('#task-mode').value = 'off';
       document.querySelector('#web-mode').value = 'off';
       syncWorkspaceControls();
       document.querySelector('#task-input').value = '新建一个 md 文件，内容是 Ya 的介绍';
@@ -584,7 +718,7 @@ export async function verifyConversationContext(runtime: DesktopRuntime, window:
     const restored = await window.webContents.executeJavaScript(`(async () => {
       if (currentBot.id !== '${fixture.sourceId}') return false;
       if (currentBot.turns.find((turn) => turn.task === 'Truncated stream request')?.status !== 'error') return false;
-      document.querySelector('#local-enabled').checked = false;
+      document.querySelector('#task-mode').value = 'off';
       document.querySelector('#web-mode').value = 'off';
       document.querySelector('#task-input').value = '接着写';
       await runTask();
@@ -626,7 +760,7 @@ export async function verifyConversationContext(runtime: DesktopRuntime, window:
     await verifyRenderer(window);
     await window.webContents.executeJavaScript(`(() => {
       if (currentBot.turns.some((turn) => turn.turnId === ${JSON.stringify(archiveId)})) throw new Error('Archived turn was on screen.');
-      document.querySelector('#local-enabled').checked = false;
+      document.querySelector('#task-mode').value = 'off';
       document.querySelector('#web-mode').value = 'off';
       document.querySelector('#task-input').value = ${JSON.stringify(revisit)};
       return runTask();
@@ -697,7 +831,7 @@ export async function verifyReloadDuringTask(runtime: DesktopRuntime, window: Br
     await selectBot(createBot());
     const nextId = currentBot.id;
     await selectBot(source);
-    document.querySelector('#local-enabled').checked = false;
+    document.querySelector('#task-mode').value = 'off';
     document.querySelector('#web-mode').value = 'off';
     syncWorkspaceControls();
     void runTask();
@@ -745,7 +879,7 @@ export async function verifyReloadDuringTask(runtime: DesktopRuntime, window: Br
         && turns.at(-1).changes[0].id === turn.changes[0].id;
       const isolated = currentBot.id === '${fixture.nextId}' && currentBot.activities.length === 0
         && currentBot.turns.length === 0 && pendingAction === undefined && document.querySelector('#stop-button').hidden;
-      document.querySelector('#local-enabled').checked = false;
+      document.querySelector('#task-mode').value = 'off';
       document.querySelector('#task-input').value = 'smoke-reload-next';
       await runTask();
       return interrupted && durable && isolated && currentBot.turns.at(-1).status === 'complete'

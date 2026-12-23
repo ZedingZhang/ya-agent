@@ -10,6 +10,10 @@ export interface LocalAction {
   paths: string[];
   summary: string;
   diff?: string;
+  /** Set when a "write" creates the file; its diff then holds the content. */
+  newFile?: boolean;
+  /** The missing folder that a "write" creates first. */
+  newFolder?: string;
   /** The exact command of a "run" action. */
   command?: string;
   background?: boolean;

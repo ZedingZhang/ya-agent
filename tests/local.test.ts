@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MAX_FILE_DIFF_CHARS } from "../src/file-diff";
 import { textRevision } from "../src/edits";
 import {
   MAX_AUDIT_ARCHIVES,
@@ -423,6 +424,24 @@ describe("local workspace", () => {
       .rejects.toThrow(/changed during approval/u);
     expect(readFileSync(join(root, "ordinary.txt"), "utf8")).toBe("ordinary text");
     expect(existsSync(join(root, ".git", "config"))).toBe(false);
+  });
+
+  it("shows the content of a new file in its approval", async () => {
+    await workspace.write({ path: "fresh/new.txt", content: "one\ntwo\n" });
+    expect(actions.at(-1)).toMatchObject({ operation: "write", newFile: true, newFolder: join(workspace.root, "fresh") });
+    expect(actions.at(-1)?.diff).toMatch(/--- \/dev\/null\n[\s\S]*\n\+one\n\+two\n$/u);
+    await workspace.write({ path: "fresh/new.txt", content: "three\n" });
+    expect(actions.at(-1)?.newFile).toBeUndefined();
+    await workspace.write({ path: "fresh/empty.txt", content: "" });
+    expect(actions.at(-1)?.newFile).toBe(true);
+    expect(actions.at(-1)?.diff).not.toContain("@@");
+  });
+
+  it("truncates an approval's diff that is long in a single line", async () => {
+    await workspace.write({ path: "minified.js", content: "x".repeat(MAX_FILE_DIFF_CHARS * 2) });
+    const diff = actions.at(-1)?.diff ?? "";
+    expect(diff.length).toBeLessThan(MAX_FILE_DIFF_CHARS + 100);
+    expect(diff).toMatch(/x\n\.\.\. diff truncated \.\.\.\n$/u);
   });
 
   it("truncates large overwrite diffs", async () => {

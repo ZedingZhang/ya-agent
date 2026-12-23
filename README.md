@@ -8,7 +8,7 @@ Rather than opening throwaway chat sessions, you keep dedicated bots for recurri
 
 ## Desktop preview
 
-Work directly with the default **Ya** bot or create named bots for ongoing projects and roles. Pick any bot in the sidebar to continue right where you left off; inspect its folder, file diffs, tool activity, and pending approvals in the right-hand panel.
+Work directly with the default **Ya** bot or create named bots for ongoing projects and roles. Pick any bot in the sidebar to continue right where you left off; inspect its folder, file diffs, and tool activity in the right-hand panel, and answer pending approvals right above the message box.
 
 ![Ya desktop workspace: bot navigation on the left, conversation and composer on the right, and Settings at the bottom-left](assets/ya-gui-workspace-screenshot.png)
 
@@ -65,8 +65,8 @@ ya ask --local --exec --workspace "$PWD" "Fix the bug and run the relevant tests
 - **Bots, not sessions:** start with **Ya** or press `Ctrl/⌘+N` (**New bot**) to give a bot a name and standing instructions; each keeps its own conversation history and draft, and you can edit its profile anytime via **Edit bot**.
 - **Per-bot folder grants:** open **Files → Choose folder… → Grant access** to scope file tools to one directory and its subfolders, backed by native directory-identity checks where supported; replace or **Revoke access** anytime.
 - **File diffs without Git:** successful `local_write` and `local_edit` actions render expandable inline diff cards and record per-operation history in **Changes**.
-- **Workspace controls:** `Ctrl/⌘+B` toggles the sidebar, `Ctrl/⌘+Enter` sends a task, model and reasoning selectors save immediately, and **Task options** manages local tools, web search, and image detail. Bilingual **English / 简体中文** UI and a **Memory** editor are built in.
-- **Shell commands:** turn on **Allow shell commands** in Task options (with local tools on) to let a bot run tests and builds in its granted folder. Each command shows its exact text, directory and timeout and needs your approval.
+- **Workspace controls:** `Ctrl/⌘+B` toggles the sidebar, `Ctrl/⌘+Enter` sends a task or queues it while another one runs, model and reasoning selectors save immediately, and **Task options** manages MCP servers, web search, and image detail. While a task runs you can read other bots' conversations, and you can pin the bots you use most. Bilingual **English / 简体中文** UI, light and dark appearance, and a **Memory** editor are built in.
+- **Shell commands:** choose **Edit + commands** in the message box to let a bot run tests and builds in its granted folder. Each command shows its exact text, directory and timeout and needs your approval.
 
 <details>
 <summary>More desktop screenshots</summary>
