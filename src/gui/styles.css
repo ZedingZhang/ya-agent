@@ -14,7 +14,6 @@
   --muted: #767d8a;
   --accent: #46526e;
   --accent-hover: #38435c;
-  --accent-soft: rgb(70 82 110 / 9%);
   --focus-ring: rgb(70 82 110 / 16%);
   --success: #2f7347;
   --success-soft: #f0f6f2;
@@ -336,7 +335,6 @@ td.wide { white-space: normal; overflow-wrap: anywhere; }
     --muted: #78808f;
     --accent: #687899;
     --accent-hover: #7989ab;
-    --accent-soft: rgb(104 120 153 / 15%);
     --focus-ring: rgb(104 120 153 / 24%);
     --success: #5ea376;
     --success-soft: rgb(94 163 118 / 13%);

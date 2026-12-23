@@ -14,14 +14,13 @@ import {
   parseStoredRecord,
   redactSecrets,
   toPublicRecord,
-  toStoredOptions,
+  toStoredRecord,
   validateExecutionOptions,
   validateObjective,
   validatePositiveInt,
   validateSessionId,
   validateWorkspaceIdentity,
   type StoredTaskRecord,
-  type StoredTaskStore,
   type TaskExecutionOptions,
   type TaskRecord,
   type TaskStatus,
@@ -109,14 +108,14 @@ export class TaskStore {
 
   private isRecordActive(record: StoredTaskRecord): boolean {
     return record.status === "running"
-      && record.runtime_id === this.runtimeId
+      && record.runtimeId === this.runtimeId
       && this.activeTaskIds.has(record.id);
   }
 
   private isRecordRunning(record: StoredTaskRecord): boolean {
     return this.isRecordActive(record) || (record.status === "running"
-      && record.runtime_id !== undefined && record.runtime_pid !== undefined
-      && record.runtime_pid !== process.pid && isProcessAlive(record.runtime_pid));
+      && record.runtimeId !== undefined && record.runtimePid !== undefined
+      && record.runtimePid !== process.pid && isProcessAlive(record.runtimePid));
   }
 
   private isRecordStale(record: StoredTaskRecord): boolean {
@@ -145,11 +144,7 @@ export class TaskStore {
   }
 
   private writeStoreFile(file: string, tasks: readonly StoredTaskRecord[]): void {
-    const envelope: StoredTaskStore = {
-      version: TASK_STORE_VERSION,
-      tasks: [...tasks],
-    };
-    const payload = `${JSON.stringify(envelope, null, 2)}\n`;
+    const payload = `${JSON.stringify({ version: TASK_STORE_VERSION, tasks: tasks.map(toStoredRecord) }, null, 2)}\n`;
     atomicWriteFileSync(file, payload, {
       mode: 0o600,
       flag: "wx",
@@ -167,15 +162,15 @@ export class TaskStore {
     status: Exclude<TaskStatus, "running">,
     details: { endedAt?: string; error?: string } = {},
   ): StoredTaskRecord {
-    const timestamp = nextTimestamp(this.now, current.updated_at);
-    const { runtime_id: _runtimeId, runtime_pid: _runtimePid, ...rest } = current;
+    const timestamp = nextTimestamp(this.now, current.updatedAt);
+    const { runtimeId: _runtimeId, runtimePid: _runtimePid, ...rest } = current;
     return {
       ...rest,
       status,
       revision: current.revision + 1,
-      updated_at: timestamp,
-      ended_at: details.endedAt ?? timestamp,
-      ...(status === "completed" ? { completed_at: timestamp } : {}),
+      updatedAt: timestamp,
+      endedAt: details.endedAt ?? timestamp,
+      ...(status === "completed" ? { completedAt: timestamp } : {}),
       ...(details.error ? { error: details.error } : {}),
     };
   }
@@ -185,7 +180,7 @@ export class TaskStore {
     const updated = records.map((record) => {
       if (!this.isRecordStale(record)) return record;
       changed = true;
-      return this.finishRecord(record, "interrupted", { endedAt: record.ended_at });
+      return this.finishRecord(record, "interrupted", { endedAt: record.endedAt });
     });
     return { records: updated, changed };
   }
@@ -228,18 +223,17 @@ export class TaskStore {
       while (baseRecords.some((record) => record.id === id)) id = randomUUID();
       const timestamp = nextTimestamp(this.now);
       const stored: StoredTaskRecord = {
-        schema_version: TASK_STORE_VERSION,
         id,
         objective,
-        ...(sessionId ? { session_id: sessionId } : {}),
+        ...(sessionId ? { sessionId } : {}),
         ...(workspace ? { workspace } : {}),
-        options: toStoredOptions(options),
+        options,
         status: "running",
         revision: 1,
-        created_at: timestamp,
-        updated_at: timestamp,
-        runtime_id: this.runtimeId,
-        runtime_pid: process.pid,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        runtimeId: this.runtimeId,
+        runtimePid: process.pid,
       };
       this.writeStoreFile(file, [...baseRecords, stored]);
       this.activeTaskIds.add(id);
@@ -274,7 +268,7 @@ export class TaskStore {
     const pending = this.pendingFinish;
     if (!pending || pending.file !== file) return records;
     const current = records.find((record) => record.id === pending.id);
-    if (current && this.isRecordActive(current) && current.runtime_pid === process.pid
+    if (current && this.isRecordActive(current) && current.runtimePid === process.pid
       && current.revision === pending.details.expectedRevision) {
       // Called under create's lock; a failed write leaves the pending status in place.
       return this.transitionMutation(pending.id, pending.status, pending.details)(file, records).records;
@@ -328,8 +322,8 @@ export class TaskStore {
   historyEntries(): HistoryEntry[] {
     return this.readStoreFile().filter((record) => record.status !== "running").map((record) => ({
       id: record.id,
-      timestamp: Date.parse(record.created_at),
-      bytes: Buffer.byteLength(JSON.stringify(record, null, 2)),
+      timestamp: Date.parse(record.createdAt),
+      bytes: Buffer.byteLength(JSON.stringify(toStoredRecord(record), null, 2)),
     }));
   }
 

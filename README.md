@@ -190,6 +190,7 @@ src/
   messages.ts              DeepSeek Messages API adapter for account auth
   images.ts                validated vision sources and content blocks
   local.ts                 confined local filesystem tools and audit log
+  workspace-files.ts       file operations of the CLI, as folder-io.ts has them for the desktop
   edits.ts                 revision-checked exact text replacement engine
   publish-edit.ts          atomic edit publishing preserving permissions/ownership
   file-diff.ts             unified diff generation and preview truncation
