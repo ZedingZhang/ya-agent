@@ -1,5 +1,5 @@
-import { existsSync, linkSync, lstatSync, mkdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { createTwoFilesPatch } from "diff";
 import { appendAuditRecord } from "./audit-log";
 import { abortable } from "./cancellation";
@@ -7,23 +7,21 @@ import {
   BackgroundCommands, DEFAULT_COMMAND_TIMEOUT_SECONDS, DEFAULT_OUTPUT_WAIT_SECONDS, MAX_COMMAND_TIMEOUT_SECONDS, MAX_OUTPUT_WAIT_SECONDS,
   runCommand, validateCommand, type CommandResult,
 } from "./commands";
-import { BOT_PERMISSIONS_DIR, dataHome } from "./config";
 import { textRevision } from "./edits";
 import { createFileChange } from "./file-diff";
 import { expandHome } from "./fs-utils";
 import { errorMessage } from "./guards";
-import { readImageUrl } from "./images";
 import {
-  MAX_SEARCH_CONTEXT, MAX_TEXT_BYTES, isSensitive, listDirectory, outsideWorkspace, physicalWorkspacePath, readText, readWindow, readWindowOptions, searchFiles,
+  MAX_SEARCH_CONTEXT, MAX_TEXT_BYTES, isSensitive, outsideWorkspace, physicalWorkspacePath, readWindow, readWindowOptions,
 } from "./local-files";
 import {
   isApproved, LOCAL_OUTPUT_TOOL, LOCAL_RUN_TOOL, LOCAL_TOOLS, refusal,
-  type ApprovalDecision, type ConfirmEdit, type LocalAction, type LocalActivity,
+  type ApprovalDecision, type LocalAction, type LocalActivity,
   type LocalActivityObserver, type LocalConfirmation, type LocalWorkspaceOptions, type ScopedFolderIO, type UndoStep,
 } from "./local-tools";
-import { editText, writeText } from "./publish-edit";
 import { TODO_TOOL, todoHandler } from "./todos";
 import type { AttachImage, ToolArguments, ToolDefinition, ToolHandler } from "./types";
+import { WorkspaceFiles } from "./workspace-files";
 
 export {
   AUDIT_LOG_MAX_BYTES, MAX_AUDIT_ARCHIVES, appendAuditRecord, auditHistoryEntries, auditLogFiles,
@@ -202,6 +200,11 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   private scopedPath(path: string): string {
     const rel = this.relativePath(path);
     return resolve(this.root, rel) === path && !outsideWorkspace(rel) ? rel : path;
+  }
+
+  /** A desktop grant does its file operations in a worker, and the CLI in this process. `inputs` are the paths as the model wrote them. */
+  private folder(...inputs: unknown[]): ScopedFolderIO {
+    return this.options.scopedFolder ?? new WorkspaceFiles(this.root, (path) => this.resolveInput(path), this.options, inputs);
   }
 
   private relativePath(path: string): string {
@@ -391,14 +394,21 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       return cwd;
     }
     let resolved = cwd;
-    return scoped.list(this.scopedPath(cwd), this.options.signal, (path) => { resolved = join(this.root, path); }).then(() => {
+    return Promise.resolve(scoped.list(this.scopedPath(cwd), this.options.signal, (path) => { resolved = join(this.root, path); })).then(() => {
       this.options.assertAccess?.();
       return resolved;
     });
   }
 
-  private operationSignal(signal?: AbortSignal): AbortSignal | undefined {
-    return this.options.signal && signal ? AbortSignal.any([this.options.signal, signal]) : this.options.signal ?? signal;
+  /** Runs an operation that only reads. `finish` gets the path that it really used, at once in the CLI. */
+  private reading(
+    path: string, signal: AbortSignal | undefined,
+    work: (folder: ScopedFolderIO, name: string, signal: AbortSignal | undefined, onResolved: (path: string) => void) => string | Promise<string>,
+    finish: (result: string, path: string) => string,
+  ): string | Promise<string> {
+    const active = this.options.signal && signal ? AbortSignal.any([this.options.signal, signal]) : this.options.signal ?? signal;
+    const result = work(this.folder(), this.scopedPath(path), active, (resolved) => { path = join(this.root, resolved); });
+    return typeof result === "string" ? finish(result, path) : result.then((value) => finish(value, path));
   }
 
   private finishReadOnly(operation: "list" | "search", root: string, result: string): string {
@@ -410,47 +420,32 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   list(this: LocalWorkspace<undefined>, arguments_: ToolArguments, signal?: AbortSignal): string;
   list(arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string>;
   list(arguments_: ToolArguments, signal?: AbortSignal): string | Promise<string> {
-    let path = this.resolveInput(arguments_.path ?? ".");
+    const path = this.resolveInput(arguments_.path ?? ".");
     if (isSensitive(path)) throw new Error("Listing sensitive directories is blocked in local mode.");
-    const relative = this.relativePath(path);
-    if (this.options.scopedFolder) {
-      return this.options.scopedFolder.list(this.scopedPath(path), this.operationSignal(signal),
-        (resolved) => { path = join(this.root, resolved); }).then((result) => this.finishReadOnly("list", path, result));
-    }
-    if (!existsSync(path) || !statSync(path).isDirectory()) throw new Error(`Not a directory: ${path}`);
-    return this.finishReadOnly("list", path, listDirectory(path, relative));
+    return this.reading(path, signal, (folder, ...rest) => folder.list(...rest), (result, resolved) => this.finishReadOnly("list", resolved, result));
   }
 
   read(this: LocalWorkspace<undefined>, arguments_: ToolArguments, signal?: AbortSignal, attach?: AttachImage): string;
   read(arguments_: ToolArguments, signal?: AbortSignal, attach?: AttachImage): string | Promise<string>;
   read(arguments_: ToolArguments, signal?: AbortSignal, attach?: AttachImage): string | Promise<string> {
-    let path = this.resolveInput(arguments_.path);
-    const requested = path;
-    if (isSensitive(path)) throw new Error("Reading sensitive files is blocked in local mode.");
-    if (/\.(?:png|jpe?g|gif|webp)$/iu.test(path)) {
+    const requested = this.resolveInput(arguments_.path);
+    if (isSensitive(requested)) throw new Error("Reading sensitive files is blocked in local mode.");
+    if (/\.(?:png|jpe?g|gif|webp)$/iu.test(requested)) {
       if (!attach) throw new Error("This model cannot see images. The user can switch to deepseek-flash.");
-      const show = (url: string): string => {
+      return this.reading(requested, signal, (folder, ...rest) => folder.image(...rest), (url, path) => {
         this.options.assertAccess?.();
         attach({ type: "image_url", image_url: { url, detail: "auto" } });
         this.activity("read", [path], "success");
         return JSON.stringify({ path: this.relativePath(path), image: "Shown after the tool results." });
-      };
-      return this.options.scopedFolder
-        ? this.options.scopedFolder.image(this.scopedPath(path), this.operationSignal(signal),
-          (resolved) => { path = join(this.root, resolved); }).then(show)
-        : show(readImageUrl(path));
+      });
     }
     const range = readWindowOptions(arguments_.offset, arguments_.limit);
-    const finish = (content: string): string => {
+    return this.reading(requested, signal, (folder, ...rest) => folder.read(...rest), (content, path) => {
       this.activity("read", [path], "success");
       this.options.assertAccess?.();
       // The revision always covers the whole file, so local_edit works after a partial read.
       return JSON.stringify({ path: this.relativePath(path), ...readWindow(content, range), revision: this.remember(content, requested, path) });
-    };
-    return this.options.scopedFolder
-      ? this.options.scopedFolder.read(this.scopedPath(path), this.operationSignal(signal),
-        (resolved) => { path = join(this.root, resolved); }).then(finish)
-      : finish(readText(path));
+    });
   }
 
   search(this: LocalWorkspace<undefined>, arguments_: ToolArguments, signal?: AbortSignal): string;
@@ -464,21 +459,10 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     if (typeof context !== "number" || !Number.isInteger(context) || context < 0 || context > MAX_SEARCH_CONTEXT) {
       throw new Error(`context must be an integer from 0 to ${MAX_SEARCH_CONTEXT}.`);
     }
-    let root = this.resolveInput(arguments_.path ?? ".");
+    const root = this.resolveInput(arguments_.path ?? ".");
     if (isSensitive(root)) throw new Error("Searching sensitive directories is blocked in local mode.");
-    if (this.options.scopedFolder) {
-      const active = this.operationSignal(signal);
-      return this.options.scopedFolder.search(this.scopedPath(root), query, active,
-        (resolved) => { root = join(this.root, resolved); }, regex, glob, context).then((result) => {
-        active?.throwIfAborted();
-        return this.finishReadOnly("search", root, result);
-      });
-    }
-    if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error(`Not a directory: ${root}`);
-    const result = this.options.searchFolder
-      ? this.options.searchFolder(this.relativePath(root), query, regex, glob, context)
-      : searchFiles(root, query, regex, (path) => this.relativePath(path), this.options.assertAccess, undefined, glob, context);
-    return this.finishReadOnly("search", root, result);
+    return this.reading(root, signal, (folder, name, active, onResolved) => folder.search(name, query, active, onResolved, regex, glob, context),
+      (result, resolved) => this.finishReadOnly("search", resolved, result));
   }
 
   // Keep observing the approved operation after a slow mount has outlived
@@ -514,25 +498,13 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     let path = this.resolveInput(arguments_.path);
     const approved = await this.runAudited("mkdir", () => [path], async () => {
       if (isSensitive(path)) throw new Error("Creating sensitive directories is blocked in local mode.");
-      const confirm = (resolved?: string): Promise<boolean> => {
-        if (resolved !== undefined) path = this.approvalPath(resolved);
+      return this.folder().mkdir(this.scopedPath(path), (resolved) => {
+        path = this.approvalPath(resolved);
         return this.confirmed({ operation: "mkdir", paths: [path], summary: `Create directory: ${path}` });
-      };
-      return this.options.scopedFolder
-        ? await this.options.scopedFolder.mkdir(this.scopedPath(path), confirm, this.options.signal)
-        : await this.mkdirUnscoped(path, confirm);
+      }, this.options.signal);
     });
     if (approved) this.options.undoSteps?.push({ path });
     return this.finishMutation("mkdir", [path], approved);
-  }
-
-  private async mkdirUnscoped(path: string, confirm: () => Promise<boolean>): Promise<boolean> {
-    if (existsSync(path)) throw new Error(`Path already exists: ${path}`);
-    if (!existsSync(dirname(path)) || !statSync(dirname(path)).isDirectory()) throw new Error("Parent directory does not exist; create it first.");
-    if (!await confirm()) return false;
-    if (this.resolveInput(path) !== path) throw new Error("Folder changed during approval.");
-    mkdirSync(path);
-    return true;
   }
 
   write(arguments_: ToolArguments): Promise<string> {
@@ -544,23 +516,15 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     const requested = path;
     const content = arguments_.content;
     if (typeof content !== "string") throw new Error("Text content is required.");
-    const { approved, previous, cleanupWarning } = await this.runAudited<{
-      approved: boolean;
-      previous?: string;
-      cleanupWarning?: string;
-    }>("write", () => [path], async () => {
+    const { approved, previous, cleanupWarning } = await this.runAudited("write", () => [path], async () => {
       if (isSensitive(path)) throw new Error("Writing sensitive files is blocked in local mode.");
       if (Buffer.byteLength(content, "utf8") > MAX_TEXT_BYTES) throw new Error("Text content larger than 1 MiB cannot be written.");
-      const confirm = async (prior?: string, resolved?: string, newFolder?: string): Promise<boolean> => {
-        if (resolved !== undefined) path = this.approvalPath(resolved);
-        const action: LocalAction = prior === undefined
+      return this.folder(arguments_.path).write(this.scopedPath(path), content, (prior, resolved, newFolder) => {
+        path = this.approvalPath(resolved);
+        return this.confirmed(prior === undefined
           ? { operation: "write", paths: [path], summary: `Create text file: ${path}${newFolder ? `\nCreate missing folder: ${newFolder}` : ""}` }
-          : { operation: "write", paths: [path], summary: `Replace text file: ${path}`, diff: limitedDiff(path, prior, content) };
-        return this.confirmed(action);
-      };
-      return this.options.scopedFolder
-        ? await this.options.scopedFolder.write(this.scopedPath(path), content, confirm, this.options.signal)
-        : await this.writeUnscoped(path, arguments_.path, content, confirm);
+          : { operation: "write", paths: [path], summary: `Replace text file: ${path}`, diff: limitedDiff(path, prior, content) });
+      }, this.options.signal);
     });
     if (approved) {
       this.remember(content, requested, path);
@@ -578,36 +542,6 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     );
   }
 
-  /** Approval may take minutes; the path must still lead to the file the user saw. */
-  private assertSamePath(input: unknown, path: string): void {
-    if (this.resolveInput(input) !== path || this.resolveInput(path) !== path) {
-      throw new Error("File changed during approval. Read again before changing it.");
-    }
-  }
-
-  private async writeUnscoped(
-    path: string,
-    input: unknown,
-    content: string,
-    confirm: (previous?: string, resolved?: string, newFolder?: string) => Promise<boolean>,
-  ): Promise<{ approved: boolean; previous?: string; cleanupWarning?: string }> {
-    if (existsSync(path) && statSync(path).isDirectory()) throw new Error(`Path is a directory: ${path}`);
-    const missing: string[] = [];
-    let parent = dirname(path);
-    for (; !existsSync(parent); parent = dirname(parent)) missing.push(parent);
-    if (!statSync(parent).isDirectory()) throw new Error(`Parent path is not a directory: ${parent}`);
-    if (missing.some(isSensitive)) throw new Error("Creating sensitive directories is blocked in local mode.");
-    const check = (): void => this.assertSamePath(input, path);
-    // Linking a new file into place never overwrites one that a concurrent writer created.
-    return writeText(path, content, check, async (previous) => {
-      if (!await confirm(previous, undefined, missing[0])) return false;
-      check();
-      if (missing.length) mkdirSync(dirname(path), { recursive: true });
-      this.options.undoSteps?.push(...missing.toReversed().map((folder) => ({ path: folder })));
-      return true;
-    }, linkSync);
-  }
-
   edit(arguments_: ToolArguments): Promise<string> {
     return this.waitForMutation(this.applyEdit(arguments_), "edit", [arguments_.path]);
   }
@@ -621,17 +555,13 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       if (typeof revision !== "string" || !/^[a-f0-9]{64}$/u.test(revision)) {
         throw new Error("Read the file with local_read before editing it.");
       }
-      const confirm: ConfirmEdit = (prior, next, replacements, resolved) => {
+      return this.folder(arguments_.path).edit(this.scopedPath(path), revision, arguments_.edits, (prior, next, replacements, resolved) => {
         path = this.approvalPath(resolved);
         return this.confirmed({
           operation: "edit", paths: [path], summary: `Edit text file: ${path} (${replacements} replacements)`,
           diff: limitedDiff(path, prior, next),
         });
-      };
-      return this.options.scopedFolder
-        ? await this.options.scopedFolder.edit(this.scopedPath(path), revision, arguments_.edits, confirm, this.options.signal)
-        : await editText(path, revision, arguments_.edits, () => this.assertSamePath(arguments_.path, path),
-          (previous, content, count) => confirm(previous, content, count, path));
+      }, this.options.signal);
     });
     if (approved) {
       this.remember(content, requested, path);
@@ -653,49 +583,15 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
       if (isSensitive(source) || isSensitive(destination)) {
         throw new Error("Moving sensitive files or directories is blocked in local mode.");
       }
-      const confirm = (resolvedSource?: string, resolvedDestination?: string): Promise<boolean> => {
-        if (resolvedSource !== undefined && resolvedDestination !== undefined) {
-          source = this.approvalPath(resolvedSource);
-          destination = this.approvalPath(resolvedDestination);
-        }
+      return this.folder(arguments_.source, arguments_.destination).move(this.scopedPath(source), this.scopedPath(destination), (from, to) => {
+        source = this.approvalPath(from);
+        destination = this.approvalPath(to);
         return this.confirmed({ operation: "move", paths: [source, destination], summary: `Move: ${source} -> ${destination}` });
-      };
-      return this.options.scopedFolder
-        ? await this.options.scopedFolder.move(this.scopedPath(source), this.scopedPath(destination), confirm, this.options.signal)
-        : await this.moveUnscoped(arguments_, source, destination, confirm);
+      }, this.options.signal);
     });
     if (approved) this.options.undoSteps?.push({ path: destination, source });
     return this.finishMutation("move", [source, destination], approved,
       { source: this.relativePath(source), destination: this.relativePath(destination) });
-  }
-
-  private async moveUnscoped(arguments_: ToolArguments, source: string, destination: string, confirm: () => Promise<boolean>): Promise<boolean> {
-    if (source === this.root || !existsSync(source)) throw new Error(`Source does not exist: ${source}`);
-    // Moving a parent of the grant store would also move the authority for future tasks.
-    if (existsSync(join(dataHome(), BOT_PERMISSIONS_DIR))) {
-      const grants = realpathSync(join(dataHome(), BOT_PERMISSIONS_DIR));
-      const fromSource = relative(source, grants);
-      if (fromSource !== ".." && !fromSource.startsWith(`..${sep}`) && !isAbsolute(fromSource)) {
-        throw new Error("Moving a directory containing bot folder permissions is blocked.");
-      }
-    }
-    if (existsSync(destination)) throw new Error(`Destination already exists: ${destination}`);
-    if (!existsSync(dirname(destination)) || !statSync(dirname(destination)).isDirectory()) {
-      throw new Error("Destination parent directory does not exist.");
-    }
-    if (lstatSync(source).isDirectory()) {
-      const fromSource = relative(source, destination);
-      if (fromSource === "" || (!fromSource.startsWith(`..${sep}`) && fromSource !== ".." && !isAbsolute(fromSource))) {
-        throw new Error("Cannot move a directory into itself.");
-      }
-    }
-    if (!await confirm()) return false;
-    if (this.resolveInput(arguments_.source) !== source || this.resolveInput(arguments_.destination) !== destination
-      || this.resolveInput(source) !== source || this.resolveInput(destination) !== destination) {
-      throw new Error("Move paths changed during approval. Request approval again.");
-    }
-    renameSync(source, destination);
-    return true;
   }
 
   /** Call before a tool with hooks, and the result after them: undo then recognizes a file that a hook reformatted. */
@@ -705,7 +601,7 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
     return async () => {
       for (const step of steps.slice(start)) {
         if (step.content === undefined) continue;
-        try { step.content = await this.options.scopedFolder?.read(this.scopedPath(step.path)) ?? readText(step.path); } catch { /* undo() will report that the file changed. */ }
+        try { step.content = await this.folder().read(this.scopedPath(step.path)); } catch { /* undo() will report that the file changed. */ }
       }
     };
   }
@@ -731,31 +627,15 @@ export class LocalWorkspace<Scope extends ScopedFolderIO | undefined = undefined
   }
 
   private async undoStep({ path, source, previous, content }: UndoStep): Promise<void> {
-    const folder = this.options.scopedFolder;
-    if (folder) {
-      this.assertAccess();
-      // The desktop worker checks the grant and the path, and refuses a path that now leads elsewhere.
-      const [name, origin] = [this.scopedPath(path), source && this.scopedPath(source)];
-      const undone = origin ? await folder.move(name, origin, async (from, to) => from === name && to === origin)
-        : content !== undefined && previous !== undefined
-          ? (await folder.write(name, previous, async (current, resolved) => resolved === name && current === content)).approved
-          : await folder.remove(name, content);
-      if (!undone) throw new Error("it changed after Ya wrote it");
-      return;
-    }
-    const check = (): void => this.assertSamePath(path, path);
-    check();
-    if (source) {
-      if (this.resolveInput(source) !== source || existsSync(source)) throw new Error("the original path is in use");
-      renameSync(path, source);
-    } else if (content === undefined) {
-      rmdirSync(path);
-    } else {
-      const unchanged = previous === undefined ? existsSync(path) && readText(path) === content
-        : (await writeText(path, previous, check, async (current) => current === content, linkSync)).approved;
-      if (!unchanged) throw new Error("it changed after Ya wrote it");
-      if (previous === undefined) rmSync(path);
-    }
+    this.assertAccess();
+    // The folder checks its access and the path, and a path that now leads elsewhere is refused.
+    const [folder, name] = [this.folder(), this.scopedPath(path)];
+    const same = (resolved: string, expected: string): boolean => resolve(this.root, resolved) === expected;
+    const undone = source ? await folder.move(name, this.scopedPath(source), async (from, to) => same(from, path) && same(to, source))
+      : content !== undefined && previous !== undefined
+        ? (await folder.write(name, previous, async (current, resolved) => same(resolved, path) && current === content)).approved
+        : await folder.remove(name, content);
+    if (!undone) throw new Error("it changed after Ya wrote it");
   }
 }
 

@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectMcp, connectMcpServers } from "../src/mcp";
 import { loadMcpServers, mcpConfigPath } from "../src/mcp-config";
-import { toStoredOptions, validateExecutionOptions } from "../src/task-records";
+import { toStoredRecord, validateExecutionOptions, type StoredTaskRecord } from "../src/task-records";
 import { tempHome, type TempHome } from "./helpers";
 
 describe("task-scoped MCP clients", () => {
@@ -103,7 +103,7 @@ describe("task-scoped MCP clients", () => {
   });
 
   it("records server lists and still reads task records that name one server", () => {
-    const stored = toStoredOptions(validateExecutionOptions({ mcpServers: ["notes", "issues"] }));
+    const stored = toStoredRecord({ options: validateExecutionOptions({ mcpServers: ["notes", "issues"] }) } as StoredTaskRecord).options;
     expect(stored.mcp_servers).toEqual(["notes", "issues"]);
     expect(validateExecutionOptions(stored).mcpServers).toEqual(["notes", "issues"]);
     expect(validateExecutionOptions({ mcp_server: "notes" }).mcpServers).toEqual(["notes"]);

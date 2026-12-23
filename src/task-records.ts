@@ -8,8 +8,8 @@ import type { DeepSeekCredential } from "./credentials";
 import type { WebMode } from "./types";
 
 /*
- * Task record schema: the public camelCase shape, the persisted snake_case
- * shape, and the validation that converts between them. TaskStore (tasks.ts)
+ * Task record schema: the camelCase shape used in memory, its validation, and
+ * the snake_case shape of tasks.json. TaskStore (tasks.ts)
  * owns locking and file I/O; everything here is pure apart from
  * validateWorkspaceIdentity, which resolves a path on disk.
  */
@@ -58,40 +58,10 @@ export interface TaskRecord {
   error?: string;
 }
 
-export interface StoredTaskExecutionOptions {
-  mcp_servers?: string[];
-  model: ModelId;
-  thinking_enabled: boolean;
-  reasoning_effort: ReasoningEffort;
-  web_mode: WebMode;
-  local: boolean;
-  commands_enabled: boolean;
-  stream: boolean;
-  image_count: number;
-  history_length: number;
-}
-
-export interface StoredTaskRecord {
-  schema_version: number;
-  id: string;
-  objective: string;
-  session_id?: string;
-  workspace?: string;
-  options: StoredTaskExecutionOptions;
-  status: TaskStatus;
-  revision: number;
-  created_at: string;
-  updated_at: string;
-  ended_at?: string;
-  completed_at?: string;
-  error?: string;
-  runtime_id?: string;
-  runtime_pid?: number;
-}
-
-export interface StoredTaskStore {
-  version: number;
-  tasks: StoredTaskRecord[];
+/** A record with the process that runs it. Only the store sees that. */
+export interface StoredTaskRecord extends TaskRecord {
+  runtimeId?: string;
+  runtimePid?: number;
 }
 
 export function validateWorkspaceIdentity(value: string): string {
@@ -214,19 +184,13 @@ export function validateExecutionOptions(
   };
 }
 
-export function toStoredOptions(options: TaskExecutionOptions): StoredTaskExecutionOptions {
-  return {
-    model: options.model,
-    thinking_enabled: options.thinkingEnabled,
-    reasoning_effort: options.reasoningEffort,
-    web_mode: options.webMode,
-    local: options.local,
-    ...(options.mcpServers?.length ? { mcp_servers: [...options.mcpServers] } : {}),
-    commands_enabled: options.commandsEnabled,
-    stream: options.stream,
-    image_count: options.imageCount,
-    history_length: options.historyLength,
-  };
+function snakeKeys(value: object): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key.replace(/[A-Z]/gu, (letter) => `_${letter.toLowerCase()}`), child]));
+}
+
+/** The shape of a record in tasks.json. */
+export function toStoredRecord(record: StoredTaskRecord): Record<string, unknown> & { options: Record<string, unknown> } {
+  return { schema_version: TASK_STORE_VERSION, ...snakeKeys(record), options: snakeKeys(record.options) };
 }
 
 export function parseStoredRecord(raw: unknown): StoredTaskRecord {
@@ -264,53 +228,27 @@ export function parseStoredRecord(raw: unknown): StoredTaskRecord {
   const normalizedRuntimeId = runtimeId === undefined ? undefined : assertNonEmptyString(runtimeId, "Invalid task runtime_id.");
   const runtimePid = raw.runtime_pid === undefined ? undefined : assertIntRange(raw.runtime_pid, 1, 0x7fffffff, "Invalid task runtime_pid.");
   return {
-    schema_version: TASK_STORE_VERSION,
     id,
     objective,
-    ...(sessionId ? { session_id: sessionId } : {}),
+    ...(sessionId ? { sessionId } : {}),
     ...(workspace ? { workspace } : {}),
-    options: toStoredOptions(options),
+    options,
     status,
     revision,
-    created_at: createdAt,
-    updated_at: updatedAt,
-    ...(endedAt ? { ended_at: endedAt } : {}),
-    ...(completedAt ? { completed_at: completedAt } : {}),
+    createdAt,
+    updatedAt,
+    ...(endedAt ? { endedAt } : {}),
+    ...(completedAt ? { completedAt } : {}),
     ...(raw.error !== undefined ? { error: raw.error } : {}),
-    ...(normalizedRuntimeId ? { runtime_id: normalizedRuntimeId } : {}),
-    ...(runtimePid !== undefined ? { runtime_pid: runtimePid } : {}),
+    ...(normalizedRuntimeId ? { runtimeId: normalizedRuntimeId } : {}),
+    ...(runtimePid !== undefined ? { runtimePid } : {}),
   };
 }
 
-export function toPublicRecord(stored: StoredTaskRecord, isRunning: boolean): TaskRecord {
-  const status: TaskStatus = stored.status === "running" && !isRunning ? "interrupted" : stored.status;
-  const endedAt = stored.ended_at ?? (status !== "running" ? stored.updated_at : undefined);
-  const o = stored.options;
-  return {
-    id: stored.id,
-    objective: stored.objective,
-    ...(stored.session_id ? { sessionId: stored.session_id } : {}),
-    ...(stored.workspace ? { workspace: stored.workspace } : {}),
-    options: {
-      model: o.model,
-      thinkingEnabled: o.thinking_enabled,
-      reasoningEffort: o.reasoning_effort,
-      webMode: o.web_mode,
-      local: o.local,
-      ...(o.mcp_servers?.length ? { mcpServers: [...o.mcp_servers] } : {}),
-      commandsEnabled: o.commands_enabled,
-      stream: o.stream,
-      imageCount: o.image_count,
-      historyLength: o.history_length,
-    },
-    status,
-    revision: stored.revision,
-    createdAt: stored.created_at,
-    updatedAt: stored.updated_at,
-    ...(endedAt ? { endedAt } : {}),
-    ...(stored.completed_at ? { completedAt: stored.completed_at } : {}),
-    ...(stored.error !== undefined ? { error: stored.error } : {}),
-  };
+export function toPublicRecord({ runtimeId: _id, runtimePid: _pid, ...record }: StoredTaskRecord, isRunning: boolean): TaskRecord {
+  const status: TaskStatus = record.status === "running" && !isRunning ? "interrupted" : record.status;
+  const endedAt = record.endedAt ?? (status !== "running" ? record.updatedAt : undefined);
+  return { ...record, status, ...(endedAt ? { endedAt } : {}) };
 }
 
 export function nextTimestamp(now: () => Date, minimumIso?: string): string {

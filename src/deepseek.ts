@@ -309,16 +309,18 @@ export class DeepSeekClient {
   ): Promise<ModelReply> {
     config.validate();
     const payload = this.payload(messages, config, maxTokens, tools, false);
-    return this.withRetry(() => this.request(payload, async (response, signal) => {
-      const text = await readNetwork(() => abortable(response.text(), signal));
-      let body: unknown;
-      try {
-        body = JSON.parse(text) as unknown;
-      } catch (error) {
-        throw new NetworkError("DeepSeek API returned invalid JSON.", undefined, undefined, { cause: error });
-      }
-      return typeof this.apiKey === "string" ? replyFromBody(body) : messagesReply(body);
-    }));
+    return this.withRetry(() => this.request(payload, (response, signal) => this.wholeReply(response, signal)));
+  }
+
+  private async wholeReply(response: Response, signal: AbortSignal): Promise<ModelReply> {
+    const text = await readNetwork(() => abortable(response.text(), signal));
+    let body: unknown;
+    try {
+      body = JSON.parse(text) as unknown;
+    } catch (error) {
+      throw new NetworkError("DeepSeek API returned invalid JSON.", undefined, undefined, { cause: error });
+    }
+    return typeof this.apiKey === "string" ? replyFromBody(body) : messagesReply(body);
   }
 
   async completeStream(
@@ -353,33 +355,27 @@ export class DeepSeekClient {
       };
       // Some proxies ignore stream: true; accept their complete JSON body.
       if (/\bjson\b/iu.test(response.headers.get("Content-Type") ?? "")) {
-        const text = await readNetwork(() => abortable(response.text(), signal));
-        let body: unknown;
-        try {
-          body = JSON.parse(text) as unknown;
-        } catch (error) {
-          throw new NetworkError("DeepSeek API returned invalid JSON.", undefined, undefined, { cause: error });
-        }
-        const reply = account ? messagesReply(body) : replyFromBody(body);
+        const reply = await this.wholeReply(response, signal);
         emit(reply.content);
         return reply;
       }
-      const content: string[] = [];
-      const reasoning: string[] = [];
+      // Both streams are put together to the body that the API returns without streaming.
+      let content = "";
+      let reasoning = "";
       const usage: TokenUsage = {};
       const accountBlocks: Record<string, unknown>[] = [];
       const accountInputs = new Map<number, string>();
-      const calls: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }> = [];
-      let receivedFinishReason = false;
-      let truncated = false;
-      const text = (value: string): void => {
-        if (!value) return;
-        content.push(value);
+      const calls: ToolCall[] = [];
+      let finishReason = "";
+      const text = (value: unknown): void => {
+        if (typeof value !== "string") return;
+        content += value;
         emit(value);
       };
-      const reason = (value: string): void => {
-        reasoning.push(value);
-        if (value) onReasoning?.(value);
+      const reason = (value: unknown): void => {
+        if (typeof value !== "string" || !value) return;
+        reasoning += value;
+        onReasoning?.(value);
       };
       const done = await readServerSentEvents(response, (data) => {
         if (data === "[DONE]") return true;
@@ -400,7 +396,7 @@ export class DeepSeekClient {
           }
           if (chunk.type === "message_start" && isRecord(chunk.message) && isRecord(chunk.message.usage)) Object.assign(usage, chunk.message.usage);
           if (isRecord(chunk.usage)) Object.assign(usage, chunk.usage);
-          if (chunk.type === "message_delta" && isRecord(chunk.delta) && chunk.delta.stop_reason === "max_tokens") truncated = true;
+          if (chunk.type === "message_delta" && isRecord(chunk.delta) && typeof chunk.delta.stop_reason === "string") finishReason = chunk.delta.stop_reason;
           if (chunk.type === "content_block_start") {
             if (chunk.index !== accountBlocks.length || !isRecord(chunk.content_block)) throw new DeepSeekError("Invalid DeepSeek account stream block.");
             const block = chunk.content_block;
@@ -411,8 +407,8 @@ export class DeepSeekClient {
               throw new DeepSeekError("Invalid DeepSeek account tool call.");
             }
             accountBlocks.push({ ...block });
-            if (typeof block.text === "string") text(block.text);
-            if (typeof block.thinking === "string") reason(block.thinking);
+            text(block.text);
+            reason(block.thinking);
           }
           if (chunk.type === "content_block_delta" && isRecord(chunk.delta)) {
             const index = chunk.index as number;
@@ -423,8 +419,8 @@ export class DeepSeekClient {
               if (typeof delta === "string") block[key] = String(block[key] ?? "") + delta;
             }
             if (typeof chunk.delta.partial_json === "string") accountInputs.set(index, (accountInputs.get(index) ?? "") + chunk.delta.partial_json);
-            if (typeof chunk.delta.text === "string") text(chunk.delta.text);
-            if (typeof chunk.delta.thinking === "string") reason(chunk.delta.thinking);
+            text(chunk.delta.text);
+            reason(chunk.delta.thinking);
           }
           return chunk.type === "message_stop";
         }
@@ -432,8 +428,8 @@ export class DeepSeekClient {
         const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
         const first = isRecord(choices[0]) ? choices[0] : undefined;
         const delta = first && isRecord(first.delta) ? first.delta : undefined;
-        if (delta && typeof delta.reasoning_content === "string") reason(delta.reasoning_content);
-        if (delta && typeof delta.content === "string") text(delta.content);
+        reason(delta?.reasoning_content);
+        text(delta?.content);
         for (const part of delta && Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
           if (!isRecord(part)) continue;
           const index = typeof part.index === "number" ? part.index : calls.length;
@@ -443,53 +439,33 @@ export class DeepSeekClient {
           if (typeof fn.name === "string") call.function.name += fn.name;
           if (typeof fn.arguments === "string") call.function.arguments += fn.arguments;
         }
-        const finishReason = typeof first?.finish_reason === "string" ? first.finish_reason.trim() : "";
+        // The API can send usage in a separate chunk after the final choice.
+        if (typeof first?.finish_reason === "string") finishReason = first.finish_reason.trim() || finishReason;
         if (interruptedFinishReason(finishReason)) {
           throw new DeepSeekError(`DeepSeek API stream interrupted: ${finishReason}.`);
         }
-        if (finishReason === "length") truncated = true;
-        // The API can send usage in a separate chunk after the final choice.
-        if (finishReason) receivedFinishReason = true;
         return false;
       }, signal, onActivity);
-      if (!done && !receivedFinishReason) {
+      if (!done && (account || !finishReason)) {
         throw new NetworkError(`DeepSeek ${account ? "account" : "API"} stream ended before completion.`);
       }
-      const joinedContent = content.join("");
-      const joinedReasoning = reasoning.join("");
-      let toolCalls: ToolCall[] = calls.filter(Boolean);
-      if (account) {
-        toolCalls = [];
-        for (const [index, block] of accountBlocks.entries()) {
-          if (block.type !== "tool_use") continue;
-          const raw = accountInputs.get(index);
-          let input: unknown = isRecord(block.input) ? block.input : {};
-          // A max_tokens stop leaves partial JSON; the tool loop discards those calls.
-          if (raw?.trim() && !truncated) {
-            try {
-              input = JSON.parse(raw) as unknown;
-            } catch {
-              throw new DeepSeekError("Invalid DeepSeek account tool call.");
-            }
-          }
-          if (!isRecord(input)) throw new DeepSeekError("Invalid DeepSeek account tool call.");
-          block.input = input;
-          toolCalls.push({ id: block.id as string, type: "function", function: { name: block.name as string, arguments: JSON.stringify(input) } });
-        }
+      if (!account) {
+        return replyFromBody({ usage, choices: [{ finish_reason: finishReason, message: {
+          role: "assistant", content,
+          ...(reasoning ? { reasoning_content: reasoning } : {}),
+          ...(calls.length ? { tool_calls: calls.filter(Boolean) } : {}),
+        } }] });
       }
-      return {
-        content: joinedContent,
-        ...(joinedReasoning ? { reasoningContent: joinedReasoning } : {}),
-        toolCalls,
-        usage,
-        assistantMessage: {
-          role: "assistant", content: joinedContent,
-          ...(account ? { account_content: accountBlocks } : {}),
-          ...(joinedReasoning ? { reasoning_content: joinedReasoning } : {}),
-          ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
-        },
-        ...(truncated ? { truncated: true } : {}),
-      };
+      for (const [index, block] of accountBlocks.entries()) {
+        if (block.type !== "tool_use") continue;
+        const raw = accountInputs.get(index);
+        if (!isRecord(block.input)) block.input = {};
+        // A max_tokens stop leaves partial JSON; the tool loop discards those calls.
+        if (!raw?.trim() || finishReason === "max_tokens") continue;
+        try { block.input = JSON.parse(raw) as unknown; } catch { block.input = undefined; }
+        if (!isRecord(block.input)) throw new DeepSeekError("Invalid DeepSeek account tool call.");
+      }
+      return messagesReply({ content: accountBlocks, usage, stop_reason: finishReason });
     }));
   }
 

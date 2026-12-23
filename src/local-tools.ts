@@ -48,13 +48,14 @@ export interface EditResult {
 
 export type ConfirmEdit = (previous: string, content: string, count: number, path: string) => Promise<boolean>;
 
+/** File operations on paths relative to the workspace. Those that change something ask `confirm` first, with the path they really use. */
 export interface ScopedFolderIO {
-  list(directory: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string>;
-  read(file: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string>;
+  list(directory: string, signal?: AbortSignal, onResolved?: (path: string) => void): string | Promise<string>;
+  read(file: string, signal?: AbortSignal, onResolved?: (path: string) => void): string | Promise<string>;
   /** Returns the image as a data URL. */
-  image(file: string, signal?: AbortSignal, onResolved?: (path: string) => void): Promise<string>;
-  search(directory: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void, regex?: boolean, glob?: string, context?: number): Promise<string>;
-  write(file: string, content: string, confirm: (previous: string | undefined, path: string) => Promise<boolean>, signal?: AbortSignal): Promise<{ approved: boolean; previous?: string }>;
+  image(file: string, signal?: AbortSignal, onResolved?: (path: string) => void): string | Promise<string>;
+  search(directory: string, query: string, signal?: AbortSignal, onResolved?: (path: string) => void, regex?: boolean, glob?: string, context?: number): string | Promise<string>;
+  write(file: string, content: string, confirm: (previous: string | undefined, path: string, newFolder?: string) => Promise<boolean>, signal?: AbortSignal): Promise<{ approved: boolean; previous?: string; cleanupWarning?: string }>;
   mkdir(path: string, confirm: (path: string) => Promise<boolean>, signal?: AbortSignal): Promise<boolean>;
   edit(path: string, revision: string, edits: unknown, confirm: ConfirmEdit, signal?: AbortSignal): Promise<EditResult>;
   move(source: string, destination: string, confirm: (source: string, destination: string) => Promise<boolean>, signal?: AbortSignal): Promise<boolean>;
@@ -75,7 +76,6 @@ export interface LocalWorkspaceOptions<Scope extends ScopedFolderIO | undefined 
   scopedFolder?: Scope;
   assertAccess?: () => void;
   assertPreviewAccess?: () => void;
-  searchFolder?: (relativeDirectory: string, query: string, regex: boolean, glob?: string, context?: number) => string;
   commandsEnabled?: boolean;
   /** Offers only the tools that list, read and search. */
   readOnly?: boolean;

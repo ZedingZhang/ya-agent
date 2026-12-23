@@ -190,6 +190,7 @@ src/
   messages.ts              账号登录使用的 DeepSeek Messages API 适配
   images.ts                经校验的视觉来源与内容块
   local.ts                 目录范围内的本地文件工具与审计日志
+  workspace-files.ts       CLI 的文件操作，对应桌面端的 folder-io.ts
   edits.ts                 带版本校验的精确文本替换引擎
   publish-edit.ts          保留权限与所有者的原子替换发布
   file-diff.ts             统一 diff 生成与预览截断
