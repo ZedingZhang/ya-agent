@@ -22,11 +22,12 @@ ya ask -c "Shorten them to five bullets"
 ya                       # interactive; the same as: ya chat --local --exec
 ```
 
-- Each `ya ask` that reaches an answer, or stops after the model has started working, saves its turn as the conversation for the current directory (the `--workspace` root with `--local`). Without `-c/--continue`, a new conversation replaces the previous one. With it, earlier turns are sent as history.
-- `ya chat` takes the same options as `ya ask` and needs an interactive terminal. Every message runs as one `ya ask --continue` turn, so local tools, approvals, web, MCP and subagents work the same way. Ctrl+C cancels the running turn; at the message prompt it quits. `ya chat -c` resumes the saved conversation. The post-answer memory feedback prompt is skipped in chat.
-- Within one `ya chat` session, later turns also see earlier tool calls and their results, including those of a turn that failed or that you cancelled with Ctrl+C, so “continue” picks up where it stopped. This record stays in memory. When it gets too long, the model [replaces it with a summary](#long-conversations).
-- The saved file holds only the text of your messages and Ya’s answers, not tool output or images. `ya ask -c` and the first turn of `ya chat -c` start from that text, compacted to about 32 KiB as for desktop bots. The file keeps at most the last 200 turns.
-- Conversations are stored as `<YA_HOME>/cli-conversations/<hash of the directory>.json` with owner-only permissions. `/new` in `ya chat` deletes the current one; delete the folder to remove all of them.
+- Each `ya ask` that reaches an answer, or stops after the model has started working, saves its turn in a session for the current directory (the `--workspace` root with `--local`). Without `-c/--continue`, it starts a new session. With it, it goes on with the session used last in that directory.
+- `ya chat` takes the same options as `ya ask` and needs an interactive terminal. Every message runs as one `ya ask --continue` turn, so local tools, approvals, web, MCP and subagents work the same way. Ctrl+C cancels the running turn; at the message prompt it quits. `ya chat -c` resumes the last session. The post-answer memory feedback prompt is skipped in chat.
+- Later turns also see earlier tool calls and their results, including those of a turn that failed or that you cancelled with Ctrl+C, so “continue” picks up where it stopped, also after a restart. When the conversation gets too long, the model [replaces it with a summary](#long-conversations).
+- Each session is an append-only JSONL file, `<YA_HOME>/cli-conversations/<hash of the directory>.<id>.jsonl`, with one line for each turn and owner-only permissions. **It contains what the tools returned, such as file contents and command output.** Your DeepSeek credential and bearer tokens are redacted; other secrets that a command prints are not. Images are not saved, and Ya’s own file tools cannot open these files.
+- `/new` in `ya chat` starts a new session and keeps the old one. Sessions stay until you delete them with [`ya history clear`](#local-history).
+- Conversations from Ya 0.8.0 and earlier can still be continued. They hold only the text of your messages and Ya’s answers.
 
 - `/undo` in `ya chat` takes back the file changes of the last turn that made any, and tells the model; repeat it to go further back. It restores edited files, removes files and folders Ya created, and moves files back. Anything that changed after Ya wrote it is left alone and reported. Changes made by shell commands or MCP tools are not undone, and the record ends with the session.
 - `/plan` in `ya chat --local` turns [plan mode](#plan-mode) on or off.
@@ -56,7 +57,7 @@ ya ask --format markdown "Create a concise table" > answer.md
 ya ask --format json "Create a concise table" > answer.json
 ```
 
-- `--format json` (`ya ask` only) prints one object with `content`, `usage`, `taskId` and, with `--exec`, `commands`. Progress, diffs and errors go to `stderr`, and nothing is streamed. If the task fails, `stdout` stays empty and the exit code is not 0.
+- `--format json` (`ya ask` only) prints one object with `content`, `usage` and, with `--exec`, `commands`. Progress, diffs and errors go to `stderr`, and nothing is streamed. If the task fails, `stdout` stays empty and the exit code is not 0.
 - After each answer, `stderr` shows the task's token usage, including subagents and the share of input read from DeepSeek's cache.
 
 - When Markdown output is redirected, the result banner goes to `stderr`.
@@ -201,7 +202,7 @@ Run the tests first. Fix the code, not the tests, and report what you changed.
 - Its changes and commands need the same approvals as the main agent's, and `/undo` covers its file changes. Subagents that can change something run one at a time, each for as many tool rounds as a coding task.
 - Names follow the rules for skills, and a file holds up to 32 KiB. Ya reads up to 32 from each folder.
 
-Subagents replace Tree of Agents: `--toa`, `--toa-workers`, `--toa-token-budget`, `--toa-timeout` and the `ya ask --yes` flag no longer exist. Saved settings and task records that contain Tree of Agents fields still load.
+Subagents replace Tree of Agents: `--toa`, `--toa-workers`, `--toa-token-budget`, `--toa-timeout` and the `ya ask --yes` flag no longer exist. Saved settings that contain Tree of Agents fields still load.
 
 ## Local workspace tools (`--local`)
 
@@ -350,17 +351,17 @@ python -m pip install octop-memory==1.0.4
 - On Windows, the memory adapter resolves interpreter names from absolute directories in `PATH` and launches the resulting full path. It starts Python with `-E -P` to exclude the working directory from its default import path and ignore inherited `PYTHON*` settings (`PYTHONPATH`, `PYTHONHOME`). Install `octop-memory` into the selected interpreter's environment or its standard user site-packages directory.
 - **Migration and concurrency:** on first access, Ya imports legacy `memory.json` transactionally, preserving card IDs, kinds, evidence, statuses, creation times, and versions. A database marker makes migration resumable after failure and prevents repeated imports after success; the original `memory.json` remains as a backup (including records later pruned from SQLite). Concurrent processes serialize Octop schema initialization with `memory.init.lock` beside the database; the OS releases the lock when the initializer closes the file or exits. After migration, listing and recalling cards read Ya’s review metadata without rewriting it.
 
-## Durable task history
+## Local history
 
-The shared service persists task identity and lifecycle records (`running`, `completed`, `failed`, `cancelled`, `interrupted`) locally across CLI and GUI processes using cross-process file locking (`task-store-lock.ts`) and automatic secret redaction before persisting metadata.
-
-Use `ya history clear` to clean up finished CLI and desktop task records. Choose `audit` to clean up individual actions across active and archived logs. Bot conversation transcripts, saved diffs and command output can be managed in desktop **Settings → Storage management**.
+Use `ya history clear` to delete saved CLI sessions, which include tool output. Choose `audit` to clean up individual actions across active and archived logs. Desktop bot conversations, saved diffs and command output are managed in desktop **Settings → Storage management**, which can delete CLI sessions too.
 
 ```sh
-ya history clear --dry-run                                 # Preview tasks older than 30 days (default)
-ya history clear tasks --older-than 90                     # Confirm in an interactive terminal
+ya history clear --dry-run                                 # Preview sessions last used over 30 days ago (default)
+ya history clear sessions --older-than 90                  # Confirm in an interactive terminal
 ya history clear audit --from 2026-11-01 --to 2026-11-07   # Include both local calendar dates
 ya history clear audit --undated --dry-run                 # Preview records with unknown dates
 ```
 
-Use either date bound on its own for an open-ended range, or use the same date twice to select a single day. Task dates refer to when the task started. Audit dates refer to when the action occurred. `--all` selects every eligible record in the chosen category, including undated records. The command displays the matching count and estimated bytes before prompting. Use `--yes` for non-interactive deletion.
+Use either date bound on its own for an open-ended range, or use the same date twice to select a single day. Session dates refer to the last turn, and a session is deleted as a whole. Audit dates refer to when the action occurred. `--all` selects every eligible record in the chosen category, including undated records. The command displays the matching count and estimated bytes before prompting. Use `--yes` for non-interactive deletion.
+
+Ya 0.8.0 and earlier also kept task records in `<YA_HOME>/tasks.json`. Ya no longer writes them, and only the desktop reads the file, to date conversation turns from before turns had dates. You can delete it.

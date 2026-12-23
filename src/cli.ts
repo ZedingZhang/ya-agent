@@ -10,7 +10,7 @@ import { discoverSkills } from "./skills";
 import { escapeTerminalControls } from "./terminal";
 import { loadMcpServers, mcpConfigPath } from "./mcp-config";
 import { DeepSeekError } from "./deepseek";
-import type { StoredHistoryKind } from "./history";
+import { STORED_HISTORY_KINDS, type StoredHistoryKind } from "./history";
 import { VERSION } from "./version";
 import {
   auditClear,
@@ -138,10 +138,10 @@ export function createProgram(io: CliIo, runtime: CliRuntime): Command {
     .option("--yes", "Confirm deletion without an interactive prompt", false)
     .action(async (options: { includeCandidates: boolean; yes: boolean }) => memoryPrune(options.includeCandidates, options.yes, io));
 
-  const history = program.command("history").description("Manage local task and action audit history");
+  const history = program.command("history").description("Manage saved sessions and action audit history");
   history.command("clear")
     .description("Preview and delete history by local calendar date")
-    .addArgument(new Argument("[kind]", "History category").choices(["tasks", "audit"]).default("tasks"))
+    .addArgument(new Argument("[kind]", "History category").choices(STORED_HISTORY_KINDS).default("sessions"))
     .option("--from <YYYY-MM-DD>", "First local date to include")
     .option("--to <YYYY-MM-DD>", "Last local date to include")
     .addOption(new Option("--older-than <days>", "Select records before the day this many days ago").default("30").conflicts(["from", "to"]))

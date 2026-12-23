@@ -15,10 +15,7 @@ import {
   selectRelevantCardsAsync, setStatus, type MemoryCard, type MemoryKind, type MemoryMatch,
 } from "../memory";
 import type { RunResult } from "../orchestrator";
-import {
-  getTask, listTasks, reconcileInterruptedTasks, runTask,
-  type ListTasksOptions, type RunTaskOptions, type TaskRecord,
-} from "../service";
+import { runTask, type RunTaskOptions } from "../service";
 import type { TodoItem } from "../todos";
 import type { BotProfile, ChatMessage, ConversationMessage, SubagentProgress, UserImageContentPart, WebMode } from "../types";
 import { FolderAccessChangedError, FolderGrants, type FolderGrant } from "./folder-grants";
@@ -128,7 +125,6 @@ export class GuiController {
     this.language = preferences.language;
     this.stream = preferences.stream;
     this.taskRunner = taskRunner;
-    reconcileInterruptedTasks();
   }
 
   private persistPreferences(): void {
@@ -252,7 +248,6 @@ export class GuiController {
     const apiKey = this.apiKey();
     if (!apiKey) throw new Error("Sign in to DeepSeek or add an API key in Settings.");
     return this.taskRunner(apiKey, options.task, this.config, {
-      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
       botProfile: options.botProfile,
       history: options.history,
       recentTurns: options.recentTurns,
@@ -275,14 +270,6 @@ export class GuiController {
       images,
       signal: callbacks.signal,
     });
-  }
-
-  task(id: string): TaskRecord | undefined {
-    return getTask(id);
-  }
-
-  tasks(options?: ListTasksOptions): TaskRecord[] {
-    return listTasks(options);
   }
 
   cards(): Promise<MemoryCard[]> {

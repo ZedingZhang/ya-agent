@@ -27,7 +27,7 @@ const SETTING_SPECS: Array<[id: string, tab: SettingsTab, target: string | undef
   ["setting.account", "providers", "account", "deepseekAccount", "deepseek platform account oauth login sign in out 开放平台 账号 登录 退出"],
   ["setting.api-key", "providers", "api-key", "apiKey", "api key secret token deepseek_api_key password 密钥"],
   ["setting.keychain", "providers", "keychain", "keychain", "macos keychain key storage persist restart 钥匙串 保存", true],
-  ["setting.storage-kind", "storage", "storage-kind", "storageCategory", "storage category chats conversations tasks audit logs 记录 类型 对话 任务 审计"],
+  ["setting.storage-kind", "storage", "storage-kind", "storageCategory", "storage category chats conversations terminal cli sessions audit logs 记录 类型 对话 终端 会话 审计"],
   ["setting.storage-period", "storage", "storage-period", "dateRange", "date range 30 90 days custom undated all delete cleanup 日期 范围 自定义 删除 清理"],
   ["setting.shortcuts", "shortcuts", "shortcut-open-settings", "shortcutOpenSettings", "shortcut open settings cmd ctrl comma 快捷键 打开 设置"],
   ["setting.version", "about", undefined, "about", "version copy license github docs issues 版本 复制 开源协议 文档"],

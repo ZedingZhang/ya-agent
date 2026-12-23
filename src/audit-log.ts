@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { dataHome } from "./config";
 import { atomicWriteFileSync } from "./fs-utils";
 import type { HistoryEntry } from "./history";
-import { withTaskStoreLock } from "./task-store-lock";
+import { withFileLock } from "./file-lock";
 
 export let AUDIT_LOG_MAX_BYTES = 1024 * 1024;
 export const MAX_AUDIT_ARCHIVES = 3;
@@ -69,12 +69,12 @@ function currentAuditLogFiles(): AuditLogFile[] {
 
 // One locked snapshot, so the paths and byte total shown to the user describe the same files.
 export function auditLogSnapshot(): AuditLogFile[] {
-  return withTaskStoreLock(auditLogPath(), currentAuditLogFiles);
+  return withFileLock(auditLogPath(), currentAuditLogFiles);
 }
 
 // With a previewed snapshot, nothing is deleted unless the current files still match it exactly.
 export function clearAuditLogs(previewed?: readonly AuditLogFile[]): string[] {
-  return withTaskStoreLock(auditLogPath(), () => {
+  return withFileLock(auditLogPath(), () => {
     const current = currentAuditLogFiles();
     if (previewed) {
       const matches = current.length === previewed.length
@@ -101,7 +101,7 @@ function* auditLines(path: string) {
 }
 
 export function auditHistoryEntries(): HistoryEntry[] {
-  return withTaskStoreLock(auditLogPath(), () => {
+  return withFileLock(auditLogPath(), () => {
     const entries: HistoryEntry[] = [];
     for (const path of auditLogFiles()) {
       for (const { line, id } of auditLines(path)) {
@@ -119,7 +119,7 @@ export function auditHistoryEntries(): HistoryEntry[] {
 
 export function deleteAuditHistory(ids: readonly string[]): number {
   const selected = new Set(ids);
-  return withTaskStoreLock(auditLogPath(), () => {
+  return withFileLock(auditLogPath(), () => {
     let removed = 0;
     for (const path of auditLogFiles()) {
       const kept: Buffer[] = [];
@@ -163,7 +163,7 @@ function rotateAuditLogs(): void {
 export function appendAuditRecord(record: Record<string, unknown>): void {
   const encoded = Buffer.from(`${JSON.stringify(record)}\n`, "utf8");
   const active = auditLogPath();
-  withTaskStoreLock(active, () => {
+  withFileLock(active, () => {
     if (existsSync(active) && statSync(active).size + encoded.byteLength > AUDIT_LOG_MAX_BYTES) rotateAuditLogs();
     appendFileSync(active, encoded);
   });

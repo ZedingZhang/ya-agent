@@ -18,7 +18,7 @@ On first launch after upgrading, Ya imports the previous desktop history in one 
 
 ### Manage local history
 
-In **Settings → Storage**, choose **Bot conversations**, **Task records (desktop and CLI)**, or **Action audit logs**. Select records older than 30 or 90 days, or enter a custom range. Both dates are included in your local time zone. To clean up one day, use the same start and end date.
+In **Settings → Storage**, choose **Bot conversations**, **Terminal conversations (CLI)**, or **Action audit logs**. Select records older than 30 or 90 days, or enter a custom range. Both dates are included in your local time zone. To clean up one day, use the same start and end date.
 
 Review the matching count and estimated size, then choose **Delete selected records…** and confirm. Deleting a conversation turn also removes its saved diffs and command output. Older turns use their linked task's date when available. Choose **Unknown date** to review the count and size of records that lack a date.
 

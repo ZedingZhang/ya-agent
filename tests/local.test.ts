@@ -301,7 +301,7 @@ describe("local workspace", () => {
     expect(readdirSync(root)).toEqual(["notes.txt"]);
   });
 
-  it.each([".env", ".env.local", "credentials.json", "mcp.json", "id_rsa", "client.key", ".git/config", ".git-credentials", ".NETRC", ".NpmRc"])(
+  it.each([".env", ".env.local", "credentials.json", "mcp.json", "id_rsa", "client.key", ".git/config", ".git-credentials", ".NETRC", ".NpmRc", "cli-conversations/a.jsonl"])(
     "blocks creating or replacing sensitive file %s before approval", async (path) => {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       await expect(workspace.write({ path, content: "synthetic-new-value" })).rejects.toThrow(/sensitive/u);

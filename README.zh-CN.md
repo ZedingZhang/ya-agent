@@ -24,7 +24,7 @@ Ya（丫丫）是一个面向 DeepSeek 的桌面端与 CLI Agent，**用长期�
 - **MCP 工具** 支持每个任务同时连接最多 8 个本地或远程服务。桌面端在「任务选项」勾选服务，CLI 可重复使用 `ya ask --mcp <服务名>`。调用前会展示工具名和参数供确认。[配置与用法](docs/cli-and-tools.md#mcp-tools)
 - **指令文件：** `~/.ya/AGENTS.md` 对所有任务生效；工作区任务还会读取工作区根目录和所涉及子目录中的 `AGENTS.md` 与 `CLAUDE.md`。[详细说明](docs/cli-and-tools.md#instruction-files)
 - **长对话：** 上下文过长时，模型会先写一份总结，再接着往下做。[详细说明](docs/cli-and-tools.md#long-conversations)
-- **桌面端与 CLI 共用底层**：两端共享配置、认证、长期记忆与跨进程任务记录；Electron 渲染进程没有 Node.js 或直接文件访问权限，仅通过窄化 preload IPC 桥接与主进程通信。
+- **桌面端与 CLI 共用底层**：两端共享配置、认证、长期记忆；Electron 渲染进程没有 Node.js 或直接文件访问权限，仅通过窄化 preload IPC 桥接与主进程通信。
 
 ## 快速开始
 
@@ -119,7 +119,7 @@ ya memory review
 ya memory approve CARD_ID
 ya auth-status deepseek
 ya audit clear
-ya history clear tasks --older-than 30 --dry-run  # 预览 30 天以前的已结束任务
+ya history clear sessions --older-than 30 --dry-run  # 预览 30 天以上未使用的终端会话
 ```
 
 ### 模型列表
@@ -200,9 +200,8 @@ src/
   orchestrator.ts          Agent 循环、子代理、网页检索与本地工具编排
   tokens.ts                Token 用量汇总
   cancellation.ts          共享 AbortSignal 取消传播辅助函数
-  tasks.ts                 跨进程持久化任务身份与生命周期存储
-  task-records.ts          任务记录结构、校验与密钥脱敏
-  task-store-lock.ts       任务存储跨进程文件锁
+  sessions.ts              CLI 会话的只追加日志与密钥脱敏
+  file-lock.ts             审计日志的跨进程文件锁
   service.ts               CLI/GUI 共享任务服务
   terminal.ts              安全终端 Markdown 渲染器
   web.ts                   网页检索工具与结果解析

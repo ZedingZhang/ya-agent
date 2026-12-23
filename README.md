@@ -24,7 +24,7 @@ Work directly with the default **Ya** bot or create named bots for ongoing proje
 - **Long conversations** continue from a summary the model writes when the context is full. [Details](docs/cli-and-tools.md#long-conversations)
 - **Agent skills** let desktop bots and the CLI reuse workflows from `SKILL.md` files. Start a request with `$skill-name` or let Ya choose from personal and authorized workspace skills. [Write and use a skill](docs/cli-and-tools.md#agent-skills)
 - **MCP tools** connect up to 8 local or remote servers for one task. Tick them in desktop Task options or repeat `ya ask --mcp <server>`. Each call shows the tool and arguments for approval. [Configuration and examples](docs/cli-and-tools.md#mcp-tools)
-- **Desktop app & CLI:** both interfaces share config, auth, memory, and cross-process task history; the Electron renderer has no direct Node.js or filesystem access and talks to the main process over a narrow preload bridge.
+- **Desktop app & CLI:** both interfaces share config, auth, and memory; the Electron renderer has no direct Node.js or filesystem access and talks to the main process over a narrow preload bridge.
 
 ## Quick start
 
@@ -119,7 +119,7 @@ ya memory review
 ya memory approve CARD_ID
 ya auth-status deepseek
 ya audit clear
-ya history clear tasks --older-than 30 --dry-run
+ya history clear sessions --older-than 30 --dry-run
 ```
 
 ### Models
@@ -200,9 +200,8 @@ src/
   orchestrator.ts          agent loop, subagents, web, and local orchestration
   tokens.ts                token usage totals
   cancellation.ts          shared AbortSignal propagation helpers
-  tasks.ts                 durable cross-process task identity and lifecycle store
-  task-records.ts          task record schema, validation, and secret redaction
-  task-store-lock.ts       cross-process file locking for task store
+  sessions.ts              append-only session logs of the CLI, with secret redaction
+  file-lock.ts             cross-process file locking for the audit log
   service.ts               shared CLI/GUI task service
   terminal.ts              safe terminal Markdown renderer
   web.ts                   web search tool and result parser

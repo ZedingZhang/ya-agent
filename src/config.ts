@@ -103,6 +103,8 @@ function readModel(value: unknown): ModelId {
 }
 
 export const BOT_PERMISSIONS_DIR = ".ya-bot-permissions";
+/** The saved CLI sessions, which hold tool output from every folder Ya worked in. */
+export const SESSIONS_DIR = "cli-conversations";
 
 export function dataHome(): string {
   const override = process.env.YA_HOME;

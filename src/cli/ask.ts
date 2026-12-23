@@ -1,10 +1,9 @@
 import { resolve } from "node:path";
-import { compactBotHistory } from "../bot-history";
 import type { UserQuestion } from "../ask-user";
 import { abortable } from "../cancellation";
 import type { BackgroundCommands, CommandEvent } from "../commands";
 import { assertImageInputSupported, loadConfig, ModelConfig, modelId } from "../config";
-import { startsWithSummary } from "../deepseek";
+import type { DeepSeekCredential } from "../credentials";
 import { expandHome } from "../fs-utils";
 import { imageContentPartsFromSources } from "../images";
 import { LocalWorkspace } from "../local";
@@ -18,12 +17,12 @@ import {
 } from "../memory";
 import type { RunResult } from "../orchestrator";
 import { runTask } from "../service";
+import { sessionDirectory, SessionLog } from "../sessions";
 import { escapeTerminalControls, formatOutput, StreamingMarkdownRenderer } from "../terminal";
 import { formatTodos, type TodoItem } from "../todos";
 import { formatUsage } from "../tokens";
-import type { ChatMessage, ConversationMessage } from "../types";
+import type { ChatMessage } from "../types";
 import { allowCommand, commandPrefix, commandRulesPath, isCommandAllowed } from "./command-rules";
-import { conversationDirectory, loadConversation, saveConversation } from "./conversation";
 import { parseInteger, write } from "./io";
 import type { AskOptions, CliIo, CliRuntime } from "./types";
 
@@ -164,12 +163,9 @@ function showCommandEvent(event: CommandEvent, io: CliIo): void {
   }
 }
 
-/** An ongoing `ya chat` conversation; `ya ask` reads the saved one instead. */
+/** An ongoing `ya chat`. */
 export interface ChatSession {
-  directory: string;
-  history: ConversationMessage[];
-  /** What the model sees of earlier turns, tool calls and results included. Kept in memory only. */
-  transcript?: ChatMessage[];
+  log: SessionLog;
   /** File revisions the model has seen, so it can edit a file it read in an earlier turn. */
   revisions: Map<string, string>;
   /** The file changes of each turn, for /undo. */
@@ -178,6 +174,15 @@ export interface ChatSession {
   background: BackgroundCommands;
   /** /compact: the next turn starts from a summary. */
   compact?: boolean;
+}
+
+/** The conversation goes on in memory when its file cannot be written. */
+export function saveMessages(log: SessionLog, messages: ChatMessage[], io: CliIo, credential?: DeepSeekCredential): void {
+  try {
+    log.append(messages, credential);
+  } catch (error) {
+    write(io.stderr, `[Could not save this conversation for --continue: ${error instanceof Error ? error.message : String(error)}]\n`);
+  }
 }
 
 const BELL_AFTER_MS = 10_000;
@@ -210,23 +215,15 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
   if (!apiKey) {
     throw new Error("Sign in with: ya login deepseek. Alternatively, set DEEPSEEK_API_KEY or, on macOS, run: ya auth deepseek");
   }
-  const directory = session?.directory ?? conversationDirectory(options.workspace);
-  const history = session?.history ?? (options.continue ? loadConversation(directory) : []);
-  if (options.continue && !session && !history.length) write(io.stderr, "No earlier conversation in this directory; starting a new one.\n");
-  const earlier: ChatMessage[] = session?.transcript ?? compactBotHistory(history, task);
+  const directory = sessionDirectory(options.workspace);
+  const saved = session?.log ?? (options.continue ? SessionLog.latest(directory) : undefined);
+  if (options.continue && !saved) write(io.stderr, "No earlier conversation in this directory; starting a new one.\n");
+  const log = saved ?? new SessionLog(directory);
+  const earlier = log.messages;
   const transcript: ChatMessage[] = [];
-  const saveTurn = (answer: string): void => {
-    const turns: ConversationMessage[] = [...history, { role: "user", content: task }, { role: "assistant", content: answer }];
-    if (session) {
-      session.history = turns;
-      session.transcript = startsWithSummary(transcript) ? transcript : [...earlier, ...transcript];
-      session.compact = false;
-    }
-    try {
-      saveConversation(directory, turns);
-    } catch (error) {
-      write(io.stderr, `[Could not save this conversation for --continue: ${error instanceof Error ? error.message : String(error)}]\n`);
-    }
+  const saveTurn = (): void => {
+    if (session) session.compact = false;
+    saveMessages(log, transcript, io, apiKey);
   };
   if (options.showMemory) showMemory(task, io);
   const images = imageContentPartsFromSources(options.image, options.imageDetail);
@@ -318,8 +315,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
       signal: cancellation.signal,
     }).catch((error: unknown) => {
       // Keep the work an interrupted turn finished, so that "continue" can pick it up.
-      const replies = transcript.filter((message) => message.role === "assistant");
-      if (replies.length) saveTurn([...replies.map((message) => message.content), "[Ya: this turn stopped before a final answer.]"].filter(Boolean).join("\n\n"));
+      if (transcript.some((message) => message.role === "assistant")) saveTurn();
       throw error;
     });
     cancellation.signal.throwIfAborted();
@@ -335,7 +331,7 @@ export async function runAskCommand(task: string, options: AskOptions, io: CliIo
     }
     const usage = json ? undefined : formatUsage(result.usage);
     if (usage) write(io.stderr, `[Ya usage] ${usage}\n`);
-    saveTurn(result.content);
+    saveTurn();
     await collectFeedback(result, json || !options.feedback, io, cancellation.signal);
   } finally {
     endThinking();

@@ -1,6 +1,6 @@
 import { PassThrough, Writable } from "node:stream";
 import { join, resolve } from "node:path";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main, localConfirm, type CliIo } from "../src/cli";
 import { showLocalActivity } from "../src/cli/ask";
@@ -10,7 +10,7 @@ import {
   appendAuditRecord, auditHistoryEntries, auditLogFiles, LocalWorkspace, setAuditLogMaxBytesForTesting, type LocalAction,
 } from "../src/local";
 import { createCandidate, listCards, setStatus } from "../src/memory";
-import { listTasks, TaskStore } from "../src/service";
+import { SessionLog } from "../src/sessions";
 import type { ChatMessage, ToolDefinition, ToolHandler } from "../src/types";
 import { tempHome, type TempHome } from "./helpers";
 
@@ -108,7 +108,7 @@ describe("CLI", () => {
     expect(capture.stdout.output).not.toContain("Group decisions by owner.");
   });
 
-  it("requires MCP approval and records only the server names", async () => {
+  it("requires MCP approval for calls without a terminal", async () => {
     const fixture = { command: process.execPath, args: [resolve("tests/mcp-server-fixture.cjs")] };
     writeFileSync(join(home.path, "mcp.json"), JSON.stringify({ mcpServers: { demo: fixture, notes: fixture } }));
     const client = fakeClient();
@@ -126,10 +126,6 @@ describe("CLI", () => {
     const events = readFileSync(join(home.path, "mcp-events.jsonl"), "utf8");
     expect(events.match(/"tool":"echo_text"/gu)).toHaveLength(1);
     expect(events.match(/"closed":true/gu)).toHaveLength(4);
-    const records = listTasks();
-    expect(records).toHaveLength(2);
-    expect(records.map((record) => record.options.mcpServers)).toEqual([["demo", "notes"], ["demo", "notes"]]);
-    expect(JSON.stringify(records)).not.toContain("test MCP argument");
   }, 20_000);
 
   it("shows module help", async () => {
@@ -681,32 +677,33 @@ describe("CLI", () => {
     expect(capture.stdout.output).toContain("No audit logs to delete");
   });
 
-  it("previews and clears finished tasks within an inclusive local date range", async () => {
-    let time = new Date(2025, 10, 2);
-    const store = new TaskStore({ now: () => time });
-    function finishTask() {
-      const record = store.create({ objective: "CLI cleanup fixture" });
-      store.transition(record.id, "completed");
-      return record.id;
-    }
-    finishTask();
-    time = new Date(2025, 10, 2, 23, 59, 59, 999);
-    finishTask();
-    time = new Date(2025, 10, 3);
-    const later = finishTask();
-    time = new Date(2025, 10, 2);
-    const running = store.create({ objective: "Active task" });
+  it("previews and clears saved sessions within an inclusive local date range", async () => {
+    const sessions = join(home.path, "cli-conversations");
+    const save = (name: string, date: Date): void => {
+      const log = new SessionLog(join("/project", name));
+      log.append([{ role: "user", content: name }]);
+      const file = readdirSync(sessions).find((entry) => readFileSync(join(sessions, entry), "utf8").includes(`"content":"${name}"`))!;
+      utimesSync(join(sessions, file), date, date);
+    };
+    const kept = (): string[] => ["first", "last", "later"].filter((name) => SessionLog.latest(join("/project", name)));
+    save("first", new Date(2025, 10, 2));
+    save("last", new Date(2025, 10, 2, 23, 59, 59, 999));
+    save("later", new Date(2025, 10, 3));
     const args = ["history", "clear", "--from", "2025-11-02", "--to", "2025-11-02"];
     const preview = fakeIo();
     expect(await main([...args, "--dry-run"], { io: preview.io })).toBe(0);
     expect(preview.stdout.output).toMatch(/2 matching record\(s\), approximately [1-9]\d* bytes/u);
-    expect(store.list()).toHaveLength(4);
     expect(await main(args, { io: fakeIo().io })).toBe(2);
     expect(await main(args, { io: fakeIo(true, ["n"]).io })).toBe(0);
-    expect(store.list()).toHaveLength(4);
-    expect(await main([...args, "--yes"], { io: fakeIo().io })).toBe(0);
-    expect(store.list().map(({ id }) => id)).toEqual([later, running.id]);
-    store.transition(running.id, "completed");
+    expect(kept()).toEqual(["first", "last", "later"]);
+    // A session that goes on while the user confirms is no longer the one from the preview.
+    const confirm = fakeIo(true);
+    confirm.io.prompt = async () => {
+      SessionLog.latest(join("/project", "last"))!.append([{ role: "user", content: "go on" }]);
+      return "yes";
+    };
+    expect(await main(args, { io: confirm.io })).toBe(0);
+    expect(kept()).toEqual(["last", "later"]);
   });
 
   it("limits audit cleanup to the preview even when more matching records arrive during confirmation", async () => {
@@ -741,23 +738,6 @@ describe("CLI", () => {
     expect(auditHistoryEntries()).toHaveLength(1);
   });
 
-  it("persists CLI task lifecycle records through the shared service without storing credentials", async () => {
-    const capture = fakeIo();
-    expect(await main(["ask", "Inspect workspace", "--local", "--workspace", home.path, "--web", "off", "--no-feedback"], context(capture.io))).toBe(0);
-    const records = listTasks();
-    expect(records).toHaveLength(1);
-    expect(records[0]).toMatchObject({
-      objective: "Inspect workspace",
-      status: "completed",
-      revision: 2,
-      options: {
-        local: true,
-        commandsEnabled: false,
-        webMode: "off",
-      },
-    });
-    expect(JSON.stringify(records)).not.toContain("key");
-  });
 
   it("writes a sanitized audit failure warning to CLI stderr exactly once even when the model omits it", async () => {
     const workspaceDir = join(home.path, "ws");

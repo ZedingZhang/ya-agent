@@ -191,7 +191,7 @@ describe("plan mode", () => {
 describe("JSON output and usage", () => {
   it("prints one JSON object on stdout and everything else on stderr", async () => {
     const { stdout, stderr } = await run(["ask", "--format", "json", "--approve", "write it"], [call("local_write", { path: "a.txt", content: "new" }), { content: "Done" }]);
-    expect(JSON.parse(stdout)).toMatchObject({ content: "Done", usage: { prompt_tokens: 2_000 }, taskId: expect.any(String) as unknown });
+    expect(JSON.parse(stdout)).toMatchObject({ content: "Done", usage: { prompt_tokens: 2_000 } });
     expect(stderr).toContain("a.txt");
   });
 

@@ -4,7 +4,7 @@ import { app, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import { loginDeepSeek, logoutDeepSeek } from "../../account";
 import { isVisionModel, ModelConfig, VALID_MODELS } from "../../config";
 import { isRecord } from "../../guards";
-import { deleteStoredHistory, listStoredHistory } from "../../history";
+import { deleteStoredHistory, legacyTaskDates, listStoredHistory, STORED_HISTORY_KINDS, type StoredHistoryKind } from "../../history";
 import { imageContentPartsFromFiles, inspectImageFiles } from "../../images";
 import type { ApprovalDecision } from "../../local-tools";
 import { DuplicateMemoryError, MemoryLimitError, type MemoryKind } from "../../memory";
@@ -375,19 +375,15 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
   handle("history:list", (_event, kind: unknown) => {
     if (kind === "chats") {
       if (runtime.botHistory.needsDates()) {
-        let tasks;
-        try { tasks = listStoredHistory("tasks"); } catch { /* Leave unlinked dates available for manual review. */ }
-        if (tasks) runtime.botHistory.restoreDates(tasks);
+        try { runtime.botHistory.restoreDates(legacyTaskDates()); } catch { /* Leave unlinked dates available for manual review. */ }
       }
       return runtime.botHistory.entries();
     }
-    if (kind !== "tasks" && kind !== "audit") throw new Error("Invalid history category.");
-    const entries = listStoredHistory(kind);
-    if (kind === "tasks") runtime.botHistory.restoreDates(entries);
-    return entries;
+    if (!STORED_HISTORY_KINDS.includes(kind as StoredHistoryKind)) throw new Error("Invalid history category.");
+    return listStoredHistory(kind as StoredHistoryKind);
   });
   handle("history:delete", (_event, kind: unknown, ids: unknown) => {
-    if (kind !== "chats" && kind !== "tasks" && kind !== "audit") throw new Error("Invalid history category.");
+    if (kind !== "chats" && !STORED_HISTORY_KINDS.includes(kind as StoredHistoryKind)) throw new Error("Invalid history category.");
     if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128)) {
       throw new Error("Invalid history selection.");
     }
@@ -396,7 +392,7 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
       if (!ids.every((id) => /^[1-9]\d*$/u.test(id))) throw new Error("Invalid turn selection.");
       return runtime.botHistory.deleteEntries(ids);
     }
-    return deleteStoredHistory(kind, ids);
+    return deleteStoredHistory(kind as StoredHistoryKind, ids);
   });
   handle("external:open", async (_event, raw: unknown) => {
     if (typeof raw !== "string") throw new Error("Invalid URL.");

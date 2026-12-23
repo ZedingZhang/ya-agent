@@ -38,7 +38,7 @@ Set `YA_HOME` to store credentials and state under another directory (`$YA_HOME/
 - **macOS Keychain behavior:** CLI and GUI share the Keychain entry for the same data directory. Existing plaintext records automatically migrate to Keychain and are removed only after a successful save and read-back verification. Account operations share a process lock; if another process is modifying the login, Ya reports that storage is busy so you can retry after it finishes. If Keychain access or migration fails, Ya reports an error and retains any existing credential file; unlock Keychain and retry, or run `ya logout deepseek` to remove the login.
 - **Linux and Windows plaintext storage:** `credentials.json` is stored unencrypted and separately from settings. Linux sets `0700` directory and `0600` file permissions; Windows relies on directory access controls. These controls restrict local access without encrypting the grant—use **disk encryption** and **encrypted backups** (including for any macOS record awaiting migration) and keep the data directory private.
 - **API keys:** `ya auth deepseek` is macOS-only because it uses the system `security` utility. On Linux and Windows, export `DEEPSEEK_API_KEY` in your environment or enter a session-only API key in Desktop **Settings**.
-- **Exposure safeguards:** grants are never returned to the desktop renderer or stored in conversation history or task records, and local file tools block reading credential files.
+- **Exposure safeguards:** grants are never returned to the desktop renderer or stored in conversation history, and local file tools block reading credential files.
 
 ## Command execution boundaries and environment allowlist
 

@@ -150,7 +150,7 @@ export async function clearHistory(kind: StoredHistoryKind, options: HistoryClea
   const period = historyPeriod(options);
   const selected = listStoredHistory(kind).filter((entry) => period.matches(entry.timestamp));
   const bytes = selected.reduce((total, entry) => total + entry.bytes, 0);
-  const scope = kind === "tasks" ? "Finished task records (CLI and desktop)" : "Action audit records";
+  const scope = kind === "sessions" ? "Saved CLI sessions" : "Action audit records";
   write(io.stdout, `${scope}, ${period.label}: ${selected.length} matching record(s), approximately ${bytes} bytes.\n`);
   if (options.dryRun || selected.length === 0) return;
   if (!await confirmPrompt(Boolean(options.yes), io,
