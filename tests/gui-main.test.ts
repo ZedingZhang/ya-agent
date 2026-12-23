@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { tempHome, type TempHome } from "./helpers";
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
@@ -92,7 +93,9 @@ describe("GUI pending action lifecycle", () => {
     mocks.listeners.get("local-action:response")!(event, { id: payload.id, approved });
   };
 
+  let home: TempHome;
   beforeEach(async () => {
+    home = tempHome();
     vi.resetModules();
     vi.useFakeTimers();
     mocks.handlers.clear();
@@ -115,7 +118,10 @@ describe("GUI pending action lifecycle", () => {
     event = { sender, senderFrame: { url: pathToFileURL(resolve("src/gui/index.html")).toString() } };
   });
 
-  afterEach(() => { vi.useRealTimers(); });
+  afterEach(() => {
+    vi.useRealTimers();
+    home.cleanup();
+  });
 
   it("drops renderer-supplied workspace paths at the task IPC boundary", async () => {
     mocks.run.mockResolvedValueOnce("done");
