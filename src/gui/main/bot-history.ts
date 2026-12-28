@@ -3,7 +3,7 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import type { FileChange } from "../../file-diff";
 import { isRecord } from "../../guards";
 import type { HistoryEntry } from "../../history";
-import { BOT_PAGE_SIZE, readSavedTurn, savedActivities, type BotIndex, type BotMetadata, type BotPage, type ConversationTurn, type HistoryUpdate } from "../transcript";
+import { BOT_CHANGE_PAGE_SIZE, BOT_PAGE_SIZE, readSavedTurn, savedActivities, validSavedFileChange, type ArchivedChangeCursor, type ArchivedChangePage, type ArchivedChangeSummary, type BotIndex, type BotMetadata, type BotPage, type ConversationTurn, type HistoryUpdate } from "../transcript";
 import { indexBotTurn, installBotRecall, readBotContext } from "./bot-recall";
 import { restoreBotIds, validBotId } from "./validators";
 
@@ -189,9 +189,80 @@ export class BotHistoryStore {
     if (row) return { turn: decodeTurn(row), latest: Boolean(row.latest) };
   }
 
-  olderChanges(id: string, before: number): FileChange[] {
-    return this.db.prepare(`SELECT changes FROM turns WHERE bot_id = ? AND seq < ? AND change_paths <> '[]' ORDER BY seq`)
-      .all(id, before).flatMap((row) => JSON.parse(String(row.changes)));
+  archivedChangePage(id: string, before: number, cursor?: ArchivedChangeCursor, pageSize = BOT_CHANGE_PAGE_SIZE): ArchivedChangePage {
+    if (!validBotId(id) || !Number.isSafeInteger(before) || before <= 0
+      || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > BOT_CHANGE_PAGE_SIZE
+      || (cursor !== undefined && (!Number.isSafeInteger(cursor.seq) || cursor.seq <= 0 || cursor.seq >= before
+        || !Number.isSafeInteger(cursor.position) || cursor.position < 0))) {
+      throw new Error("Invalid archived change page request.");
+    }
+
+    if (cursor) {
+      const anchor = this.db.prepare(`SELECT 1 FROM turns
+        WHERE bot_id = ? AND seq = ? AND seq < ?
+          AND EXISTS (SELECT 1 FROM json_each(turns.changes) AS item WHERE CAST(item.key AS INTEGER) = ?)`)
+        .get(id, cursor.seq, before, cursor.position);
+      if (!anchor) throw new Error("Invalid archived change cursor.");
+    }
+
+    // Limit the source turns before expanding their JSON arrays. Only summary fields cross IPC.
+    const rows = this.db.prepare(`WITH page_turns AS (
+        SELECT seq, turn_id, changes FROM turns
+        WHERE bot_id = ? AND seq < ? AND change_paths <> '[]'
+          AND (? IS NULL OR seq <= ?)
+        ORDER BY seq DESC LIMIT ?
+      )
+      SELECT page_turns.seq, page_turns.turn_id, CAST(item.key AS INTEGER) AS position,
+        json_extract(item.value, '$.id') AS id, json_extract(item.value, '$.path') AS path,
+        json_extract(item.value, '$.operation') AS operation,
+        json_extract(item.value, '$.additions') AS additions, json_extract(item.value, '$.deletions') AS deletions
+      FROM page_turns CROSS JOIN json_each(page_turns.changes) AS item
+      WHERE (? IS NULL OR page_turns.seq < ? OR
+        (page_turns.seq = ? AND CAST(item.key AS INTEGER) < ?))
+      ORDER BY page_turns.seq DESC, CAST(item.key AS INTEGER) DESC LIMIT ?`)
+      .all(id, before, cursor?.seq ?? null, cursor?.seq ?? null, pageSize + (cursor ? 2 : 1),
+        cursor?.seq ?? null, cursor?.seq ?? null, cursor?.seq ?? null, cursor?.position ?? null, pageSize + 1);
+
+    const changes: ArchivedChangeSummary[] = rows.map((row) => {
+      const operation = String(row.operation);
+      const additions = row.additions === null ? null : Number(row.additions);
+      const deletions = row.deletions === null ? null : Number(row.deletions);
+      if (typeof row.id !== "string" || !validBotId(row.id) || typeof row.path !== "string" || !row.path
+        || !["create", "write", "edit"].includes(operation) || typeof row.turn_id !== "string" || !validBotId(row.turn_id)
+        || !Number.isSafeInteger(Number(row.seq)) || !Number.isSafeInteger(Number(row.position))
+        || (additions !== null && (!Number.isSafeInteger(additions) || additions < 0))
+        || (deletions !== null && (!Number.isSafeInteger(deletions) || deletions < 0))) {
+        throw new Error("Invalid archived change summary.");
+      }
+      return {
+        id: row.id, path: row.path, operation: operation as ArchivedChangeSummary["operation"],
+        additions, deletions, seq: Number(row.seq), turnId: row.turn_id, position: Number(row.position),
+      };
+    });
+    const hasMore = changes.length > pageSize;
+    const page = changes.slice(0, pageSize);
+    const last = page.at(-1);
+    return {
+      changes: page,
+      ...(hasMore && last ? { cursor: { seq: last.seq, position: last.position } } : {}),
+      hasMore,
+    };
+  }
+
+  archivedChangeDetail(id: string, seq: number, turnId: string, position: number, changeId: string): FileChange | undefined {
+    if (!validBotId(id) || !Number.isSafeInteger(seq) || seq <= 0 || !validBotId(turnId)
+      || !Number.isSafeInteger(position) || position < 0 || !validBotId(changeId)) {
+      throw new Error("Invalid archived change detail request.");
+    }
+    const row = this.db.prepare(`SELECT item.value AS snapshot
+      FROM turns AS turn CROSS JOIN json_each(turn.changes) AS item
+      WHERE turn.bot_id = ? AND turn.seq = ? AND turn.turn_id = ?
+        AND CAST(item.key AS INTEGER) = ? AND json_extract(item.value, '$.id') = ? LIMIT 1`)
+      .get(id, seq, turnId, position, changeId);
+    if (!row) return undefined;
+    const detail: unknown = JSON.parse(String(row.snapshot));
+    if (!validSavedFileChange(detail)) throw new Error("Invalid archived file change.");
+    return detail;
   }
 
   /** Leaves out the turns in `kept`, provided they still are the bot's latest saved turns; `live` tells whether they are. */
