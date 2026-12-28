@@ -12,6 +12,7 @@ import { FolderAccessChangedError } from "../folder-grants";
 import { installApplicationMenu } from "../menu";
 import type { ChatMessage } from "../../types";
 import type { SelectedImage, TaskEvent, TaskTransportEvent, UndoOutcome } from "../shared";
+import type { ArchivedChangeCursor } from "../transcript";
 import { DesktopRuntime, LOCAL_ACTION_TIMEOUT_MS, QUESTION_TIMEOUT_MS } from "./runtime";
 import { restoreBotIds, validateDecision, validateSettings, validateTaskOptions, validateWorkspaceModelSelection, validBotId } from "./validators";
 
@@ -157,10 +158,10 @@ export function registerDesktopIpc(runtime: DesktopRuntime): void {
     if (!validBotId(id) || (before !== undefined && !Number.isSafeInteger(before))) throw new Error("Invalid history cursor.");
     return runtime.botHistory.page(id, before);
   });
-  handle("bot-history:changes", (_event, id: unknown, before: number) => {
-    if (!validBotId(id) || !Number.isSafeInteger(before)) throw new Error("Invalid history cursor.");
-    return runtime.botHistory.olderChanges(id, before);
-  });
+  handle("bot-history:changes", (_event, id: string, before: number, cursor?: ArchivedChangeCursor) =>
+    runtime.botHistory.archivedChangePage(id, before, cursor));
+  handle("bot-history:change-detail", (_event, id: string, seq: number, turnId: string, position: number, changeId: string) =>
+    runtime.botHistory.archivedChangeDetail(id, seq, turnId, position, changeId));
   ipcMain.on("bot-history:find-turn", (event, id: unknown, turnId: unknown) => {
     try {
       runtime.assertTrustedSender(event);

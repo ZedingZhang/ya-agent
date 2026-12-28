@@ -2,12 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BOT_HISTORY_BYTES } from "../src/bot-history";
 import { createFileChange } from "../src/file-diff";
 import { BotHistoryStore } from "../src/gui/main/bot-history";
 import { readBotContext } from "../src/gui/main/bot-recall";
-import { BOT_PAGE_SIZE, type BotMetadata, type ConversationTurn } from "../src/gui/transcript";
+import { BOT_CHANGE_PAGE_SIZE, BOT_PAGE_SIZE, type BotMetadata, type ConversationTurn } from "../src/gui/transcript";
 
 const profile: BotMetadata = { id: "writer", title: "Writer", instructions: "Review patches", draft: "", updatedAt: 1, activities: [] };
 function turn(i: number): ConversationTurn {
@@ -104,7 +104,10 @@ describe("SQLite bot history", () => {
     expect(newest.turns).toHaveLength(BOT_PAGE_SIZE);
     expect(newest.turns.at(-1)?.answer).toBe("checkpoint");
     expect(newest.olderChangePaths).toEqual(["notes.txt"]);
-    expect(store.olderChanges(profile.id, newest.before!)).toEqual([change]);
+    const page = store.archivedChangePage(profile.id, newest.before!);
+    expect(page.changes.map(({ id }) => id)).toEqual([change.id]);
+    expect(page.cursor).toBeUndefined();
+    expect(store.archivedChangeDetail(profile.id, page.changes[0]!.seq, "t3", 0, change.id)).toEqual(change);
     const next = store.page(profile.id, newest.before);
     expect(next.turns.at(-1)?.task).toBe("task 1949");
     expect(newest.turns[0]?.task).toBe("task 1950");
@@ -115,6 +118,64 @@ describe("SQLite bot history", () => {
     expect(store.context(other.id, "anything").history).toEqual([{ role: "user", content: "task 0" }, { role: "assistant", content: "answer 0" }]);
     expect(store.findTurn(profile.id, "t3")?.turn.commands[0]?.stdout).toBe(output);
     expect(store.entries()).toHaveLength(total + 1);
+  });
+
+  it("pages summaries across and within turns and decodes only a selected historical snapshot", () => {
+    const edits = Array.from({ length: 6 }, (_, i) => ({
+      ...createFileChange("notes.txt", "before", `revision ${i}`, "edit"), id: ` legacy ${i} `,
+    }));
+    const turns = [turn(0), turn(1), turn(2), turn(3), turn(4), turn(5)];
+    turns[0]!.changes = edits.slice(0, 1);
+    turns[1]!.changes = edits.slice(1, 2);
+    turns[3]!.changes = edits.slice(2, 5);
+    turns[4]!.changes = edits.slice(5);
+    turns[5]!.changes = [createFileChange("live.txt", "a", "b", "edit")];
+    store.importLegacy(null);
+    store.save({ activeId: profile.id, sidebarCollapsed: false, bots: [
+      { profile: { ...profile, id: "other" }, turns: [turns[3]!] }, { profile, turns },
+    ] });
+    const before = Number(inspect.prepare("SELECT max(seq) AS n FROM turns").get()!.n);
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      const first = store.archivedChangePage(profile.id, before, undefined, 2);
+      const second = store.archivedChangePage(profile.id, before, first.cursor, 2);
+      const third = store.archivedChangePage(profile.id, before, second.cursor, 2);
+      expect(parse).not.toHaveBeenCalled();
+      expect(first.cursor).toEqual({ seq: first.changes[1]!.seq, position: 2 });
+      expect(second.cursor).toEqual({ seq: first.cursor!.seq, position: 0 });
+      expect(third.cursor).toBeUndefined();
+      const summaries = [first, second, third].flatMap((page) => page.changes);
+      expect(summaries.map((change) => change.id)).toEqual(edits.map((change) => change.id).reverse());
+      expect(summaries.every((change) => !("hunks" in change))).toBe(true);
+      const { seq, turnId, position, id } = second.changes[0]!;
+      expect(store.archivedChangeDetail(profile.id, seq, turnId, position, id)).toEqual(edits[3]);
+      expect(store.archivedChangeDetail("other", seq, turnId, position, id)).toBeUndefined();
+      expect(store.archivedChangeDetail(profile.id, seq, "t1", position, id)).toBeUndefined();
+      expect(store.archivedChangeDetail(profile.id, seq, turnId, 0, id)).toBeUndefined();
+      expect(store.archivedChangeDetail(profile.id, seq, turnId, position, "wrong")).toBeUndefined();
+      expect(parse).toHaveBeenCalledTimes(1);
+      store.deleteEntries([String(seq)]);
+      expect(store.archivedChangeDetail(profile.id, seq, turnId, position, id)).toBeUndefined();
+      expect(() => store.archivedChangePage(profile.id, before, first.cursor)).toThrow("cursor");
+    } finally { parse.mockRestore(); }
+  });
+
+  it("limits source turns before expanding changes and rejects invalid page requests", () => {
+    const turns = Array.from({ length: 6 }, (_, i) => ({ ...turn(i), changes: [createFileChange("file", "a", String(i), "edit")] }));
+    store.importLegacy(null);
+    store.save({ activeId: profile.id, sidebarCollapsed: false, bots: [{ profile, turns }] });
+    // An unbounded JSON scan would fail on the oldest turn even when only the newest two are requested.
+    inspect.exec("UPDATE turns SET changes = 'unreadable' WHERE turn_id = 't0'");
+    const page = store.archivedChangePage(profile.id, 100, undefined, 2);
+    expect(page.changes.map((row) => row.turnId)).toEqual(["t5", "t4"]);
+    for (const size of [0, 1.5, BOT_CHANGE_PAGE_SIZE + 1]) {
+      expect(() => store.archivedChangePage(profile.id, 100, undefined, size)).toThrow("page request");
+    }
+    const { seq } = page.cursor!;
+    for (const cursor of [{ seq, position: -1 }, { seq, position: 1 }, { seq: 100, position: 0 }]) {
+      expect(() => store.archivedChangePage(profile.id, 100, cursor)).toThrow("Invalid archived change");
+    }
+    expect(() => store.archivedChangePage("other", 100, page.cursor)).toThrow("cursor");
   });
 
   it("keeps independent writers' appends in order and cleans only the confirmed rows and their activities", () => {

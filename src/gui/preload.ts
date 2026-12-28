@@ -29,7 +29,8 @@ const bridge: YaBridge = {
   botIndex: () => ipcRenderer.invoke("bot-history:index"),
   importBotHistory: (legacy) => ipcRenderer.invoke("bot-history:import", legacy),
   botPage: (id, before) => ipcRenderer.invoke("bot-history:page", id, before),
-  olderBotChanges: (id, before) => ipcRenderer.invoke("bot-history:changes", id, before),
+  olderBotChanges: (id, before, cursor) => ipcRenderer.invoke("bot-history:changes", id, before, cursor),
+  botChangeDetail: (id, change) => ipcRenderer.invoke("bot-history:change-detail", id, change.seq, change.turnId, change.position, change.id),
   findBotTurn: (id, turnId) => ipcRenderer.sendSync("bot-history:find-turn", id, turnId),
   // A window can unload immediately after a save or dispatch a file approval in the same event.
   saveBotHistory: (update) => ipcRenderer.sendSync("bot-history:save", update),
