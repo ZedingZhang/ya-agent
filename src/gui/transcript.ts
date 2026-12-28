@@ -5,6 +5,23 @@ import type { LocalActivity } from "../local-tools";
 import type { SelectedImage } from "./shared";
 
 export const BOT_PAGE_SIZE = 50;
+export const BOT_CHANGE_PAGE_SIZE = 50;
+
+export interface ArchivedChangeCursor {
+  seq: number;
+  position: number;
+}
+
+export type ChangeSummary = Pick<FileChange, "id" | "path" | "operation" | "additions" | "deletions">;
+
+export interface ArchivedChangeSummary extends ChangeSummary, ArchivedChangeCursor {
+  turnId: string;
+}
+
+export interface ArchivedChangePage {
+  changes: ArchivedChangeSummary[];
+  cursor?: ArchivedChangeCursor;
+}
 
 export type CommittedActivity = LocalActivity & { id?: string };
 
@@ -88,10 +105,14 @@ export function validSavedCommand(value: unknown): value is ConversationCommand 
     && (result.error === undefined || typeof result.error === "string");
 }
 
+export function validChangeSummary(value: unknown): value is ChangeSummary & Record<string, unknown> {
+  return isRecord(value) && typeof value.id === "string" && typeof value.path === "string"
+    && (value.operation === "create" || value.operation === "write" || value.operation === "edit")
+    && [value.additions, value.deletions].every((count) => count === null || (Number.isSafeInteger(count) && Number(count) >= 0));
+}
+
 export function validSavedFileChange(value: unknown): value is FileChange {
-  if (!isRecord(value) || typeof value.id !== "string" || typeof value.path !== "string"
-    || !["create", "write", "edit"].includes(String(value.operation)) || typeof value.truncated !== "boolean"
-    || ![value.additions, value.deletions].every((count) => count === null || (Number.isSafeInteger(count) && Number(count) >= 0))
+  if (!validChangeSummary(value) || typeof value.truncated !== "boolean"
     || !Array.isArray(value.hunks)) return false;
   let lines = 0;
   let characters = 0;

@@ -290,6 +290,7 @@ export function createWorkspaceActions(store: RendererStore) {
       if (!bot.turns.length && bot.turnCount > 0) await loadBotPage(bot);
       await clearImages(store);
       Object.assign(store.state, await getBridge().selectBot(bot.id));
+      store.currentBot.changeArchive = undefined;
       store.currentBot = bot;
       clearMcpServers();
       store.currentDirectory = ".";
@@ -639,8 +640,7 @@ export function createWorkspaceActions(store: RendererStore) {
     if (!persistSessions(store, bot, turn)) return;
     if (archived && event.type === "file-change") {
       if (!bot.olderChangePaths.includes(event.change.path)) bot.olderChangePaths.push(event.change.path);
-      bot.olderChanges = undefined;
-      bot.olderChangesRequest = undefined;
+      bot.changeArchive = undefined;
       if (bot === store.currentBot) renderChanges(store);
     }
     void getBridge().acknowledgeOutcome(outcome.id).catch(() => undefined);

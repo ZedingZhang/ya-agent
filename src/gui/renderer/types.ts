@@ -2,7 +2,7 @@ import type { CommandEvent, CommandResult } from "../../commands";
 import type { FileChange } from "../../file-diff";
 import type { HistoryEntry, StoredHistoryKind } from "../../history";
 import type { LocalAction, LocalActivity } from "../../local-tools";
-import type { BotMetadata, BotPage } from "../transcript";
+import type { ArchivedChangePage, BotMetadata, BotPage } from "../transcript";
 import type { TodoItem } from "../../todos";
 import type { ConversationMessage, ImageDetail, WebMode } from "../../types";
 import type { Language } from "../controller";
@@ -45,8 +45,7 @@ export type { CommittedActivity, ConversationCommand, ConversationTurn } from ".
 
 export interface DesktopBot extends BotMetadata, BotPage {
   turnCount: number;
-  olderChanges?: FileChange[];
-  olderChangesRequest?: Promise<FileChange[]>;
+  changeArchive?: ArchivedChangePage & { status: "loading" | "ready" | "failed" };
   expandedHistory?: boolean;
 }
 

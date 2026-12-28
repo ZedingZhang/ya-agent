@@ -1,3 +1,4 @@
+import type { ArchivedChangeSummary } from "../transcript";
 import { el, element, errorText, getBridge } from "./dom";
 import { setStatus } from "./status";
 import { interpolate, translate } from "./i18n";
@@ -6,7 +7,7 @@ import type { DiffDisplayLine, FileChange, Language } from "./types";
 
 export function botChanges(store: RendererStore): FileChange[] {
   const bot = store.currentBot;
-  return bot ? [...(bot.olderChanges ?? []), ...bot.turns.flatMap((turn) => turn.changes ?? [])] : [];
+  return bot?.turns.flatMap((turn) => turn.changes ?? []) ?? [];
 }
 
 /** The hunks of a unified patch, which is how an action describes a change that is not applied yet. */
@@ -73,7 +74,11 @@ export function diffRow(line: DiffDisplayLine): HTMLElement {
   );
 }
 
-export function fileChangeCard(store: RendererStore, change: FileChange, open = false): HTMLDetailsElement {
+// Rebuilding the drawer (e.g. on a language change) can reuse an open card's pending read.
+// Dropping a page releases its snapshots along with the summaries.
+const snapshots = new WeakMap<ArchivedChangeSummary, Promise<FileChange | undefined>>();
+
+export function fileChangeCard(store: RendererStore, change: FileChange | ArchivedChangeSummary, open = false): HTMLDetailsElement {
   const card = el("details", { className: "file-change", open, dataset: { changeId: change.id } });
   const summary = el("summary", undefined,
     el("span", { className: "change-path", title: change.path }, change.path),
@@ -84,10 +89,7 @@ export function fileChangeCard(store: RendererStore, change: FileChange, open = 
     ),
   );
   card.append(summary);
-  let loaded = false;
-  const load = (): void => {
-    if (loaded) return;
-    loaded = true;
+  const show = (change: FileChange): void => {
     const body = el("div", "diff-body");
     const language = store.state?.language ?? "en";
     const rows = diffDisplayLines(change, language);
@@ -138,40 +140,102 @@ export function fileChangeCard(store: RendererStore, change: FileChange, open = 
     if (change.truncated && change.additions !== null) body.append(el("p", "diff-notice", t(store, "diffTruncated")));
     card.append(body);
   };
-  card.addEventListener("toggle", () => { if (card.open) load(); });
-  if (open) load();
+  const archive = "hunks" in change ? undefined : store.currentBot.changeArchive;
+  let loaded = false;
+  const load = async (): Promise<void> => {
+    if (loaded) return;
+    loaded = true;
+    if ("hunks" in change) return show(change);
+    const bot = store.currentBot;
+    if (!archive || bot.changeArchive !== archive) return;
+    const current = () => store.currentBot === bot && bot.changeArchive === archive && card.isConnected;
+    const notice = el("p", "diff-notice", t(store, "storageLoading"));
+    card.append(notice);
+    try {
+      const request = snapshots.get(change) ?? getBridge().botChangeDetail(bot.id, change);
+      snapshots.set(change, request);
+      const detail = await request;
+      if (!current()) return;
+      if (!detail) {
+        notice.textContent = t(store, "missingChange");
+        return;
+      }
+      notice.remove();
+      show(detail);
+    } catch (error) {
+      snapshots.delete(change);
+      if (!current()) return;
+      notice.replaceChildren(errorText(error), " ", el("button", {
+        type: "button", className: "small-button", onClick: () => {
+          notice.remove();
+          loaded = false;
+          void load();
+        },
+      }, t(store, "retry")));
+    }
+  };
+  card.addEventListener("toggle", () => { if (card.open) void load(); });
+  if (open) void load();
   return card;
+}
+
+export async function loadOlderChanges(store: RendererStore): Promise<void> {
+  const bot = store.currentBot;
+  const before = bot.before;
+  if (before === undefined || !bot.olderChangePaths.length || bot.changeArchive?.status === "loading") return;
+  const archive = bot.changeArchive ??= { changes: [], status: "loading" };
+  if (archive.status === "ready" && !archive.cursor) return;
+  const current = () => store.currentBot === bot && bot.before === before && bot.changeArchive === archive;
+  archive.status = "loading";
+  try {
+    const page = await getBridge().olderBotChanges(bot.id, before, archive.cursor);
+    if (!current()) return;
+    archive.changes.push(...page.changes);
+    archive.cursor = page.cursor;
+    archive.status = "ready";
+  } catch (error) {
+    if (!current()) return;
+    archive.status = "failed";
+    setStatus(store, errorText(error), "error");
+  }
+  renderChanges(store);
 }
 
 export function renderChanges(store: RendererStore): void {
   const bot = store.currentBot;
-  const before = bot?.before;
-  if (store.drawerPage === "changes" && before !== undefined && bot.olderChangePaths.length
-    && !bot.olderChanges && !bot.olderChangesRequest) {
-    const request = getBridge().olderBotChanges(bot.id, before);
-    bot.olderChangesRequest = request;
-    void request.then((changes) => {
-      if (bot.olderChangesRequest !== request) return;
-      bot.olderChanges = changes;
-      if (store.currentBot === bot) renderChanges(store);
-    }).catch((error: unknown) => {
-      if (store.currentBot === bot && bot.olderChangesRequest === request) setStatus(store, errorText(error), "error");
-    }).finally(() => { if (bot.olderChangesRequest === request) bot.olderChangesRequest = undefined; });
+  const hasArchive = bot?.before !== undefined && bot.olderChangePaths.length > 0;
+  if (store.drawerPage === "changes" && hasArchive && !bot.changeArchive) void loadOlderChanges(store);
+  const archive = bot?.changeArchive;
+  const more = hasArchive && (archive?.status !== "ready" || archive.cursor !== undefined);
+  // Prefer the full timeline snapshot if an archived change has since entered the timeline.
+  const changes = new Map<string, FileChange | ArchivedChangeSummary>();
+  for (const change of [...botChanges(store).reverse(), ...(archive?.changes ?? [])]) {
+    if (!changes.has(change.id)) changes.set(change.id, change);
   }
-  const changes = botChanges(store);
   const count = element<HTMLSpanElement>("changes-count");
-  const files = new Set([...(bot?.olderChangePaths ?? []), ...changes.map((change) => change.path)]).size;
-  count.hidden = files === 0;
-  count.textContent = String(files);
-  element<HTMLDivElement>("changes-summary").textContent = changes.length === 0 ? ""
-    : interpolate(t(store, "changesSummary"), { files, changes: changes.length });
+  const files = new Set(bot?.olderChangePaths);
+  for (const change of changes.values()) files.add(change.path);
+  count.hidden = files.size === 0;
+  count.textContent = String(files.size);
+  element<HTMLDivElement>("changes-summary").textContent = changes.size === 0 ? ""
+    : interpolate(t(store, more ? "changesShown" : "changesSummary"), { files: files.size, changes: changes.size });
   const list = element<HTMLDivElement>("change-list");
-  const open = new Set(Array.from(list.querySelectorAll<HTMLDetailsElement>(".file-change[open]"), (card) => card.dataset.changeId));
+  const open = new Set(list.dataset.botId === bot?.id
+    ? Array.from(list.querySelectorAll<HTMLDetailsElement>(".file-change[open]"), (card) => card.dataset.changeId) : []);
+  list.dataset.botId = bot?.id ?? "";
   list.replaceChildren();
-  if (changes.length === 0) {
+  for (const change of changes.values()) list.append(fileChangeCard(store, change, open.has(change.id)));
+  if (more) {
+    const button = el("button", {
+      type: "button", className: "small-button older-changes", disabled: archive?.status === "loading",
+      onClick: () => {
+        button.disabled = true;
+        button.textContent = t(store, "storageLoading");
+        void loadOlderChanges(store);
+      },
+    }, t(store, archive?.status === "loading" ? "storageLoading" : archive?.status === "failed" ? "retry" : "olderChanges"));
+    list.append(button);
+  } else if (changes.size === 0) {
     list.append(el("p", "empty", t(store, "noChanges")));
-  } else {
-    // Each entry is the diff at the time of the operation, including repeated edits to one path.
-    for (const change of changes.toReversed()) list.append(fileChangeCard(store, change, open.has(change.id)));
   }
 }

@@ -5,6 +5,7 @@ import { createFileChange } from "../../dist/typescript/file-diff";
 import { GuiController, LANGUAGES, type Language } from "../../dist/typescript/gui/controller";
 import { DesktopRuntime } from "../../dist/typescript/gui/main/runtime";
 import { validBotId } from "../../dist/typescript/gui/main/validators";
+import { BOT_CHANGE_PAGE_SIZE } from "../../dist/typescript/gui/transcript";
 
 export async function verifyRenderer(window: BrowserWindow): Promise<void> {
   const deadline = Date.now() + 5_000;
@@ -701,11 +702,13 @@ export async function seedLegacyBots(runtime: DesktopRuntime, root: string): Pro
   await seed.loadFile(runtime.rendererFile);
   runtime.controller.activeBotId = "duplicate";
   await runtime.controller.grantFolder("duplicate", root);
-  const change = createFileChange("archived.txt", "before", "after", "edit");
+  const changes = Array.from({ length: BOT_CHANGE_PAGE_SIZE }, (_, i) =>
+    createFileChange(i ? "archived.txt" : "oldest.txt", "before", "revision " + i, "edit"));
+  const latest = createFileChange("archived.txt", "before", "latest", "edit");
   await seed.webContents.executeJavaScript(`(() => {
     const base = { updatedAt: 1, instructions: '', draft: '', turns: [], activities: [] };
     const turns = Array.from({ length: 120 }, (_, i) => ({ task: 'legacy ' + i, answer: 'answer ' + i,
-      status: 'complete', images: [], commands: [], changes: i === 0 ? [${JSON.stringify(change)}] : [] }));
+      status: 'complete', images: [], commands: [], changes: i === 0 ? ${JSON.stringify(changes)} : i === 69 ? [${JSON.stringify(latest)}] : [] }));
     localStorage.setItem('ya.desktop.sessions.v1', JSON.stringify({ activeId: '', sessions: [
       { ...base, id: 'original', title: 'Ya' },
       { ...base, id: '', title: 'Recovered bot', draft: 'Saved draft', instructions: 'Keep the draft', turns },
@@ -721,18 +724,51 @@ export async function verifyBotIdRecovery(runtime: DesktopRuntime, window: Brows
     if (currentBot.title !== 'Recovered bot' || currentBot.instructions !== 'Keep the draft' || currentBot.draft !== 'Saved draft'
       || currentBot.turnCount !== 120 || currentBot.turns.length !== 50 || currentBot.turns[0].task !== 'legacy 70'
       || document.querySelectorAll('#timeline .turn').length !== 50 || localStorage.getItem(SESSION_STORAGE_KEY) !== null) return false;
-    if (document.querySelector('#changes-count').textContent !== '1') return false;
+    const badge = document.querySelector('#changes-count');
+    const list = document.querySelector('#change-list');
+    const cards = () => [...list.querySelectorAll('.file-change')];
+    const size = ${BOT_CHANGE_PAGE_SIZE};
+    if (badge.textContent !== '2' || cards().length) throw new Error('Wrong file count before opening Changes.');
     setDrawer('changes');
-    const deadline = Date.now() + 3000;
-    while (!document.querySelector('#change-list').textContent.includes('archived.txt') && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
+    const waitFor = async (ready) => {
+      const deadline = Date.now() + 3000;
+      while (!ready() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+      if (!ready()) throw new Error('Timed out waiting for archived changes.');
+    };
+    await waitFor(() => cards().length === size);
+    if (badge.textContent !== '2' || list.querySelector('.diff-body') || list.textContent.includes('oldest.txt')) {
+      throw new Error('The drawer did not start with a bounded page of summaries.');
     }
-    if (!document.querySelector('#change-list').textContent.includes('archived.txt')) return false;
-    setDrawer(undefined);
+    const card = cards()[1];
+    card.open = true;
+    await waitFor(() => card.querySelector('.diff-copy'));
+    if (card.querySelector('.addition .diff-code').textContent !== 'revision ' + (size - 1)
+      || list.querySelectorAll('.diff-body').length !== 1) throw new Error('Wrong historical diff.');
+    const clipboard = navigator.clipboard;
+    const original = Object.getOwnPropertyDescriptor(clipboard, 'writeText');
+    let copied;
+    try {
+      Object.defineProperty(clipboard, 'writeText', { configurable: true, value: async (text) => { copied = text; } });
+      card.querySelector('.diff-copy').click();
+      await Promise.resolve();
+      if (!copied?.includes('+revision ' + (size - 1))) throw new Error('Copied the wrong archived diff.');
+    } finally {
+      if (original) Object.defineProperty(clipboard, 'writeText', original);
+      else delete clipboard.writeText;
+    }
+    list.querySelector('.older-changes').click();
+    await waitFor(() => cards().length === size + 1);
+    const ids = () => cards().map((card) => card.dataset.changeId);
+    const all = ids();
+    if (new Set(all).size !== size + 1 || !cards().at(-1).textContent.includes('oldest.txt')
+      || list.querySelector('.older-changes') || !cards()[1].open) throw new Error('Wrong next page of changes.');
     const mode = document.querySelector('#task-mode');
     mode.value = 'off';
     document.querySelector('#older-turns').click();
     while (navigationPending) await new Promise((resolve) => setTimeout(resolve, 10));
+    await waitFor(() => cards().length === size + 1);
+    if (ids().join() !== all.join() || badge.textContent !== '2') throw new Error('Timeline paging changed the drawer order.');
+    setDrawer(undefined);
     if (currentBot.turns.length !== 100 || currentBot.turns[0].task !== 'legacy 20' || currentBot.draft !== 'Saved draft') return false;
     if (['#send-button', '#task-model', '#task-reasoning'].some((selector) => document.querySelector(selector).disabled)
       || mode.disabled !== !state.validWorkspace || mode.value !== 'off') throw new Error('Loading older turns left workspace controls disabled.');
