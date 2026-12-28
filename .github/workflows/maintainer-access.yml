@@ -1,0 +1,97 @@
+name: PR maintainer access
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+  # Reconcile permission changes that don't produce a new commit or PR event.
+  schedule:
+    - cron: '23 * * * *'
+
+permissions:
+  pull-requests: write
+  statuses: write
+
+jobs:
+  verify:
+    if: >-
+      github.event.repository.fork == false &&
+      (github.event_name != 'issue_comment' ||
+       (github.event.issue.pull_request && github.event.comment.body == '/recheck-access' &&
+        (github.event.comment.user.id == github.event.issue.user.id ||
+         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))))
+    concurrency:
+      group: maintainer-access-${{ github.event.pull_request.number || github.event.issue.number || 'all' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Only read GitHub metadata. Never check out or run PR code with this token.
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const repo = context.repo;
+            const { pulls, repos, issues } = github.rest;
+            const check = 'Maintainer edit access';
+            const marker = '<!-- ya-maintainer-access -->';
+            const docs = 'https://docs.github.com/en/pull-requests/how-tos/work-with-forks/allowing-changes-to-a-pull-request-branch-created-from-a-fork';
+
+            async function verify(number) {
+              // The list endpoint omits maintainer_can_modify. Event payloads can be stale on retries.
+              const { data: pr } = await pulls.get({ ...repo, pull_number: number });
+              if (pr.state !== 'open') return;
+              const source = pr.head.repo;
+              const internal = source?.id === pr.base.repo.id;
+              const personal = source?.owner?.type === 'User';
+              const allowed = internal || (personal && pr.maintainer_can_modify === true);
+              const state = allowed ? 'success' : 'failure';
+              const description = internal ? 'Branch belongs to this repository'
+                : allowed ? 'Maintainer edits are enabled'
+                : personal ? 'Enable maintainer edits on this PR'
+                : 'Open a PR from a personal fork with maintainer edits enabled';
+
+              // pull_request_target runs on the base branch. Publish the required status on the PR head.
+              const sha = pr.head.sha;
+              const { data } = await repos.getCombinedStatusForRef({ ...repo, ref: sha, per_page: 100 });
+              const previous = data.statuses.find(status => status.context === check);
+              if (previous?.state !== state || previous?.description !== description) {
+                await repos.createCommitStatus({ ...repo, sha, state, context: check, description, target_url: pr.html_url });
+              }
+              core.info(`#${number} ${sha} — ${description}`);
+              if (internal || (allowed && !pr.comments)) return;
+
+              const issue = { ...repo, issue_number: number };
+              const comments = await github.paginate(issues.listComments, { ...issue, per_page: 100 });
+              const reminder = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker));
+              if (allowed && !reminder) return;
+
+              let message;
+              if (allowed) {
+                message = 'Thanks for enabling maintainer edits. The access check has passed.';
+              } else if (personal) {
+                message = 'Please enable **Allow edits from maintainers** in the PR sidebar so we can push review and CI fixes. Then comment `/recheck-access` here to refresh the check.';
+              } else {
+                message = source?.owner?.type === 'Organization'
+                  ? 'GitHub does not support maintainer edits on organization-owned forks.'
+                  : 'GitHub could not identify a personal fork for this PR.';
+                message += ' Please open a new PR from a **personal fork** with **Allow edits from maintainers** enabled and link back to this PR.';
+              }
+              if (!allowed) {
+                message += `\n\nIf your fork contains workflows, this option can grant access to its secrets. [Review the permissions](${docs}) before enabling it.`;
+              }
+              const body = `${marker}\n${message}`;
+              if (!reminder) await issues.createComment({ ...issue, body });
+              else if (reminder.body !== body) await issues.updateComment({ ...repo, comment_id: reminder.id, body });
+            }
+
+            const number = context.payload.pull_request?.number ?? context.payload.issue?.number;
+            if (number) {
+              await verify(number);
+            } else {
+              const open = await github.paginate(pulls.list, { ...repo, state: 'open', per_page: 100 });
+              for (const pr of open) {
+                try { await verify(pr.number); }
+                catch (error) { core.setFailed(`#${pr.number} ${error.message}`); }
+              }
+            }
