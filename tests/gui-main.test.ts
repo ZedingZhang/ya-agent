@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createFileChange } from "../src/file-diff";
+import { BOT_CHANGE_PAGE_SIZE, type ArchivedChangePage } from "../src/gui/transcript";
 import { tempHome, type TempHome } from "./helpers";
 
 const mocks = vi.hoisted(() => ({
@@ -513,6 +515,36 @@ describe("GUI pending action lifecycle", () => {
     expect(sender.send.mock.calls.at(-1)[1]).toMatchObject({ type: "local-action" });
     await vi.advanceTimersByTimeAsync(1_000);
     await task;
+  });
+
+  it("bounds archived changes at the IPC boundary and looks up only the requested bot's snapshot", async () => {
+    mocks.userData = mkdtempSync(join(tmpdir(), "ya-gui-main-"));
+    try {
+      const changes = Array.from({ length: BOT_CHANGE_PAGE_SIZE + 1 }, (_, i) => createFileChange("notes.txt", "before", String(i), "edit"));
+      const turn = { turnId: "turn", task: "write", status: "complete", answer: "done", changes };
+      const bot = { id: "writer", title: "Bot", draft: "", updatedAt: 1, turns: [turn] };
+      mocks.handlers.get("bot-history:import")!(event, JSON.stringify({ sessions: [bot, { ...bot, id: "other" }] }));
+      const page = mocks.handlers.get("bot-history:changes")!;
+      const detail = mocks.handlers.get("bot-history:change-detail")!;
+      const first: ArchivedChangePage = page(event, bot.id, 100);
+      expect(first.changes).toHaveLength(BOT_CHANGE_PAGE_SIZE);
+      expect(first.changes[0]).not.toHaveProperty("hunks");
+      const last: ArchivedChangePage = page(event, bot.id, 100, first.cursor);
+      expect(last.changes).toHaveLength(1);
+      const { seq, turnId, position, id } = last.changes[0]!;
+      expect(detail(event, bot.id, seq, turnId, position, id)).toEqual(changes[0]);
+      expect(detail(event, "other", seq, turnId, position, id)).toBeUndefined();
+      for (const cursor of [null, {}, { seq, position: "0" }, { seq, position: -1 }]) {
+        expect(() => page(event, bot.id, 100, cursor)).toThrow("Invalid archived change page");
+      }
+      expect(() => page(event, bot.id, 0)).toThrow("Invalid archived change page");
+      expect(() => page(event, "other", 100, first.cursor)).toThrow("cursor");
+      expect(() => detail(event, bot.id, seq, turnId, 0.5, id)).toThrow("Invalid archived change detail");
+    } finally {
+      const { app } = await import("electron");
+      vi.mocked(app.on).mock.calls.filter(([name]) => String(name) === "will-quit").forEach(([, close]) => (close as () => void)());
+      rmSync(mocks.userData, { recursive: true, force: true });
+    }
   });
 
   it("undoes a bot's last file changes only after the user confirms", async () => {

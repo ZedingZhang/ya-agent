@@ -58,8 +58,7 @@ function applyBotPage(bot: DesktopBot, page: BotPage, prepend: boolean): void {
   bot.turns = prepend ? [...page.turns, ...bot.turns] : page.turns;
   bot.before = page.before;
   bot.olderChangePaths = page.olderChangePaths;
-  bot.olderChanges = undefined;
-  bot.olderChangesRequest = undefined;
+  bot.changeArchive = undefined;
   bot.expandedHistory = prepend;
 }
 
